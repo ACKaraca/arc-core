@@ -389,6 +389,21 @@ fn insertion_point_of_text_and_block_references() {
 }
 
 #[test]
+fn point_entity_provides_a_node_snap() {
+    let mut f = Fixture::drafting();
+    let space = f.space("model");
+    let point = f.entity(space, json!({"kind": "point", "position": [1.0, 2.0]}));
+
+    let out = run(&f, space, &query(p(1.0, 2.05), 0.2));
+    let node = of_kind(&out, SnapKind::Node)
+        .into_iter()
+        .find(|candidate| (candidate.point - p(1.0, 2.0)).norm() < 1e-6)
+        .expect("the point entity is offered as a node snap");
+    assert_eq!(node.sources[0].entity, point);
+    assert!(node.sources[0].block_path.is_empty());
+}
+
+#[test]
 fn intersection_pairs_are_bounded() {
     let mut f = Fixture::drafting();
     let space = f.space("model");
