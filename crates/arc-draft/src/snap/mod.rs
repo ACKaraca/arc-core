@@ -173,7 +173,7 @@ pub struct SnapQuery {
     /// The pick aperture: the largest distance from the cursor to a candidate. Zero or less
     /// yields no candidates.
     pub aperture: f64,
-    /// The enabled kinds.
+    /// The running set of enabled kinds, replaced for this query by `one_shot_override` when set.
     pub modes: SnapModes,
     /// A one-query override of the running modes. When present, only this kind is enabled.
     pub one_shot_override: Option<SnapKind>,
@@ -225,7 +225,8 @@ impl SnapQuery {
 /// then actual before extended intersections, then by distance to the cursor, then by the
 /// identifiers of the entities, then by coordinates. Equal candidates are reported once.
 ///
-/// A zero or negative aperture and an empty running set yield no candidates.
+/// A zero or negative aperture, or an empty running set with no one-shot override, yields no
+/// candidates.
 ///
 /// # Errors
 ///
