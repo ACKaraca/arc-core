@@ -94,7 +94,7 @@ pub use icons::{IconAtlas, Icons};
 pub use keys::{Binding, ChordResolver, KeyCombo, KeyOutcome, KeySequence, Keymap};
 pub use menu::{Entry, Menu, MenuItem, ToolEntry, Toolbar, ToolbarItem};
 pub use notify::{Notification, Notifications, Progress, ProgressView, Severity};
-pub use option_bar::{OptionBar, OptionControl, ParameterControl, PromptControls};
+pub use option_bar::{OptionBar, OptionControl, ParameterChoice, ParameterControl, PromptControls};
 pub use palette::{MatchKind, Palette, Ranked, Recent, rank, rank_in};
 pub use property::{GridContext, PropertyGrid, PropertyModel, PropertyObject, PropertyRow, Shown};
 pub use quantity::{QuantityField, QuantityInput};

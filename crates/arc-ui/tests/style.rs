@@ -43,6 +43,7 @@ fn entries() -> Vec<StyleEntry> {
             id: id.into(),
             name: name.into(),
             preview: Preview::Color(egui::Color32::GRAY),
+            category: None,
         })
         .collect()
 }
@@ -78,6 +79,14 @@ fn has_label(nodes: &[accesskit::Node], text: &str) -> bool {
     nodes
         .iter()
         .any(|n| n.label().is_some_and(|l| l.contains(text)))
+}
+
+/// Whether any node carries `text` as its label or its value: the entries are buttons with
+/// labels, and a category heading is a label whose text is its value.
+fn has_text(nodes: &[accesskit::Node], text: &str) -> bool {
+    nodes.iter().any(|n| {
+        n.label().is_some_and(|l| l.contains(text)) || n.value().is_some_and(|v| v.contains(text))
+    })
 }
 
 fn center_of(nodes: &[accesskit::Node], text: &str) -> egui::Pos2 {
@@ -201,4 +210,98 @@ fn color_picker_offers_a_true_color_from_typed_hex_and_other_kinds_do_not() {
     assert!(!has_label(&nodes, "True color"));
     let (_, chosen) = pass(&ctx, vec![press(egui::Key::Enter)], &mut layer, &list);
     assert_eq!(chosen, None);
+}
+
+#[test]
+fn entries_are_listed_under_their_category_and_the_keys_skip_the_headings() {
+    let ctx = context();
+    let list = vec![
+        StyleEntry {
+            id: "0".into(),
+            name: "Model".into(),
+            preview: Preview::None,
+            category: None,
+        },
+        StyleEntry {
+            id: "1".into(),
+            name: "Walls".into(),
+            preview: Preview::None,
+            category: Some("Architecture".into()),
+        },
+        StyleEntry {
+            id: "2".into(),
+            name: "Pipes".into(),
+            preview: Preview::None,
+            category: Some("Mechanical".into()),
+        },
+        StyleEntry {
+            id: "3".into(),
+            name: "Doors".into(),
+            preview: Preview::None,
+            category: Some("Architecture".into()),
+        },
+    ];
+    let mut picker = StylePicker::new(StyleKind::Layer);
+    let (nodes, _) = pass(&ctx, vec![], &mut picker, &list);
+    let _ = pass(
+        &ctx,
+        click(center_of(&nodes, "Layer: Walls")),
+        &mut picker,
+        &list,
+    );
+    assert!(picker.is_open());
+    let (nodes, _) = pass(&ctx, vec![], &mut picker, &list);
+    assert!(
+        has_text(&nodes, "Architecture") && has_text(&nodes, "Mechanical"),
+        "each category has a heading"
+    );
+    assert!(
+        has_text(&nodes, "Model"),
+        "the entry without a category has none"
+    );
+
+    // The highlight starts on the current entry (Walls) and the arrows skip the headings.
+    let (_, chosen) = pass(&ctx, vec![press(egui::Key::ArrowDown)], &mut picker, &list);
+    assert_eq!(chosen, None, "a move alone chooses nothing");
+    let (_, chosen) = pass(&ctx, vec![press(egui::Key::Enter)], &mut picker, &list);
+    assert_eq!(
+        chosen.as_deref(),
+        Some("2"),
+        "Pipes follows Walls, headings skipped"
+    );
+    // The picker closed; open again on Walls and go down twice to Doors.
+    let (nodes, _) = pass(&ctx, vec![], &mut picker, &list);
+    let _ = pass(
+        &ctx,
+        click(center_of(&nodes, "Layer: Walls")),
+        &mut picker,
+        &list,
+    );
+    let (_, chosen) = pass(
+        &ctx,
+        vec![
+            press(egui::Key::ArrowDown),
+            press(egui::Key::ArrowDown),
+            press(egui::Key::Enter),
+        ],
+        &mut picker,
+        &list,
+    );
+    assert_eq!(
+        chosen.as_deref(),
+        Some("3"),
+        "Doors is two choices below Walls"
+    );
+
+    // The filter matches the category and keeps the heading.
+    let nodes = open_and_type(&ctx, &mut picker, &list, "Layer: Walls", "arch");
+    assert!(has_text(&nodes, "Architecture"));
+    assert!(!has_text(&nodes, "Model"));
+    assert!(!has_text(&nodes, "Pipes"));
+    let (_, chosen) = pass(&ctx, vec![press(egui::Key::Enter)], &mut picker, &list);
+    assert_eq!(
+        chosen.as_deref(),
+        Some("1"),
+        "Walls is the first Architecture entry"
+    );
 }

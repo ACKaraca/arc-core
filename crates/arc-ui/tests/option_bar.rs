@@ -1,6 +1,7 @@
 //! The tool option bar (CORE-UI-008) through a headless egui context: a keyword button returns
-//! its keyword, an edited parameter returns its typed value on Enter, both are reachable by the
-//! keyboard, the bar is ordered from the logical start, and an empty prompt draws nothing.
+//! its keyword, an edited parameter returns its typed value on Enter, a parameter's choice
+//! buttons return their keyword, all controls are reachable by the keyboard, the bar is ordered
+//! from the logical start, and an empty prompt draws nothing.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +12,9 @@
 
 use arc_ui::egui::{self, accesskit};
 use arc_ui::text::Direction;
-use arc_ui::{Localize, OptionBar, OptionControl, ParameterControl, PromptControls};
+use arc_ui::{
+    Localize, OptionBar, OptionControl, ParameterChoice, ParameterControl, PromptControls,
+};
 
 struct Names;
 
@@ -22,6 +25,8 @@ impl Localize for Names {
                 "cmd-line" => "Line",
                 "cmd-arc" => "Arc",
                 "cmd-radius" => "Radius",
+                "cmd-through" => "Through",
+                "cmd-fit" => "Fit",
                 "ui-option-bar" => "Tool options",
                 _ => return None,
             }
@@ -49,6 +54,7 @@ fn controls() -> PromptControls {
             label: "cmd-radius".into(),
             value: "10".into(),
             editable: true,
+            choices: Vec::new(),
         }],
     }
 }
@@ -242,4 +248,41 @@ fn an_empty_prompt_draws_nothing() {
     assert!(result.is_none());
     assert!(node(&pass, accesskit::Role::Toolbar, "Tool options").is_none());
     assert!(node(&pass, accesskit::Role::Button, "Line (l)").is_none());
+}
+
+#[test]
+fn a_parameter_choice_button_returns_the_choice_s_identifier() {
+    let ctx = new_context();
+    let mut controls = controls();
+    controls.parameters[0].choices = vec![
+        ParameterChoice {
+            id: "through".into(),
+            label: "cmd-through".into(),
+        },
+        ParameterChoice {
+            id: "fit".into(),
+            label: "cmd-fit".into(),
+        },
+    ];
+    let mut bar = OptionBar::default();
+    let (first, _) = run(&ctx, &mut bar, &controls, vec![]);
+    let button = node(&first, accesskit::Role::Button, "Through").expect("choice button");
+    let (_, result) = run(&ctx, &mut bar, &controls, click(center(&button)));
+    assert_eq!(result.as_deref(), Some("through"));
+
+    // The keyboard reaches a choice button after the field and Enter activates it.
+    let mut bar = OptionBar::default();
+    let _ = run(&ctx, &mut bar, &controls, vec![]);
+    for _ in 0..4 {
+        let _ = run(&ctx, &mut bar, &controls, vec![key_tab()]);
+    }
+    let (_, result) = run(&ctx, &mut bar, &controls, vec![key(egui::Key::Enter)]);
+    assert_eq!(result.as_deref(), Some("through"));
+
+    // A parameter that is not editable shows its value and no choice buttons.
+    controls.parameters[0].editable = false;
+    let mut bar = OptionBar::default();
+    let (pass, result) = run(&ctx, &mut bar, &controls, vec![]);
+    assert!(node(&pass, accesskit::Role::Button, "Through").is_none());
+    assert_eq!(result, None);
 }

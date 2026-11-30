@@ -405,7 +405,9 @@ Objects are listed as hyphenated identifier texts.
   every key after the click, first key first. A plain click, or Enter, sets one key: a column that
   already has an ascending key turns descending, any other column sorts ascending. A click with
   Ctrl or Cmd, or Ctrl or Cmd with Enter, adds a secondary key at the end, or toggles the direction
-  of a key the column already has, in place. At most `MAX_SORT_KEYS` (4) keys exist; a click that
+  of a key the column already has, in place. A click with Alt, or Alt with Enter, removes the
+  column's key; the intent carries `keys`, the keys that remain, without `column` and `direction`,
+  and a column without a key gives no intent. At most `MAX_SORT_KEYS` (4) keys exist; a click that
   would add a fifth gives no intent. A key whose column the source no longer reports is dropped
   at the next frame, and the other keys keep their order and direction, so a data refresh keeps
   them. The view takes its first keys from `TableSource::sorted_keys` while it has none.
@@ -414,8 +416,9 @@ Objects are listed as hyphenated identifier texts.
   supplies, stable for ties and without copying cell data.
 - Accessibility: a header's accessible name is its text, followed by its sort state
   (`ui-table-sorted`). With several keys it also gives the key's position (`ui-table-sorted-key`).
-  A header shows a direction arrow, and a number when there are several keys. The position of a
-  column in the order is not announced.
+  When the drawn order is not the source order, the name also states the column's place in the
+  order (`ui-table-column-position`); in the source order the reading order gives it, so no
+  place is named. A header shows a direction arrow, and a number when there are several keys.
 - Copy (`Event::Copy`) puts the selected cells on the clipboard with `Context::copy_text`, through
   `format_grid`: cells separated by tabs, records ended by a line feed. A cell that contains a
   tab, a line feed, a carriage return or a quote is wrapped in quotes with each quote doubled.
@@ -484,6 +487,15 @@ Objects are listed as hyphenated identifier texts.
   - The intent carries the clicked key and the full key list, so a source applies the keys without
     keeping a second state. Rejected: one intent per key operation, which would make the source
     replay the operations in order.
+  - Alt removes one key, the modifier no other table gesture uses with a click or Enter: Alt with
+    the arrows resizes, Alt with Shift moves a column, Ctrl with a click adds a key. Rejected: a
+    plain click on a descending key removing it, which would give one gesture two meanings.
+  - The removal intent carries the keys that remain and leaves out the `column` and `direction`
+    that name a key a click set. Rejected: a `removed` flag on the removed key, which the source
+    does not need to apply the keys.
+  - The position of a column in the order is named to assistive technology only after a reorder:
+    in the source order the reading order gives it. Rejected: naming it in every header, which
+    reads the same fact twice until the user reorders.
   - Keyboard reordering uses Alt with Shift and the horizontal arrows. Alt with the arrows resizes
     (existing), and Shift with the arrows extends the selection.
   - Cells are fetched per run of consecutive source indices, so a reordered table asks only for
@@ -502,21 +514,24 @@ Objects are listed as hyphenated identifier texts.
   right, cell and header text starts at the right, the resize grip is at the left edge of a
   column, and Left and Right move the cursor in the visual direction. The direction is
   `TableView::layout_direction`, from `TableView::language` unless `TableView::direction` is set.
-- Open items: announcing a column's position in the order to assistive technology; a plain click
-  is the only way to remove keys (it replaces them all), since no gesture removes one key.
 
 ### Style pickers (CORE-UI-015)
 
 - A `StylePicker` of one `StyleKind` (color, layer, linetype, lineweight or material) shows the
   current entry with its preview and opens with a click, Enter or Space. A `StyleEntry` holds an
-  identifier, a display name and a `Preview`: `Color` (a swatch), `Dash` (alternating dash and gap
-  lengths in points), `Weight` (a lineweight in millimeters) or `None`. The caller maps its own
-  styles to entries; the module depends on no document or drafting type.
+  identifier, a display name, a `Preview`: `Color` (a swatch), `Dash` (alternating dash and gap
+  lengths in points), `Weight` (a lineweight in millimeters) or `None`, and an optional category
+  (user data, like the name). The caller maps its own styles to entries; the module depends on no
+  document or drafting type.
 - The rows of the picker run from the logical start of its `language`'s direction (CORE-UI-025).
-- Typing in the filter keeps the entries whose name or identifier matches, using the case rule of
-  `StylePicker::language` (`text::matches_filter`). Up and Down move the highlight, Enter returns
-  the highlighted identifier, Escape closes the list without a choice. A click returns the clicked
-  entry.
+  An entry that carries a category is listed under a heading with the category's name, drawn
+  whenever the category of one entry differs from the category of the entry before it; an entry
+  without a category has no heading. Headings are not choices: the highlight skips them, and a
+  click on one chooses nothing.
+- Typing in the filter keeps the entries whose name, identifier or category matches, using the
+  case rule of `StylePicker::language` (`text::matches_filter`). Up and Down move the highlight
+  through the choices, Enter returns the highlighted identifier, Escape closes the list without
+  a choice. A click returns the clicked entry.
 - For the color kind, a filter text that is a six-digit hexadecimal color (with or without `#`)
   adds a last row for that true color; choosing it returns `#rrggbb` in lower case. The indexed
   colors are the caller's entries, so the picker itself has no palette table.
@@ -533,20 +548,28 @@ Objects are listed as hyphenated identifier texts.
     text entry covers the indexed and true-color cases and returns one identifier.
   - The pickers share one type with a kind parameter rather than five types: they differ only in
     the message for their name and in the true-color offer.
-- Open items: a floating popup with keyboard focus trapping, and grouping of entries by category.
+  - A heading appears whenever the category changes, not once per category: a category that
+    returns after another keeps its entries with the list, and a heading at each return names the
+    group again. Rejected: one heading per category with its entries gathered out of list order,
+    which would hide the caller's order.
+- Open items: a floating popup with keyboard focus trapping.
 
 ### Tool option bar (CORE-UI-008)
 
 - `PromptControls` is the plain description of the active prompt that the application fills from
   `arc_command`: `options` (the keyword options of the current `Prompt`, each with its identifier,
   label message identifier and shortcut letter) and `parameters` (each with its name, label
-  message identifier, current value as text and `editable`). For a parameter the value is the
-  preset or the latest answer; `editable` is set only for the parameter the current prompt asks
-  for. Empty controls draw nothing and need no prompt.
+  message identifier, current value as text, `editable` and the keyword `choices` it accepts, at
+  most 16 drawn, each with its identifier and label message identifier). For a parameter the value
+  is the preset or the latest answer; `editable` is set only for the parameter the current prompt
+  asks for. Empty controls draw nothing and need no prompt.
 - `OptionBar::show` draws a button per option, its label followed by the shortcut in brackets as
   the command line shows it, and a labeled field per parameter. Parameters other than the one
-  the prompt asks for show their value as text. A click on a button returns the option's
-  identifier. Enter in an editable field returns the field's trimmed text. The returned text is
+  the prompt asks for show their value as text. The parameter the prompt asks for draws its field
+  and one button per choice; a click on a choice button, or Enter while it is focused, returns the
+  choice's identifier as the text the command line takes for the value. A click on an option
+  button returns the option's identifier. Enter in an editable field returns the field's trimmed
+  text. The returned text is
   the input the command line would receive, so the application feeds it to `CommandLine::submit`
   and the two paths give the same answer. The widget runs no command.
 - The bar is one row from the logical start that wraps (`Direction::row`) and is a toolbar named
@@ -560,16 +583,24 @@ Objects are listed as hyphenated identifier texts.
     operation. The other parameters are labels.
   - The returned value is text, not an intent: the command line already defines what a keyword
     or a typed value means, so the bar does not repeat that interpretation.
+  - A choice is a button beside the field rather than a list that replaces it: a prompt may take
+    a keyword or a typed value, and the field stays the one path for both. Rejected: hiding the
+    field while choices exist, which would remove typed entry for a parameter that still takes it.
   - Enter is read before the field draws, because the text field gives up focus on Enter while it
     draws and the value would be lost.
-- Open items: editing earlier answers through the bar, and a choice list for keyword parameters.
+- Open items: editing earlier answers through the bar.
 
 ### Dynamic input (CORE-UI-009)
 
 - `DynamicInput::show` draws a floating panel (an `Area` in the foreground) with the prompt
-  (a message identifier), a distance field in meters and an angle field in degrees, measured from
-  the last point. The caller passes the viewport, the pointer and the pointer-derived values
-  (`Relative`: distance in meters, angle in radians).
+  (a message identifier), a distance field and an angle field in degrees, measured from the last
+  point. The caller passes the viewport, the pointer and the pointer-derived values (`Relative`:
+  distance in meters, angle in radians).
+- The distance field shows meters, unless `DynamicInput::distance_format` carries the document's
+  length display format (CORE-BASE-011). Then an unlocked field shows the derived distance in
+  that unit, and a typed number is read in it and converted to meters; a format whose unit does
+  not measure length is ignored. Enter still emits `Relative` in meters and radians: the display
+  unit changes what the fields show and read, never what the widget emits.
 - Typing into a field locks it: a locked field emits its typed value. An unlocked field shows the
   pointer-derived value and emits that exact value, not its displayed text. Clearing a field
   unlocks it. Enter emits `Relative` (the point input relative to the last point), or nothing when
@@ -593,8 +624,11 @@ Objects are listed as hyphenated identifier texts.
     from the stored event filter of the focused widget, which a focus request does not set. A
     request made in the frame of a Tab press therefore conflicts with egui's own move, and the
     focus was lost in that frame.
-- Open items: display units with a conversion from the document's unit settings, and grid or
-  orthogonal constraints of the derived values (the caller computes them).
+  - The display unit is the caller-supplied document format rather than a widget setting: the
+    document owns its units, and the panel shows one point input. A typed number is converted with
+    the unit's scale, not parsed as an expression. Rejected: `arc_solve` parsing, which accepts
+    expressions a point entry does not need.
+- Open items: grid or orthogonal constraints of the derived values (the caller computes them).
 - Product fields (`dynamic_input::show_fields`, feature-free): the product supplies
   `DynamicField`s (label message identifier, text, `locked`, `focused`) and receives
   `DynamicEvent`s: `Edited { index, text }` on a text change, `Tab { index }` and `Enter { index }`
@@ -611,6 +645,9 @@ Objects are listed as hyphenated identifier texts.
 - `snap::paint` draws the feedback of a snap the caller found: a `Snap` (a `SnapKind` and a
   screen position), a marker, a label with the kind's localized name, and up to 16 tracking
   segments in screen coordinates. With no snap, nothing is drawn, tracking lines included.
+- Each tracking segment fades with its distance from the snapped point: it is drawn in eight
+  equal pieces whose color strength falls linearly from the stroke's full strength at the point to
+  `FADE_FLOOR` (30 %) at `FADE_DISTANCE` (600 screen points) and beyond (`snap::fade_strength`).
 - Kinds and markers: endpoint (square), midpoint (triangle), center (circle), node (filled
   circle), intersection (cross), perpendicular (right-angle corner), tangent (half circle),
   nearest (hourglass) and quadrant (diamond). Each shape is distinct; each kind has a message in
@@ -622,8 +659,11 @@ Objects are listed as hyphenated identifier texts.
     list (insertion, apparent intersection), since each kind needs its own marker and name and no
     part of the specification states them yet.
   - Painter labels rather than egui tooltips (see above).
-- Open items: the snapping computation (caller), fading of tracking lines, and a status strip
-  for hover-free devices (CORE-UI-040).
+  - Fading by distance in screen points rather than by time or a caller-supplied alpha: it needs
+    no clock input and a test can check the painted strengths. Rejected: a per-segment alpha
+    argument, which moves the fading policy into every caller.
+- Open items: the snapping computation (caller), and a status strip for hover-free devices
+  (CORE-UI-040).
 
 ### Layout direction (CORE-UI-025)
 
