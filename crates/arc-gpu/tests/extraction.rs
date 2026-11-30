@@ -14,8 +14,8 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use arc_base::id::Identifier;
 use arc_base::math::Point3;
@@ -27,7 +27,8 @@ use arc_doc::{
 };
 use arc_gpu::{
     Extraction, ExtractionDriver, ExtractionResult, ExtractorRegistry, Gpu, LineItem, LinePath,
-    LineStyle, LineWidth, MeshInstance, MeshItem, Outcome, RenderItem, Scene, SceneLimits,
+    LineStyle, LineWidth, MeshInstance, MeshItem, Outcome, RenderItem, SHUTDOWN_WAIT, Scene,
+    SceneLimits,
 };
 use proptest::prelude::*;
 
@@ -342,4 +343,72 @@ fn superseded_running_work_is_cancelled_and_never_delivered() {
     let mut scene = Scene::new(shared_gpu(), SceneLimits::DEFAULT).unwrap();
     scene.apply_extractions(driver.take_results());
     assert_eq!(shown(&scene, id(0)), Some(4.0));
+}
+
+#[test]
+fn a_deleted_object_leaves_a_tombstone_that_pruning_removes() {
+    let driver = ExtractionDriver::new(dots(), 2).unwrap();
+    let mut scene = Scene::new(shared_gpu(), SceneLimits::DEFAULT).unwrap();
+    let r1 = edit(&Snapshot::empty(registry()), &[(0, Some(1)), (1, Some(2))]);
+    run(&driver, &mut scene, &r1, &[0, 1]);
+    let r2 = edit(&r1, &[(1, None)]);
+    run(&driver, &mut scene, &r2, &[1]);
+    assert_eq!(shown(&scene, id(1)), None);
+    let tombstone = scene.applied_stamp(&id(1)).unwrap();
+
+    // A bound below the tombstone keeps it: a result at or below the bound may still arrive.
+    assert_eq!(scene.prune_tombstones((r1.revision(), 0)), 0);
+    assert_eq!(scene.applied_stamp(&id(1)), Some(tombstone));
+
+    // Everything the driver delivered is in, so the tombstone goes and the live object stays.
+    let delivered = driver.newest_stamp().unwrap();
+    assert_eq!(scene.prune_tombstones(delivered), 1);
+    assert_eq!(scene.applied_stamp(&id(1)), None);
+    assert_eq!(
+        scene.applied_stamp(&id(0)).map(|s| s.0),
+        Some(r1.revision())
+    );
+    assert_eq!(shown(&scene, id(0)), Some(1.0));
+
+    // Pruning twice removes nothing more.
+    assert_eq!(scene.prune_tombstones(delivered), 0);
+}
+
+#[test]
+fn dropping_the_driver_returns_within_the_bound_when_an_extractor_ignores_cancellation() {
+    let gate: Arc<(Mutex<bool>, Condvar)> = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered = Arc::clone(&gate);
+    let (on_start, started) = mpsc::channel();
+    let mut extractors = ExtractorRegistry::new();
+    extractors.register(TypeKey::new("test.dot").unwrap(), move |_, _, _| {
+        on_start.send(()).unwrap();
+        let (open, wake) = &*entered;
+        let mut held = open.lock().unwrap();
+        while !*held {
+            held = wake.wait(held).unwrap();
+        }
+        Ok(Extraction::default())
+    });
+    let driver = ExtractionDriver::new(extractors, 1).unwrap();
+    let r1 = edit(&Snapshot::empty(registry()), &[(0, Some(1))]);
+    driver.submit(&r1, [id(0)]);
+    started.recv_timeout(WAIT).unwrap();
+
+    // The extractor ignores its token, so the drop waits, but no longer than the bound.
+    let begin = Instant::now();
+    drop(driver);
+    let waited = begin.elapsed();
+    assert!(
+        waited + Duration::from_millis(50) >= SHUTDOWN_WAIT,
+        "the drop returned before its bound: {waited:?}"
+    );
+    assert!(
+        waited < SHUTDOWN_WAIT + Duration::from_secs(5),
+        "the drop hung past its bound: {waited:?}"
+    );
+
+    // Releasing the extractor ends its thread.
+    let (open, wake) = &*gate;
+    *open.lock().unwrap() = true;
+    wake.notify_all();
 }

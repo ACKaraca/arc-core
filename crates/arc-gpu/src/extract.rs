@@ -18,6 +18,11 @@
 //!   an older revision never replaces a newer one. A removal keeps its stamp, so an older result
 //!   cannot bring a deleted object back. A failed result, or one whose items or geometries are
 //!   rejected, leaves the object's previous items and stamp in place.
+//! - A removal leaves a **tombstone**: the object's applied stamp with no items. It is what
+//!   stops a late result from bringing the object back, so [`Scene::prune_tombstones`] removes it
+//!   only below a stamp the caller knows nothing older can arrive at.
+//! - Dropping the driver cancels queued and running jobs and waits [`SHUTDOWN_WAIT`] for the
+//!   workers, so a caller that holds a driver is never held past that bound by an extractor.
 //!
 //! The objects whose items a scene receives from extraction should not also be changed with
 //! [`Scene::update`] directly: the stamp would no longer describe the items.
@@ -42,6 +47,11 @@ use crate::tile::TiledGeometry;
 
 /// The most worker threads an [`ExtractionDriver`] starts.
 pub const MAX_WORKERS: usize = 16;
+
+/// How long dropping an [`ExtractionDriver`] waits for its workers. An extractor that ignores
+/// its cancellation token keeps its thread past this bound; the thread then ends when the
+/// extractor returns and releases the driver's state itself.
+pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 /// A product extractor: the render items of one object of a snapshot. It may run on any worker
 /// thread and concurrently with itself; long extractors should return early once the token is
@@ -230,6 +240,32 @@ impl Scene {
         self.extracted.0.get(object).map(|e| e.stamp)
     }
 
+    /// Removes the records of deleted extracted objects with a stamp at or below `delivered`,
+    /// and returns how many were removed.
+    ///
+    /// A result that removes an object leaves a **tombstone**: the applied stamp of the object
+    /// and no items or owned geometries. The tombstone is what keeps a late result of an older
+    /// revision from bringing the object back, so it may go only once no such result can arrive.
+    /// `delivered` states that: pass the stamp of the newest job the results were taken from,
+    /// [`ExtractionDriver::newest_stamp`], after [`ExtractionDriver::wait_idle`] and
+    /// [`ExtractionDriver::take_results`], and apply the results before pruning. Objects that
+    /// still have items are never pruned.
+    pub fn prune_tombstones(&mut self, delivered: (u64, u64)) -> usize {
+        let stale: Vec<ObjectId> = self
+            .extracted
+            .0
+            .iter()
+            .filter(|(object, entry)| {
+                entry.stamp <= delivered && entry.geometries.is_empty() && !self.has_items(object)
+            })
+            .map(|(object, _)| *object)
+            .collect();
+        for object in &stale {
+            self.extracted.0.remove(object);
+        }
+        stale.len()
+    }
+
     fn apply_one(&mut self, result: ExtractionResult) -> Result<bool> {
         let stamp = result.stamp();
         let object = result.object;
@@ -311,8 +347,9 @@ fn local_to_scene(item: RenderItem, added: &[GeometryId]) -> Result<RenderItem> 
 
 /// Runs extractors on a fixed pool of worker threads; see the [module documentation](self).
 ///
-/// Dropping the driver cancels queued and running jobs and joins the workers; it waits for
-/// running extractors to return.
+/// Dropping the driver cancels queued and running jobs and waits up to [`SHUTDOWN_WAIT`] for
+/// the workers; an extractor that does not return within that time keeps its own thread, which
+/// ends when the extractor returns.
 pub struct ExtractionDriver {
     shared: Arc<Shared>,
     workers: Vec<JoinHandle<()>>,
@@ -331,6 +368,7 @@ struct Shared {
     state: Mutex<State>,
     work: Condvar,
     idle: Condvar,
+    stopped: Condvar,
 }
 
 struct Job {
@@ -359,6 +397,10 @@ struct State {
     /// Objects whose last delivered outcome had items, for "everything changed" events.
     known: HashSet<ObjectId>,
     next_sequence: u64,
+    /// The stamp of the newest submitted job, which is the newest result it can deliver.
+    newest: Option<(u64, u64)>,
+    /// Worker threads that have not returned yet.
+    workers: usize,
     shutdown: bool,
 }
 
@@ -378,6 +420,7 @@ impl ExtractionDriver {
             state: Mutex::new(State::default()),
             work: Condvar::new(),
             idle: Condvar::new(),
+            stopped: Condvar::new(),
         });
         let mut driver = Self {
             shared,
@@ -390,6 +433,8 @@ impl ExtractionDriver {
                 .spawn(move || work(&shared))
                 .map_err(|e| Error::new(codes::THREAD_FAILED).with_source(e))?;
             driver.workers.push(handle);
+            // A worker waits for work before it can return, so the count matches the threads.
+            lock(&driver.shared).workers += 1;
         }
         Ok(driver)
     }
@@ -408,6 +453,7 @@ impl ExtractionDriver {
                 cancel: Cancel::new(),
             };
             let stamp = job.stamp();
+            state.newest = Some(state.newest.map_or(stamp, |newest| newest.max(stamp)));
             if let Some((running, cancel)) = state.running.get(&object)
                 && *running < stamp
             {
@@ -464,6 +510,14 @@ impl ExtractionDriver {
             .collect()
     }
 
+    /// The stamp of the newest submitted job: once [`ExtractionDriver::wait_idle`] holds, no
+    /// result with a stamp above this one can be delivered, and none at or below it is still
+    /// coming. [`Scene::prune_tombstones`] takes it as its bound.
+    #[must_use]
+    pub fn newest_stamp(&self) -> Option<(u64, u64)> {
+        lock(&self.shared).newest
+    }
+
     /// Waits until no job is queued or running, at most `timeout`; whether that happened.
     #[must_use]
     pub fn wait_idle(&self, timeout: Duration) -> bool {
@@ -486,6 +540,7 @@ impl ExtractionDriver {
 
 impl Drop for ExtractionDriver {
     fn drop(&mut self) {
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
         {
             let mut state = lock(&self.shared);
             state.shutdown = true;
@@ -496,13 +551,37 @@ impl Drop for ExtractionDriver {
             }
         }
         self.shared.work.notify_all();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
+        // Wait for the workers, but not past the bound: an extractor that ignores its token would
+        // otherwise hold the caller forever. A worker that is still running holds the shared
+        // state itself and ends when its extractor returns.
+        let mut state = lock(&self.shared);
+        while state.workers > 0 {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            state = self
+                .shared
+                .stopped
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
+        drop(state);
+        // The handles of workers still running are dropped rather than joined, which detaches
+        // them.
+        self.workers.clear();
     }
 }
 
 fn work(shared: &Shared) {
+    extract_loop(shared);
+    let mut state = lock(shared);
+    state.workers = state.workers.saturating_sub(1);
+    drop(state);
+    shared.stopped.notify_all();
+}
+
+fn extract_loop(shared: &Shared) {
     loop {
         let (object, job) = {
             let mut state = lock(shared);

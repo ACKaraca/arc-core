@@ -1855,6 +1855,12 @@ impl Scene {
         self.objects.get(object).map_or(&[], |o| o.items.as_slice())
     }
 
+    /// Whether the object has items in the scene; a record without any is the tombstone of a
+    /// deleted object (see [`Scene::prune_tombstones`]).
+    pub(crate) fn has_items(&self, object: &ObjectId) -> bool {
+        !self.object_items(object).is_empty()
+    }
+
     /// Every item's instance range with its key and whether it is a line item, sorted by
     /// kind and range start, for mapping identifier-pass values back to items.
     pub(crate) fn instance_table(&self) -> Vec<(bool, std::ops::Range<u64>, ItemKey)> {
