@@ -175,6 +175,8 @@ pub struct SnapQuery {
     pub aperture: f64,
     /// The enabled kinds.
     pub modes: SnapModes,
+    /// A one-query override of the running modes. When present, only this kind is enabled.
+    pub one_shot_override: Option<SnapKind>,
     /// The previous point of the running command.
     pub from: Option<Point2>,
     /// The x axis of the current UCS; need not be unit length, must not be zero.
@@ -197,12 +199,25 @@ impl SnapQuery {
             cursor,
             aperture,
             modes,
+            one_shot_override: None,
             from: None,
             ucs_x: Vector2::x(),
             tolerance,
             limits: Limits::DEFAULT,
             max_depth: DEFAULT_MAX_NESTING,
         }
+    }
+
+    /// Overrides the running modes for this query only.
+    #[must_use]
+    pub fn with_one_shot_override(mut self, kind: SnapKind) -> Self {
+        self.one_shot_override = Some(kind);
+        self
+    }
+
+    fn active_modes(&self) -> SnapModes {
+        self.one_shot_override
+            .map_or(self.modes, |kind| SnapModes::of(&[kind]))
     }
 }
 
@@ -227,7 +242,7 @@ pub fn snap_candidates(
     query: &SnapQuery,
 ) -> Result<Vec<SnapCandidate>> {
     check_query(query)?;
-    if query.aperture <= 0.0 || query.modes == SnapModes::NONE {
+    if query.aperture <= 0.0 || query.active_modes() == SnapModes::NONE {
         return Ok(Vec::new());
     }
     let scene = Scene::collect(snapshot, space, &BuildParams::of(query))?;
@@ -337,7 +352,7 @@ pub fn snap_candidates_indexed(
     if BuildParams::of(query) != index.params {
         return Err(Error::new(codes::SNAP_INDEX_MISMATCH));
     }
-    if query.aperture <= 0.0 || query.modes == SnapModes::NONE {
+    if query.aperture <= 0.0 || query.active_modes() == SnapModes::NONE {
         return Ok(Vec::new());
     }
     query_scene(&index.scene, query)
@@ -419,7 +434,7 @@ struct Sink<'a> {
 impl Sink<'_> {
     /// Whether the kind is enabled.
     fn wants(&self, kind: SnapKind) -> bool {
-        self.query.modes.contains(kind)
+        self.query.active_modes().contains(kind)
     }
 
     /// Adds a candidate when the kind is enabled, the point is finite and it lies within the

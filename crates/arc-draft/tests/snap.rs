@@ -300,6 +300,28 @@ fn modes_and_aperture_restrict_the_output() {
 }
 
 #[test]
+fn one_shot_override_replaces_running_modes_for_one_query() {
+    let mut f = Fixture::drafting();
+    let space = f.space("model");
+    f.entity(space, curve_json(&segment(p(0.0, 0.0), p(10.0, 0.0))));
+    let running = SnapQuery::new(
+        p(5.0, 0.1),
+        5.1,
+        SnapModes::of(&[SnapKind::Endpoint]),
+        Tolerance::DEFAULT,
+    );
+    let overridden = running.clone().with_one_shot_override(SnapKind::Midpoint);
+
+    let override_result = run(&f, space, &overridden);
+    assert!(of_kind(&override_result, SnapKind::Endpoint).is_empty());
+    assert!(has(&override_result, SnapKind::Midpoint, p(5.0, 0.0)));
+
+    let running_result = run(&f, space, &running);
+    assert!(!of_kind(&running_result, SnapKind::Endpoint).is_empty());
+    assert!(of_kind(&running_result, SnapKind::Midpoint).is_empty());
+}
+
+#[test]
 fn refuses_non_finite_input() {
     let mut f = Fixture::drafting();
     let space = f.space("model");
