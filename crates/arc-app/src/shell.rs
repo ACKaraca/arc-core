@@ -92,6 +92,13 @@ pub const MAX_DROPPED: usize = 64;
 /// The worker threads of each tab's extraction.
 const EXTRACTION_WORKERS: usize = 2;
 
+fn mix_seed(seed: u64) -> u64 {
+    let mut mixed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
+}
+
 impl Localize for Localizer {
     fn message(&self, id: &str, args: &[(&str, arc_base::error::Value)]) -> Option<String> {
         let formatted = self.format(id, args);
@@ -2218,7 +2225,7 @@ impl Shell {
             return Err(Error::new(crate::codes::DOCUMENT_UNKNOWN));
         };
         self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let seed = self.seed;
+        let seed = mix_seed(self.seed);
         let mut deferred: Vec<(String, Json)> = Vec::new();
         // The selection a command set (`Context::set_selection`) becomes the tab's selection.
         let mut chosen: Option<Vec<ObjectId>> = None;
