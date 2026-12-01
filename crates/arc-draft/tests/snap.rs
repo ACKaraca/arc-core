@@ -300,6 +300,28 @@ fn modes_and_aperture_restrict_the_output() {
 }
 
 #[test]
+fn one_shot_override_replaces_running_modes_for_one_query() {
+    let mut f = Fixture::drafting();
+    let space = f.space("model");
+    f.entity(space, curve_json(&segment(p(0.0, 0.0), p(10.0, 0.0))));
+    let running = SnapQuery::new(
+        p(5.0, 0.1),
+        5.1,
+        SnapModes::of(&[SnapKind::Endpoint]),
+        Tolerance::DEFAULT,
+    );
+    let overridden = running.clone().with_one_shot_override(SnapKind::Midpoint);
+
+    let override_result = run(&f, space, &overridden);
+    assert!(of_kind(&override_result, SnapKind::Endpoint).is_empty());
+    assert!(has(&override_result, SnapKind::Midpoint, p(5.0, 0.0)));
+
+    let running_result = run(&f, space, &running);
+    assert!(!of_kind(&running_result, SnapKind::Endpoint).is_empty());
+    assert!(of_kind(&running_result, SnapKind::Midpoint).is_empty());
+}
+
+#[test]
 fn refuses_non_finite_input() {
     let mut f = Fixture::drafting();
     let space = f.space("model");
@@ -386,6 +408,21 @@ fn insertion_point_of_text_and_block_references() {
     );
     let out = run(&f, space, &query(p(1.0, 2.05), 0.2));
     assert!(has(&out, SnapKind::Insertion, p(1.0, 2.0)));
+}
+
+#[test]
+fn point_entity_provides_a_node_snap() {
+    let mut f = Fixture::drafting();
+    let space = f.space("model");
+    let point = f.entity(space, json!({"kind": "point", "position": [1.0, 2.0]}));
+
+    let out = run(&f, space, &query(p(1.0, 2.05), 0.2));
+    let node = of_kind(&out, SnapKind::Node)
+        .into_iter()
+        .find(|candidate| (candidate.point - p(1.0, 2.0)).norm() < 1e-6)
+        .expect("the point entity is offered as a node snap");
+    assert_eq!(node.sources[0].entity, point);
+    assert!(node.sources[0].block_path.is_empty());
 }
 
 #[test]
