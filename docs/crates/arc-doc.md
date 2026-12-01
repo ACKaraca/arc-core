@@ -1224,10 +1224,15 @@ makes no environment queries: the application passes its per-user data directory
   overdue write; the wait ends when the write completes, protection turns off or the storage
   thread ends. The guarantee is relative to the running process: a process that is itself
   suspended for longer than the bound loses what its last second held. `flush(timeout)` waits for the queued records;
-  `written()` counts durable records. A failure of the database, of a record's construction or of
-  its encoding turns protection off (`is_protected`), drops later records and delivers one
-  `doc.recovery.unavailable` diagnostic; commits never fail because of it. A failed base copy is
-  a warning: only recovery onto a changed base is lost.
+  `written()` counts durable records. A group commit that fails is retried `WRITE_ATTEMPTS` (three)
+  times, each wait `WRITE_RETRY_DELAY` (25 ms) times the number of the failed attempt, so the retries
+  stay far below `FLUSH_INTERVAL`; a failure that clears — a lock held by another process, a file
+  briefly unavailable — therefore keeps protection on and leaves the records written. Each attempt
+  that fails is delivered as a warning diagnostic, and the transaction the database left open is
+  rolled back before the next one. A failure of the database that outlasts the attempts, of a
+  record's construction or of its encoding turns protection off (`is_protected`), drops later
+  records and delivers one `doc.recovery.unavailable` diagnostic; commits never fail because of it.
+  A failed base copy is a warning: only recovery onto a changed base is lost.
 - **Save and close.** `saved(base, last)` copies the newly saved file, deletes the records up to
   `last` (all of them when the database does not hold `last`; none when `last` is `None`),
   records the new fingerprint and turns protection on again. `close` (also on drop) writes what
