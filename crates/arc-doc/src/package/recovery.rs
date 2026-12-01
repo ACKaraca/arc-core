@@ -795,8 +795,8 @@ impl Writer {
             .unwrap_or(u64::MAX)
     }
 
-    /// Writes `batch` in one transaction (a group commit), retrying a failed write
-    /// [`WRITE_ATTEMPTS`] times.
+    /// Writes `batch` in one transaction (a group commit), in at most [`WRITE_ATTEMPTS`]
+    /// attempts.
     fn flush(&mut self, batch: &mut Vec<Row>) {
         if batch.is_empty() {
             return;

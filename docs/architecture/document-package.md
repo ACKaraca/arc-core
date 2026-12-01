@@ -344,10 +344,10 @@ The user's file changes only when the user saves. Between saves, committed work 
 - **Writing.** The commit hands each record to the storage thread through a queue of 1,024
   records; the thread writes them in group commits, at the latest one second after the first
   record of a batch and whenever the queue runs empty. A full queue makes the next commit wait
-  (back-pressure) instead of dropping records. A group commit that fails is retried three times
-  with a short wait, so a fault that clears (another process holding the database, a file briefly
-  unavailable) does not end protection; each failed attempt is reported as a warning. A failure
-  of the database that outlasts the retries (disk full, no permission) never fails a commit:
+  (back-pressure) instead of dropping records. A group commit is attempted up to three times, with
+  a short wait between attempts, so a fault that clears (another process holding the database, a
+  file briefly unavailable) does not end protection; each failed attempt before the last is
+  reported as a warning. A failure of the database that outlasts the retries (disk full, no permission) never fails a commit:
   recovery protection turns off and a diagnostic says so; the next successful save turns it on
   again.
 - **Save and close.** A save deletes the records up to the saved state's last transaction and
