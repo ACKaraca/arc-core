@@ -1130,7 +1130,7 @@ origin) and a bound to `Generated { marks, fallback }`; a mark is a segment or a
   only on the placement), repeats, and is cut to each kept stretch. A dash shorter than the linear
   tolerance after cutting is dropped. A dot is a mark when its position lies on a kept stretch.
 - **Bound and fallback.** The number of lines visited plus the number of marks must not exceed the
-  bound; the display list uses the smaller of `DisplayOptions::max_dashes` and `max_primitives`.
+  bound; the display list uses the smaller of `DisplayOptions::max_hatch_marks` and `max_primitives`.
   When the bound is exceeded, or positions in a dash list cannot be told apart in `f64`, the result
   is `fallback`: no marks, and the hatch is drawn as a solid fill (a region primitive with part 1).
   No error is raised; a solid fill is the defined result of a pattern too dense to draw.
