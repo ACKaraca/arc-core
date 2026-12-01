@@ -95,6 +95,10 @@ pub struct DisplayOptions {
     pub max_primitives: usize,
     /// The bound of [`DashOptions::max_dashes`] per curve.
     pub max_dashes: usize,
+    /// The most marks of one pattern hatch; beyond it the hatch falls back to its solid fill.
+    /// It is separate from [`DisplayOptions::max_dashes`], so a list can leave dash generation to
+    /// a consumer and still hold its hatch patterns.
+    pub max_hatch_marks: usize,
     /// The fonts of text entities: the provider, the user's substitution table and the default
     /// stroke font.
     pub fonts: Fonts,
@@ -110,6 +114,7 @@ impl Default for DisplayOptions {
             max_nesting: DEFAULT_MAX_NESTING,
             max_primitives: usize::try_from(Limits::DEFAULT.array_length).unwrap_or(usize::MAX),
             max_dashes: DEFAULT_MAX_DASHES,
+            max_hatch_marks: crate::hatch::DEFAULT_MAX_HATCH_MARKS,
             fonts: Fonts::default(),
             annotation_scale: 1.0,
         }

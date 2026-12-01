@@ -1187,6 +1187,7 @@ pub(crate) fn resolution_options() -> DisplayOptions {
         max_nesting: crate::validate::DEFAULT_MAX_NESTING,
         max_primitives: usize::MAX,
         max_dashes: 0,
+        max_hatch_marks: 0,
         fonts: crate::fonts::Fonts {
             provider: Arc::new(crate::fonts::FontRegistry::default()),
             user: crate::fonts::Substitutions::default(),

@@ -65,7 +65,7 @@ pub use display::{
 };
 pub use extract::{
     ApplyReport, Extraction, ExtractionDriver, ExtractionResult, Extractor, ExtractorRegistry,
-    Outcome,
+    Outcome, SHUTDOWN_WAIT,
 };
 pub use manipulator::{Axis, Manipulator, ManipulatorKind};
 pub use overlay::{Anchor, Grid, MarkerShape, Overlay, OverlayPrimitive};

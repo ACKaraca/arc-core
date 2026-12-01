@@ -402,7 +402,10 @@ and committed-event changes.
   extractor error yields `Failed` with that error; a panic is caught and yields
   `gpu.extractor.panicked`. `take_results` returns the results delivered so far; per object a
   newer result replaces older ones, except that a failure never replaces an older success.
-  Dropping the driver cancels its jobs and joins the workers after their current extractor.
+  Dropping the driver cancels its jobs and waits `SHUTDOWN_WAIT` (2 s) for the workers. An
+  extractor that returns within that time ends its thread; one that does not keeps its own
+  thread, which ends when the extractor returns, so a caller is never held longer than the bound.
+  `newest_stamp` gives the stamp of the newest submitted job.
 - `Scene::apply_extractions` applies results in any order. A result changes the scene only when
   its stamp is greater than the stamp last applied for its object (`Scene::applied_stamp`), so
   a late result of an older revision never replaces a newer one, and a removal keeps its stamp
@@ -413,6 +416,11 @@ and committed-event changes.
   object's items and stamp as they were. The `ApplyReport` counts applied and stale results and
   lists the failures. Objects that receive items through extraction are not changed with
   `Scene::update` directly.
+- A removal leaves a **tombstone**: the object's applied stamp with no items, which is what stops
+  a late result from bringing the object back. `Scene::prune_tombstones(delivered)` removes the
+  tombstones at or below `delivered` and returns how many went; the caller states with it that no
+  result that old can arrive, taking the value from `ExtractionDriver::newest_stamp` after
+  `wait_idle` and `take_results`, with the results applied. Objects with items are never pruned.
 
 ### Viewports and redraw
 
@@ -820,13 +828,11 @@ by clips and wipeouts.
   `max_items_per_object` does not limit the lines of a hatch. A GPU pattern path was not
   built: it would have to clip patterns to regions with holes in the shader, and the strokes are
   exact. The cost is one path per line.
-- **The generation bound.** A hatch takes `DisplayOptions::max_dashes` as the bound of the lines
-  and marks it generates and falls back to a solid fill (part 1) beyond it. Extraction builds
-  lists with `max_dashes` 0 (dashes are left to the GPU), which would turn every pattern hatch
-  into that fill. A list that holds such a fill is therefore built a second time with the
-  configured `max_dashes`, and the strokes of each hatch from that list replace its fill. A hatch
-  that still exceeds the bound, or a second list that fails, keeps the solid fill. A separate bound for hatches
-  in `arc-draft` would remove the second build.
+- **The generation bound.** A hatch takes `DisplayOptions::max_hatch_marks` as the bound of the
+  lines and marks it generates and falls back to a solid fill (part 1) beyond it. The bound is
+  separate from `DisplayOptions::max_dashes`, so extraction builds one list, with `max_dashes` 0
+  (dashes are left to the GPU) and the hatch bound of `DraftOptions::display` in place: no hatch
+  needs a second build. A hatch beyond its bound is drawn as its solid fill.
 - **Solid fills** (`Shape::Region`, `Shape::Fill`) are triangulated meshes; a region with holes
   is filled by nesting parity, so a ring is filled and its hole is not. Their instances carry the
   flag `DRAFT_FILL`, which moves their depth back by half the allowance of masks: strokes drawn

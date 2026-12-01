@@ -18,9 +18,10 @@
 //!   start on the whole curve. Patterns with at most [`crate::MAX_DASH_INTERVALS`] drawn
 //!   elements are evaluated on the GPU; longer ones are generated on the CPU with
 //!   `arc_draft::linetype::dashes`, intersected with the drawn pieces, and drawn solid.
-//! - **Pattern hatch**: its strokes and dots, in one item per hatch; a hatch that the bounded
-//!   list generation turned into a solid fill is generated again with the real bound
-//!   (`restore_hatches`). Solid hatches are fills; a gradient is drawn as its flat color.
+//! - **Pattern hatch**: its strokes and dots, in one item per hatch; the list is built once with
+//!   the hatch bound of [`DraftOptions::display`] (`DisplayOptions::max_hatch_marks`), which dash
+//!   generation off leaves alone, so no hatch is rebuilt. A hatch beyond the bound is a solid
+//!   fill. Solid hatches are fills; a gradient is drawn as its flat color.
 //! - **Outline text**: a [`Shape::Glyphs`] run is drawn from the glyph meshes of
 //!   [`crate::glyph::GlyphCache`], one item per distinct glyph, instanced with the run's
 //!   transform (CORE-GPU-012).
@@ -49,7 +50,6 @@ use arc_draft::display::{
     DisplayList, DisplayOptions, Lists, Primitive, Shape, entity_list, space_list, viewport_list,
 };
 use arc_draft::fonts::OutlineFont;
-use arc_draft::hatch::HATCH;
 use arc_draft::layout::{LAYOUT, VIEWPORT, settings, sheet_size};
 use arc_draft::linetype::{DashOptions, Dashes, Pattern, dashes};
 use arc_draft::text_layout::PositionedGlyph;
@@ -83,7 +83,8 @@ pub const MARGIN_COLOR: Color = Color::new(0.5, 0.5, 0.5, 1.0);
 /// The options of drafting extraction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftOptions {
-    /// The display-list options; [`display_options`] turns their dash generation off.
+    /// The display-list options; [`display_options`] turns their dash generation off and keeps
+    /// their [`DisplayOptions::max_hatch_marks`].
     pub display: DisplayOptions,
     /// The lineweight in millimeters of a primitive with the default lineweight.
     pub default_lineweight_mm: f64,
@@ -109,7 +110,8 @@ impl Default for DraftOptions {
 }
 
 /// The display-list options extraction builds lists with: `options.display` without dash
-/// generation, so dashes are left to the GPU.
+/// generation, so dashes are left to the GPU. The hatch bound is kept: pattern hatches are
+/// generated here, on the CPU.
 #[must_use]
 pub fn display_options(options: &DraftOptions) -> DisplayOptions {
     DisplayOptions {
@@ -839,55 +841,6 @@ fn group(
     Ok(builder.out)
 }
 
-/// The entity a primitive's appearance comes from: the drawing entity.
-fn drawing_entity(p: &Primitive) -> ObjectId {
-    p.path.last().copied().unwrap_or(p.source)
-}
-
-/// Replaces the solid fallbacks of pattern hatches with their pattern strokes.
-///
-/// Lists are built without dash generation (`max_dashes` 0), and a hatch takes that number as
-/// its bound of generated lines and marks, so every pattern hatch arrives as the solid fill
-/// its bound falls back to (part 1). When a list holds such a fill, `rebuild` builds the list
-/// again with the real bound, and the primitives of each of those hatches replace the fill;
-/// a hatch that still falls back, or a failed rebuild, keeps the fill.
-fn restore_hatches(
-    snapshot: &Snapshot,
-    primitives: Vec<Primitive>,
-    options: &DraftOptions,
-    rebuild: impl FnOnce(&DisplayOptions) -> Result<Vec<Primitive>>,
-) -> Vec<Primitive> {
-    let fallback = |p: &Primitive| {
-        p.part == 1
-            && matches!(p.shape, Shape::Region(_))
-            && type_of(snapshot, drawing_entity(p)) == Some(HATCH)
-    };
-    if !primitives.iter().any(fallback) {
-        return primitives;
-    }
-    let Ok(full) = rebuild(&options.display) else {
-        return primitives;
-    };
-    let mut marks: BTreeMap<(ObjectId, Vec<ObjectId>), Vec<Primitive>> = BTreeMap::new();
-    for p in full {
-        let is_hatch = type_of(snapshot, drawing_entity(&p)) == Some(HATCH);
-        if is_hatch && !matches!(p.shape, Shape::Region(_)) {
-            marks.entry((p.source, p.path.clone())).or_default().push(p);
-        }
-    }
-    let mut out = Vec::with_capacity(primitives.len());
-    for p in primitives {
-        match fallback(&p)
-            .then(|| marks.remove(&(p.source, p.path.clone())))
-            .flatten()
-        {
-            Some(strokes) => out.extend(strokes),
-            None => out.push(p),
-        }
-    }
-    out
-}
-
 /// The extraction of the primitives of one object of a list: masks painted with `mask`
 /// ([`PAINT_BACKGROUND`] or [`PAINT_PAPER`]), and fills and masks clipped to `clip` when it is
 /// given (a viewport list's clip boundary).
@@ -927,10 +880,8 @@ pub fn extract_entity(
         return Ok(DraftExtraction::default());
     };
     let list = entity_list(snapshot, entity, &display_options(options))?;
-    let primitives = restore_hatches(snapshot, list.primitives, options, |d| {
-        Ok(entity_list(snapshot, entity, d)?.primitives)
-    });
-    let visible: Vec<Primitive> = primitives
+    let visible: Vec<Primitive> = list
+        .primitives
         .into_iter()
         .filter(|p| !p.layers.iter().any(|l| layer_hidden(snapshot, *l)))
         .collect();
@@ -985,10 +936,7 @@ pub fn space_extractions(
     space: ObjectId,
     options: &DraftOptions,
 ) -> Result<Vec<(ObjectId, DraftExtraction)>> {
-    let mut list = space_list(snapshot, Lists::Direct, space, &display_options(options))?;
-    list.primitives = restore_hatches(snapshot, list.primitives, options, |d| {
-        Ok(space_list(snapshot, Lists::Direct, space, d)?.primitives)
-    });
+    let list = space_list(snapshot, Lists::Direct, space, &display_options(options))?;
     let (widths, mask) = if is_layout(snapshot, space) {
         (Widths::Paper, PAINT_PAPER)
     } else {
@@ -1084,12 +1032,9 @@ pub fn sheet_extractions(
     }
     let display = display_options(options);
     for viewport in owned(snapshot, space, VIEWPORT) {
-        let Ok(mut list) = viewport_list(snapshot, Lists::Direct, viewport, &display) else {
+        let Ok(list) = viewport_list(snapshot, Lists::Direct, viewport, &display) else {
             continue;
         };
-        list.primitives = restore_hatches(snapshot, list.primitives, options, |d| {
-            Ok(viewport_list(snapshot, Lists::Direct, viewport, d)?.primitives)
-        });
         let clip = list.clip.clone();
         let extraction = extract_primitives(
             snapshot,
@@ -1185,6 +1130,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(clip_of(&skew, &options).unwrap().rectangle, None);
+    }
+
+    #[test]
+    fn display_options_turn_dashes_off_and_keep_the_hatch_bound() {
+        let options = DraftOptions {
+            display: arc_draft::display::DisplayOptions {
+                max_dashes: 7,
+                max_hatch_marks: 11,
+                ..Default::default()
+            },
+            ..DraftOptions::default()
+        };
+        let display = display_options(&options);
+        assert_eq!(display.max_dashes, 0);
+        assert_eq!(display.max_hatch_marks, 11);
     }
 
     #[test]
