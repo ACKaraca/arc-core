@@ -14,7 +14,9 @@
 mod support;
 
 use arc_base::{Cancel, Limits};
-use arc_io_ifc::{Number, PropertyValue, QuantityKind, ReadOptions, Schema, Value, read, reasons};
+use arc_io_ifc::{
+    Number, PropertyValue, QuantityKind, ReadOptions, Schema, TablesSource, Value, read, reasons,
+};
 
 /// The file, the typed views and the loss report of the read.
 fn views(
@@ -146,6 +148,12 @@ fn check_project(schema: &str, expected: Schema) {
             unit,
             set_point,
         } => {
+            if file.tables_source() == TablesSource::Ifc4x3Fallback && expected == Schema::Ifc2x3 {
+                // An IFC2X3 bounded value lacks the `SetPointValue` of IFC4X3, so the fallback
+                // does not map it (`io.ifc.fallback_attribute_count`); the rest is not read.
+                assert!(upper.is_none() && lower.is_none());
+                return;
+            }
             assert_eq!(upper.as_ref().unwrap().value, Value::Real(300.0));
             assert_eq!(lower.as_ref().unwrap().value, Value::Real(100.0));
             // IFC2X3 has no SetPointValue; the other schemas carry it.
@@ -264,9 +272,9 @@ fn property_description_is_read_by_name_in_every_schema() {
     }
 }
 
-/// With the tables, a value beyond the attributes of the file's schema is not read: IFC2X3 has no
-/// `Formula`, so a fifth parameter of a quantity gives no formula. Without them, the position the
-/// attribute has where it exists is read.
+/// With the tables of the file's schema, a value beyond its attributes is not read: IFC2X3 has no
+/// `Formula`, so a fifth parameter of a quantity gives no formula. Through the IFC4X3 tables, which
+/// declare it, it is read.
 #[test]
 fn attributes_the_schema_lacks_are_absent() {
     let text = support::project("IFC2X3").replace(
@@ -284,7 +292,8 @@ fn attributes_the_schema_lacks_are_absent() {
         .iter()
         .find(|q| q.kind == QuantityKind::Volume)
         .unwrap();
-    let expected = if file.tables().is_some() {
+    // Only the tables of IFC2X3 know it has no `Formula`; through IFC4X3 the fifth value is one.
+    let expected = if file.tables_source() == TablesSource::Own {
         None
     } else {
         Some("L*W*H")
@@ -315,7 +324,12 @@ fn attributes_are_found_by_name_where_positions_differ() {
         let file = read(text.as_bytes(), &mut ReadOptions::default())
             .unwrap()
             .file;
-        let Some(tables) = file.tables() else {
+        // The layouts differ by schema, so only the tables of the file's own schema read them; the
+        // IFC4X3 fallback does not read an IFC2X3 record of another order (see `schema::fallback`).
+        let Some(tables) = file
+            .tables()
+            .filter(|_| file.tables_source() == TablesSource::Own)
+        else {
             eprintln!("skipped {schema}: schema tables not generated (cargo xtask ifc-schema)");
             continue;
         };

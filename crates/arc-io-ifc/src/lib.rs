@@ -55,7 +55,8 @@ pub use options::SystemClock;
 pub use options::{Clock, Progress, ReadOptions, ReadOutput};
 pub use read::read;
 pub use schema::{
-    Conformance, Finding, InverseIndex, Referrer, RuleCount, RuleScope, Typed, WhereCount,
+    Conformance, FallbackMismatch, Finding, InverseIndex, Referrer, RuleCount, RuleScope,
+    TablesSource, Typed, WhereCount,
 };
 pub use views::{
     ClassCoverage, ClassificationRef, ClassificationSystem, Connection, ConstituentView, CrsView,

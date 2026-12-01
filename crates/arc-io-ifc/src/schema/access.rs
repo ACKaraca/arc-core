@@ -219,10 +219,17 @@ fn logical(item: &str) -> Option<Option<bool>> {
 }
 
 impl IfcFile {
-    /// The tables of the file's schema, or `None` for another schema or a build without them.
+    /// The tables the file is read through: those of its schema, or for an IFC4 or IFC2X3 file
+    /// in a build without them the tables of IFC4X3 (see [`IfcFile::tables_source`] and
+    /// [`FallbackMismatch`](super::FallbackMismatch)). `None` for another schema or a build
+    /// without tables.
     #[must_use]
     pub fn tables(&self) -> Option<&'static SchemaTables> {
-        SchemaTables::of(&self.schema)
+        match self.tables_source() {
+            super::TablesSource::Own => SchemaTables::of(&self.schema),
+            super::TablesSource::Ifc4x3Fallback => SchemaTables::ifc4x3(),
+            super::TablesSource::Absent => None,
+        }
     }
 
     /// The value of the attribute `name` (ignoring ASCII case) in a record of a simple instance,
@@ -230,8 +237,7 @@ impl IfcFile {
     /// entity or attribute the schema does not declare, or when the record is too short.
     #[must_use]
     pub fn attribute<'a>(&self, record: &'a Record, name: &str) -> Option<&'a Parameter> {
-        let tables = self.tables()?;
-        let entity = tables.entity_index(&record.type_name)?;
+        let (tables, entity) = self.mapped_entity(record, false)?;
         let (position, _) = tables.attribute_position(entity, name)?;
         record.parameters.get(position)
     }
@@ -249,6 +255,7 @@ impl IfcFile {
             parts => {
                 let tables = self.tables()?;
                 parts.iter().find_map(|part| {
+                    self.mapped_entity(part, true)?;
                     let entity = tables.entity(&part.type_name)?;
                     let i = entity
                         .attributes
@@ -264,8 +271,7 @@ impl IfcFile {
     /// as for [`IfcFile::attribute`], or when the value is not of the declared type.
     #[must_use]
     pub fn typed_attribute<'a>(&self, record: &'a Record, name: &str) -> Option<Typed<'a>> {
-        let tables = self.tables()?;
-        let entity = tables.entity_index(&record.type_name)?;
+        let (tables, entity) = self.mapped_entity(record, false)?;
         let (position, attribute) = tables.attribute_position(entity, name)?;
         tables.decode(attribute.ty, record.parameters.get(position)?)
     }
@@ -273,15 +279,19 @@ impl IfcFile {
     /// The value of an attribute the views or the geometry evaluator read: by name where the
     /// tables declare the record's entity, at the attribute's fixed position otherwise.
     pub(crate) fn attr<'a>(&self, record: &'a Record, attr: Attr) -> Option<&'a Parameter> {
-        match self
-            .tables()
-            .and_then(|t| t.entity_index(&record.type_name).map(|e| (t, e)))
+        let Some(declared) = self.tables() else {
+            return record.parameters.get(attr.position);
+        };
+        if declared.entity_index(&record.type_name).is_none()
+            && self.tables_source() == super::TablesSource::Own
         {
-            Some((tables, entity)) => tables
-                .attribute_position(entity, attr.name)
-                .and_then(|(position, _)| record.parameters.get(position)),
-            None => record.parameters.get(attr.position),
+            return record.parameters.get(attr.position);
         }
+        // An entity IFC4X3 does not declare, or a record without its layout, is not read.
+        let (tables, entity) = self.mapped_entity(record, false)?;
+        tables
+            .attribute_position(entity, attr.name)
+            .and_then(|(position, _)| record.parameters.get(position))
     }
 }
 

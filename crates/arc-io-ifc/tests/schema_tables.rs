@@ -204,3 +204,45 @@ fn dump_for_the_oracle() {
         .collect();
     std::fs::write(path, serde_json::to_string_pretty(&out).unwrap()).unwrap();
 }
+
+/// The IFC4 entities to which IFC4X3 appended optional attributes at the end are exactly those the
+/// fallback maps with fewer values (`schema::fallback::IFC4_APPENDED`). Needs the IFC4 tables.
+#[test]
+fn the_entities_ifc4x3_appends_to_are_the_listed_ones() {
+    let (Some(ifc4), Some(ifc4x3)) = (
+        SchemaTables::of(&Schema::Ifc4),
+        SchemaTables::of(&Schema::Ifc4x3),
+    ) else {
+        eprintln!("skipped: IFC4 tables not generated (cargo xtask ifc-schema)");
+        return;
+    };
+    let names = |t: &SchemaTables, e: u16| -> Vec<(String, bool)> {
+        t.positions(e)
+            .iter()
+            .map(|p| (p.attribute.name.to_ascii_uppercase(), p.attribute.optional))
+            .collect()
+    };
+    let mut appended: Vec<String> = Vec::new();
+    for (i, entity) in ifc4.entities.iter().enumerate() {
+        let (Ok(i), Some(j)) = (u16::try_from(i), ifc4x3.entity_index(entity.name)) else {
+            continue;
+        };
+        let (a, b) = (names(ifc4, i), names(ifc4x3, j));
+        if a.len() < b.len()
+            && a.iter().zip(&b).all(|(x, y)| x.0 == y.0)
+            && b[a.len()..].iter().all(|x| x.1)
+        {
+            appended.push(entity.name.to_ascii_uppercase());
+        }
+    }
+    // `IfcObjectPlacement` is abstract and has no record of its own; its subtypes are not appended
+    // (`IfcGridPlacement` gained an attribute in front, which the fallback does not map).
+    appended.retain(|n| n != "IFCOBJECTPLACEMENT");
+    let mut listed: Vec<String> = arc_io_ifc::schema::fallback::IFC4_APPENDED
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    appended.sort();
+    listed.sort();
+    assert_eq!(appended, listed);
+}

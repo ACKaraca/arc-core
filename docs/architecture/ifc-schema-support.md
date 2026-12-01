@@ -3,7 +3,7 @@
 The design for complete support of the IFC schemas in `arc-io-ifc`: what the crate covers, the size
 of the schemas, the schema-aware layer and conformance checker, round trips of foreign content,
 geometry coverage, verification and the order of implementation. The decision for generated schema
-tables is [ADR-0018](../adr/0018-ifc-schema-tables-from-express.md) (proposed). What is implemented
+tables is [ADR-0018](../adr/0018-ifc-schema-tables-from-express.md). What is implemented
 is specified in [arc-io.md](../crates/arc-io.md#ifc-reading-as-implemented); this document describes
 the target and does not claim that any of it exists.
 
@@ -74,6 +74,11 @@ repository (ADR-0018). Output, one file per schema under `crates/arc-io-ifc/src/
 Lookups are binary searches on upper-case names, so a name from a STEP file is found as written.
 `--check` regenerates and fails on any difference; `cargo xtask ci` runs it when the source directory
 is configured. A schema revision is a new digest and a reviewed table diff.
+
+Only the IFC4X3 table is stored in the repository. The IFC4 and IFC2X3 tables are generated locally
+and never committed. A build without them reads IFC4 and IFC2X3 files through the IFC4X3 tables and
+reports every record the mapping does not cover exactly (`io.ifc.fallback_*`); its conformance
+results say they were obtained against IFC4X3.
 
 ## Schema-aware access
 
@@ -239,8 +244,9 @@ self-validation on the conformance checker, round trip with foreign data) follow
 
 ## Open decisions
 
-- The license basis for tables generated from the published schemas and property set definitions
-  (ADR-0018).
+- The license basis for the property set definitions. The schema tables are settled in ADR-0018:
+  only IFC4X3 is stored, the others are local, and a distributed build reads IFC4 and IFC2X3
+  through IFC4X3.
 - The `arc-corpus-ifc` repository and the admission of published test files.
 - General solid booleans for import: a mesh boolean in `arc-mesh`, or the B-rep kernel in
   `arc-worker` so that hostile input stays out of process.

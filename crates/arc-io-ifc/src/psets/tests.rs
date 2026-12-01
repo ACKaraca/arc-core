@@ -185,15 +185,14 @@ fn every_difference_is_reported_with_a_stable_code() {
         ("io.ifc.pset_value_type", "Tags", "IfcLabel", ""),
         ("io.ifc.pset_property_unknown", "Colour", "", ""),
     ];
-    // The reference type needs the schema tables to judge subtypes.
-    if crate::schema::SchemaTables::of(&crate::Schema::Ifc4).is_some() {
-        expected.push((
-            "io.ifc.pset_value_type",
-            "Owner",
-            "IfcPerson",
-            "IFCORGANIZATION",
-        ));
-    }
+    // The reference type needs the schema tables to judge subtypes: those of IFC4, or of IFC4X3
+    // in their place.
+    expected.push((
+        "io.ifc.pset_value_type",
+        "Owner",
+        "IfcPerson",
+        "IFCORGANIZATION",
+    ));
     expected.extend([
         (
             "io.ifc.pset_value_type",

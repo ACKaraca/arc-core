@@ -272,7 +272,7 @@ fn wall_with_opening(body: &str) -> String {
         "CSG"
     };
     let extra = format!(
-        "#903=IFCOPENINGELEMENT('0OpenAAAAAAAAAAAAAAAA1',$,'Opening',$,$,#104,#910,$,$,.OPENING.);\n\
+        "#903=IFCOPENINGELEMENT('0OpenAAAAAAAAAAAAAAAA1',$,'Opening',$,$,#104,#910,$,.OPENING.);\n\
 #910=IFCPRODUCTDEFINITIONSHAPE($,$,(#911));\n#911=IFCSHAPEREPRESENTATION(#103,'Body','{rep}',(#50));\n\
 #920=IFCRELVOIDSELEMENT('0VoidAAAAAAAAAAAAAAAA1',$,$,$,#902,#903);\n{body}"
     );
@@ -364,7 +364,7 @@ fn opening_in_a_brep_wall_and_a_profile_opening_are_subtracted() {
     let brep = b.add(&format!("IFCFACETEDBREP(#{shell})"));
     let lines = format!("#10=IFCFACETEDBREP(#{shell});\n{}", b.lines);
     let _ = brep;
-    let extra = "#903=IFCOPENINGELEMENT('0OpenAAAAAAAAAAAAAAAA1',$,'Opening',$,$,#104,#910,$,$,.OPENING.);\n\
+    let extra = "#903=IFCOPENINGELEMENT('0OpenAAAAAAAAAAAAAAAA1',$,'Opening',$,$,#104,#910,$,.OPENING.);\n\
 #910=IFCPRODUCTDEFINITIONSHAPE($,$,(#911));\n#911=IFCSHAPEREPRESENTATION(#103,'Body','CSG',(#50));\n\
 #920=IFCRELVOIDSELEMENT('0VoidAAAAAAAAAAAAAAAA1',$,$,$,#902,#903);\n\
 #50=IFCBLOCK(#51,1.,1.,1.);\n#51=IFCAXIS2PLACEMENT3D(#52,$,$);\n#52=IFCCARTESIANPOINT((1.,-0.5,1.));\n";

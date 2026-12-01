@@ -135,7 +135,8 @@ fn reference(parameter: Option<&Parameter>) -> Option<u64> {
 
 impl<'f> Ctx<'f> {
     fn new(file: &'f IfcFile, limits: &Limits, cancel: &'f Cancel) -> Result<Self> {
-        let tables = SchemaTables::of(&file.schema)
+        let tables = file
+            .tables()
             .ok_or_else(|| Error::new(codes::IDS_SCHEMA_UNAVAILABLE))?;
         let mut ctx = Self {
             file,

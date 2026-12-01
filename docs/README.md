@@ -75,7 +75,7 @@ the document for the area you work on and the specification of the crate you cha
 | [adr/0013-geometry-encoding.md](adr/0013-geometry-encoding.md) | Hand-written versioned geometry encoding |
 | [adr/0015-stroke-font-format.md](adr/0015-stroke-font-format.md) | Versioned text format for Arc stroke fonts |
 | [adr/0016-hatch-pattern-format.md](adr/0016-hatch-pattern-format.md) | Versioned text format for Arc hatch patterns |
-| [adr/0018-ifc-schema-tables-from-express.md](adr/0018-ifc-schema-tables-from-express.md) | IFC schema tables generated from the published EXPRESS schemas (proposed) |
+| [adr/0018-ifc-schema-tables-from-express.md](adr/0018-ifc-schema-tables-from-express.md) | IFC schema tables generated from the published EXPRESS schemas |
 
 ## Repository root
 
