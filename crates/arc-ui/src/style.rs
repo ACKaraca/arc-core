@@ -4,9 +4,11 @@
 //! A [`StylePicker`] is a drop-down fed by the caller: a list of [`StyleEntry`] values, each with
 //! an identifier, a display name and a [`Preview`]. The caller maps its own styles to entries, so
 //! this module knows nothing of document types. The drop-down shows the current entry, opens with
-//! a click, Enter or Space, filters the list as the user types (matching the name or the
-//! identifier, as [`crate::text::matches_filter`] does) and moves through it with the arrow keys.
-//! Enter returns the chosen identifier; Escape closes without a choice.
+//! a click, Enter or Space, filters the list as the user types (matching the name, the identifier
+//! or the category, as [`crate::text::matches_filter` does) and moves through it with the arrow
+//! keys. An entry that carries a category is listed under a heading with its name; headings are
+//! not choices, and the arrow keys skip them. Enter returns the chosen identifier; Escape closes
+//! without a choice.
 //!
 //! The color picker also offers a true color: when the filter text is a six-digit hexadecimal
 //! color (with or without `#`), an extra last row offers it, and choosing it returns the identifier
@@ -81,12 +83,17 @@ pub struct StyleEntry {
     pub name: String,
     /// The preview.
     pub preview: Preview,
+    /// The category the entry belongs to (user data, not a message): entries of one category
+    /// are listed under a heading with the category's name. `None` for none.
+    pub category: Option<String>,
 }
 
-/// What the drop-down lists: an entry by index, or the true color offered by the filter text.
+/// What the drop-down lists: an entry by index, the heading of a category, or the true color
+/// offered by the filter text.
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Entry(usize),
+    Heading(String),
     TrueColor([u8; 3]),
 }
 
@@ -142,31 +149,61 @@ impl StylePicker {
         Ok(())
     }
 
-    /// The indices of the entries whose name or identifier matches `filter`, in list order. An
-    /// empty filter matches every entry.
+    /// The indices of the entries whose name, identifier or category matches `filter`, in list
+    /// order. An empty filter matches every entry.
     #[must_use]
     pub fn matching(entries: &[StyleEntry], filter: &str, language: &str) -> Vec<usize> {
         entries
             .iter()
             .enumerate()
             .filter(|(_, e)| {
-                matches_filter(&e.name, filter, language) || matches_filter(&e.id, filter, language)
+                matches_filter(&e.name, filter, language)
+                    || matches_filter(&e.id, filter, language)
+                    || e.category
+                        .as_ref()
+                        .is_some_and(|category| matches_filter(category, filter, language))
             })
             .map(|(index, _)| index)
             .collect()
     }
 
     fn rows(&self, entries: &[StyleEntry]) -> Vec<Row> {
-        let mut rows: Vec<Row> = Self::matching(entries, &self.filter, &self.language)
-            .into_iter()
-            .map(Row::Entry)
-            .collect();
+        let mut rows: Vec<Row> = Vec::new();
+        let mut last: Option<String> = None;
+        for index in Self::matching(entries, &self.filter, &self.language) {
+            let category = entries.get(index).and_then(|e| e.category.clone());
+            if category != last
+                && let Some(name) = category.clone()
+            {
+                rows.push(Row::Heading(name));
+            }
+            last = category;
+            rows.push(Row::Entry(index));
+        }
         if self.kind == StyleKind::Color
             && let Some(rgb) = true_color(&self.filter)
         {
             rows.push(Row::TrueColor(rgb));
         }
         rows
+    }
+
+    /// The rank of the row at `index` among the selectable rows (entries and the true color);
+    /// `None` for a heading.
+    fn choice_rank(rows: &[Row], index: usize) -> Option<usize> {
+        if !rows
+            .get(index)
+            .is_some_and(|row| !matches!(row, Row::Heading(_)))
+        {
+            return None;
+        }
+        Some(
+            rows[..=index]
+                .iter()
+                .filter(|row| !matches!(row, Row::Heading(_)))
+                .count()
+                - 1,
+        )
     }
 
     /// Draws the picker for `entries` with `current` (an identifier) shown, and returns the
@@ -216,13 +253,16 @@ impl StylePicker {
         self.open = !self.open;
         self.filter.clear();
         self.focus_filter = self.open;
-        self.highlight = current
-            .and_then(|id| {
-                self.rows(entries)
-                    .iter()
-                    .position(|row| matches!(row, Row::Entry(i) if entries.get(*i).is_some_and(|e| e.id == id)))
-            })
-            .unwrap_or(0);
+        self.highlight = 0;
+        if let Some(id) = current {
+            let rows = self.rows(entries);
+            let found = rows.iter().position(
+                |row| matches!(row, Row::Entry(i) if entries.get(*i).is_some_and(|e| e.id == id)),
+            );
+            if let Some(rank) = found.and_then(|index| Self::choice_rank(&rows, index)) {
+                self.highlight = rank;
+            }
+        }
     }
 
     fn dropdown(
@@ -244,7 +284,12 @@ impl StylePicker {
             return None;
         }
         let rows = self.rows(entries);
-        let last = rows.len().saturating_sub(1);
+        // The highlight moves among the selectable rows only: headings are skipped.
+        let last = rows
+            .iter()
+            .filter(|row| !matches!(row, Row::Heading(_)))
+            .count()
+            .saturating_sub(1);
         self.highlight = self.highlight.saturating_add(down).min(last);
         self.highlight = self.highlight.saturating_sub(up);
         self.highlight = self.highlight.min(last);
@@ -267,8 +312,17 @@ impl StylePicker {
             self.highlight = 0;
         }
         let rows = self.rows(entries);
+        let choices: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !matches!(row, Row::Heading(_)))
+            .map(|(index, _)| index)
+            .collect();
         let mut chosen = None;
-        if enter && let Some(row) = rows.get(self.highlight) {
+        if enter
+            && let Some(&row_index) = choices.get(self.highlight)
+            && let Some(row) = rows.get(row_index)
+        {
             chosen = Some(row_id(row, entries));
         }
         let height = ui.spacing().interact_size.y;
@@ -278,10 +332,17 @@ impl StylePicker {
             .show_rows(ui, height, rows.len(), |ui, range| {
                 for index in range {
                     let Some(row) = rows.get(index) else { continue };
+                    if let Row::Heading(text) = row {
+                        direction.row(ui, false, |ui| {
+                            ui.weak(text.as_str());
+                        });
+                        continue;
+                    }
                     let (name, preview) = row_text(row, entries, localize);
+                    let highlighted = choices.get(self.highlight) == Some(&index);
                     direction.row(ui, false, |ui| {
                         draw_preview(ui, &preview);
-                        let response = ui.selectable_label(index == self.highlight, name);
+                        let response = ui.selectable_label(highlighted, name);
                         if response.clicked() {
                             chosen = Some(row_id(row, entries));
                         }
@@ -301,6 +362,9 @@ fn row_id(row: &Row, entries: &[StyleEntry]) -> String {
             .get(*index)
             .map(|e| e.id.clone())
             .unwrap_or_default(),
+        // A heading is never a choice; the empty identifier cannot be returned by a picker whose
+        // caller gives every entry a non-empty identifier.
+        Row::Heading(_) => String::new(),
         Row::TrueColor(rgb) => true_color_id(*rgb),
     }
 }
@@ -312,6 +376,7 @@ fn row_text(row: &Row, entries: &[StyleEntry], localize: &dyn Localize) -> (Stri
             .map_or((String::new(), Preview::None), |e| {
                 (e.name.clone(), e.preview.clone())
             }),
+        Row::Heading(_) => (String::new(), Preview::None),
         Row::TrueColor(rgb) => {
             let id = true_color_id(*rgb);
             let name = resolve(
@@ -434,6 +499,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             preview: Preview::None,
+            category: None,
         }
     }
 

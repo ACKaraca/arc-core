@@ -109,6 +109,15 @@ pub fn sort_additive(keys: &mut Vec<Sort>, columns: usize, column: usize) -> Res
     Ok(key)
 }
 
+/// Removes the key of `column`, keeping the order of the other keys. Returns whether a key was
+/// removed; a column without a key changes nothing.
+#[must_use]
+pub fn sort_remove(keys: &mut Vec<Sort>, column: usize) -> bool {
+    let before = keys.len();
+    keys.retain(|key| key.column != column);
+    before != keys.len()
+}
+
 /// Drops the keys whose column `exists` does not report, keeping the order of the others.
 pub fn retain_sort_keys(keys: &mut Vec<Sort>, exists: impl Fn(usize) -> bool) {
     keys.retain(|key| exists(key.column));
@@ -272,6 +281,30 @@ mod tests {
         assert_eq!(keys.len(), MAX_SORT_KEYS, "a refused key changes nothing");
         assert!(sort_additive(&mut keys, 8, 1).is_ok());
         assert_eq!(keys[1].direction, SortDirection::Descending);
+    }
+
+    #[test]
+    fn removing_a_key_keeps_the_order_of_the_others_and_ignores_a_keyless_column() {
+        let mut keys = vec![
+            key(2, SortDirection::Descending),
+            key(0, SortDirection::Ascending),
+            key(3, SortDirection::Ascending),
+        ];
+        assert!(sort_remove(&mut keys, 0));
+        assert_eq!(
+            keys,
+            vec![
+                key(2, SortDirection::Descending),
+                key(3, SortDirection::Ascending),
+            ]
+        );
+        assert!(!sort_remove(&mut keys, 1), "column 1 has no key");
+        assert_eq!(keys.len(), 2);
+        assert!(sort_remove(&mut keys, 3));
+        assert_eq!(keys, vec![key(2, SortDirection::Descending)]);
+        assert!(sort_remove(&mut keys, 2));
+        assert!(keys.is_empty());
+        assert!(!sort_remove(&mut keys, 2), "an empty list changes nothing");
     }
 
     #[test]

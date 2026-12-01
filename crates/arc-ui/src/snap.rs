@@ -5,7 +5,7 @@
 //! alignment tracking lines from the points the user acquired. The module computes no snap; it
 //! paints the data it is given. With no snap, nothing is drawn, tracking lines included.
 
-use egui::{FontId, Pos2, Shape, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, FontId, Pos2, Shape, Stroke, Ui, Vec2, pos2, vec2};
 
 use crate::text::{Localize, Message, messages, resolve};
 
@@ -14,6 +14,16 @@ pub const MAX_TRACKING: usize = 16;
 
 /// Half the size of a marker, in logical points.
 pub const MARKER_RADIUS: f32 = 6.0;
+
+/// The distance in screen points over which a tracking line fades from the snap to its floor
+/// strength.
+pub const FADE_DISTANCE: f32 = 600.0;
+
+/// The weakest strength a tracking line fades to, as a share of the stroke's color.
+pub const FADE_FLOOR: f32 = 0.3;
+
+/// The pieces one tracking segment is split into so that it can fade along its length.
+const FADE_STEPS: u16 = 8;
 
 /// The kind of a snap: what the snapped point is on the geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,16 +128,19 @@ pub struct Snap {
 }
 
 /// Paints the feedback of `snap` with its label and `tracking` segments in screen coordinates.
-/// Draws nothing when `snap` is `None`. At most [`MAX_TRACKING`] segments are drawn.
+/// Draws nothing when `snap` is `None`. At most [`MAX_TRACKING`] segments are drawn; each fades
+/// with its distance from the snapped point (see [`fade_strength`]).
 pub fn paint(ui: &Ui, localize: &dyn Localize, snap: Option<&Snap>, tracking: &[[Pos2; 2]]) {
     let Some(snap) = snap else {
         return;
     };
     let painter = ui.painter();
     let stroke = ui.visuals().selection.stroke;
-    let line = Stroke::new(1.0, stroke.color);
     for segment in tracking.iter().take(MAX_TRACKING) {
-        painter.line_segment(*segment, line);
+        for (from, to) in fade_pieces(*segment, snap.position) {
+            let strength = fade_strength((from.distance(to) + to.distance(snap.position)) * 0.5);
+            painter.line_segment([from, to], Stroke::new(1.0, faded(stroke.color, strength)));
+        }
     }
     draw_marker(painter, snap.kind.marker(), snap.position, stroke);
 
@@ -139,6 +152,42 @@ pub fn paint(ui: &Ui, localize: &dyn Localize, snap: Option<&Snap>, tracking: &[
     let rect = egui::Rect::from_min_size(pos2(at.x, at.y - size.y), size);
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
     painter.galley(rect.min + vec2(4.0, 2.0), galley, stroke.color);
+}
+
+/// The strength of a tracking line `distance` screen points from the snapped point: the full
+/// stroke at the point, falling linearly to [`FADE_FLOOR`] at [`FADE_DISTANCE`] and beyond.
+#[must_use]
+pub fn fade_strength(distance: f32) -> f32 {
+    1.0 - (1.0 - FADE_FLOOR) * (distance / FADE_DISTANCE).clamp(0.0, 1.0)
+}
+
+/// `segment` split into [`FADE_STEPS`] equal pieces, nearest to the snapped point first when the
+/// segment's first end is the nearer one, farthest first otherwise.
+fn fade_pieces(segment: [Pos2; 2], snap: Pos2) -> Vec<(Pos2, Pos2)> {
+    let near = segment[0].distance(snap) <= segment[1].distance(snap);
+    let (from, to) = if near {
+        (segment[0], segment[1])
+    } else {
+        (segment[1], segment[0])
+    };
+    (0..FADE_STEPS)
+        .map(|step| {
+            let start = f32::from(step) / f32::from(FADE_STEPS);
+            let end = f32::from(step + 1) / f32::from(FADE_STEPS);
+            (from.lerp(to, start), from.lerp(to, end))
+        })
+        .collect()
+}
+
+/// The stroke color at `strength`: its alpha scaled by `strength`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the alpha is clamped to the byte range first"
+)]
+fn faded(color: Color32, strength: f32) -> Color32 {
+    let alpha = (f32::from(color.a()) * strength).clamp(0.0, 255.0).round();
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha as u8)
 }
 
 /// Draws one marker centered at `center`.

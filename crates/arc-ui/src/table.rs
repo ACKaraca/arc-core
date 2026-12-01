@@ -233,6 +233,17 @@ enum Nav {
     End,
 }
 
+/// How one gesture changes the table's sort keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortGesture {
+    /// A plain click: the keys become that one key, reversed when it was ascending.
+    Single,
+    /// Ctrl or Cmd: the column is added as a secondary key, or its key toggles direction.
+    Additive,
+    /// Alt: the column's key is removed.
+    Remove,
+}
+
 /// The geometry of one frame, in screen coordinates except for `offsets`.
 struct Geometry {
     /// The whole table, including the header and the scroll bars.
@@ -407,21 +418,28 @@ impl TableView {
     }
 
     /// The intent of a click on the header of `column`, or of Enter on its cell. A plain click
-    /// sets the one key; an additive one adds or toggles a key. A refused key gives no intent.
+    /// sets the one key; an additive one adds or toggles a key; a removal drops the column's key
+    /// and names the keys that remain. A gesture that changes nothing gives no intent.
     fn sort_click(
         &mut self,
         source: &dyn TableSource,
         commands: &TableCommands,
         column: usize,
-        additive: bool,
+        gesture: SortGesture,
     ) -> Option<Intent> {
         let columns = source.column_count().min(MAX_COLUMNS);
-        let clicked = if additive {
-            table_model::sort_additive(&mut self.sort, columns, column)
-        } else {
-            table_model::sort_single(&mut self.sort, columns, column)
-        };
-        Some(sort_intent(commands, clicked.ok()?, &self.sort))
+        match gesture {
+            SortGesture::Single => {
+                let clicked = table_model::sort_single(&mut self.sort, columns, column).ok()?;
+                Some(sort_intent(commands, clicked, &self.sort))
+            }
+            SortGesture::Additive => {
+                let clicked = table_model::sort_additive(&mut self.sort, columns, column).ok()?;
+                Some(sort_intent(commands, clicked, &self.sort))
+            }
+            SortGesture::Remove => table_model::sort_remove(&mut self.sort, column)
+                .then(|| sort_keys_intent(commands, &self.sort)),
+        }
     }
 
     fn click(&mut self, cell: CellRef, extend: bool) {
@@ -701,6 +719,13 @@ impl TableView {
     ) -> Option<Intent> {
         let mut intent = None;
         let positions = (0..g.frozen).chain(self.scroll_columns(g));
+        // The position of a column in the drawn order is named to assistive technology only
+        // after a reorder: in the source order the reading order already gives it.
+        let reordered = self
+            .order
+            .iter()
+            .enumerate()
+            .any(|(at, &column)| at != column);
         for at in positions {
             let Some(index) = self.logical(at) else {
                 continue;
@@ -723,15 +748,21 @@ impl TableView {
                 .enumerate()
                 .find(|(_, key)| key.column == index)
                 .map(|(rank, key)| (rank, *key));
-            let (name, shown) = self.header_texts(localize, &info.name, key);
+            let position = reordered.then_some((at + 1, g.columns));
+            let (name, shown) = self.header_texts(localize, &info.name, key, position);
             let response =
                 ui.interact(visible, id.with(("header", index)), Sense::click_and_drag());
             response.widget_info(|| WidgetInfo::labeled(Role::ColumnHeader, true, name.as_str()));
             if response.clicked() && info.sortable {
-                let additive = ui.input(|i| i.modifiers.command);
-                intent = self
-                    .sort_click(source, commands, index, additive)
-                    .or(intent);
+                let modifiers = ui.input(|i| i.modifiers);
+                let gesture = if modifiers.alt {
+                    SortGesture::Remove
+                } else if modifiers.command {
+                    SortGesture::Additive
+                } else {
+                    SortGesture::Single
+                };
+                intent = self.sort_click(source, commands, index, gesture).or(intent);
             }
             self.reorder_by_drag(ui, g, index, &response);
 
@@ -751,48 +782,72 @@ impl TableView {
     }
 
     /// The accessible name and the shown text of a header: the name, then the sort direction
-    /// arrow and, with several keys, the key's position.
+    /// arrow and, with several keys, the key's position. When `position` is given, the name also
+    /// states the column's place in the drawn order.
     fn header_texts(
         &self,
         localize: &dyn Localize,
         name: &str,
         key: Option<(usize, Sort)>,
+        position: Option<(usize, usize)>,
     ) -> (String, String) {
-        let Some((rank, key)) = key else {
-            return (name.to_owned(), name.to_owned());
+        let mut spoken = match key {
+            Some((rank, key)) => {
+                let several = self.sort.len() > 1;
+                let direction = match key.direction {
+                    SortDirection::Ascending => messages::TABLE_ASCENDING,
+                    SortDirection::Descending => messages::TABLE_DESCENDING,
+                };
+                let direction = Value::Text(direction.text(localize));
+                if several {
+                    resolve(
+                        localize,
+                        messages::TABLE_SORTED_KEY.message_id,
+                        &[
+                            ("name", Value::Text(name.to_owned())),
+                            ("direction", direction),
+                            ("key", count_value(rank + 1)),
+                            ("keys", count_value(self.sort.len())),
+                        ],
+                    )
+                } else {
+                    resolve(
+                        localize,
+                        messages::TABLE_SORTED.message_id,
+                        &[
+                            ("name", Value::Text(name.to_owned())),
+                            ("direction", direction),
+                        ],
+                    )
+                }
+            }
+            None => name.to_owned(),
         };
-        let several = self.sort.len() > 1;
-        let (direction, arrow) = match key.direction {
-            SortDirection::Ascending => (messages::TABLE_ASCENDING, "▲"),
-            SortDirection::Descending => (messages::TABLE_DESCENDING, "▼"),
+        let shown = match key {
+            Some((rank, key)) => {
+                let arrow = match key.direction {
+                    SortDirection::Ascending => "▲",
+                    SortDirection::Descending => "▼",
+                };
+                if self.sort.len() > 1 {
+                    format!("{name} {arrow} {}", rank + 1)
+                } else {
+                    format!("{name} {arrow}")
+                }
+            }
+            None => name.to_owned(),
         };
-        let direction = Value::Text(direction.text(localize));
-        let spoken = if several {
-            resolve(
+        if let Some((at, count)) = position {
+            spoken = resolve(
                 localize,
-                messages::TABLE_SORTED_KEY.message_id,
+                messages::TABLE_COLUMN_POSITION.message_id,
                 &[
-                    ("name", Value::Text(name.to_owned())),
-                    ("direction", direction),
-                    ("key", count_value(rank + 1)),
-                    ("keys", count_value(self.sort.len())),
+                    ("name", Value::Text(spoken)),
+                    ("position", count_value(at)),
+                    ("count", count_value(count)),
                 ],
-            )
-        } else {
-            resolve(
-                localize,
-                messages::TABLE_SORTED.message_id,
-                &[
-                    ("name", Value::Text(name.to_owned())),
-                    ("direction", direction),
-                ],
-            )
-        };
-        let shown = if several {
-            format!("{name} {arrow} {}", rank + 1)
-        } else {
-            format!("{name} {arrow}")
-        };
+            );
+        }
         (spoken, shown)
     }
 
@@ -1202,18 +1257,7 @@ impl TableView {
             self.start_edit(source, cursor);
         }
 
-        // Ctrl or Cmd with Enter adds or toggles a secondary key; Enter alone edits or sorts.
-        let additive = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let enter = !additive && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        if (enter || additive)
-            && let Some(cursor) = self.cursor
-        {
-            if enter && self.edit.is_some() && source.editable(cursor.row, cursor.column) {
-                self.start_edit(source, cursor);
-            } else if source.column(cursor.column).is_some_and(|c| c.sortable) {
-                intent = self.sort_click(source, commands, cursor.column, additive);
-            }
-        }
+        intent = self.enter(ui, source, commands).or(intent);
 
         if take_events(ui, |e| matches!(e, Event::Copy))
             .next()
@@ -1227,6 +1271,42 @@ impl TableView {
             }
         }
         intent
+    }
+
+    /// Enter on the cursor cell, with the modifier of the key read as a sort gesture: a plain
+    /// Enter opens the editor of an editable cell and otherwise sorts the column, Ctrl or Cmd
+    /// adds or toggles a secondary key, and Alt removes the column's key.
+    fn enter(
+        &mut self,
+        ui: &mut Ui,
+        source: &dyn TableSource,
+        commands: &TableCommands,
+    ) -> Option<Intent> {
+        let remove = ui.input_mut(|i| i.consume_key(Modifiers::ALT, Key::Enter));
+        let additive = !remove && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let enter =
+            !remove && !additive && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let gesture = if remove {
+            Some(SortGesture::Remove)
+        } else if additive {
+            Some(SortGesture::Additive)
+        } else if enter {
+            Some(SortGesture::Single)
+        } else {
+            None
+        }?;
+        let cursor = self.cursor?;
+        if gesture == SortGesture::Single
+            && self.edit.is_some()
+            && source.editable(cursor.row, cursor.column)
+        {
+            self.start_edit(source, cursor);
+            return None;
+        }
+        source
+            .column(cursor.column)
+            .filter(|column| column.sortable)
+            .and_then(|_| self.sort_click(source, commands, cursor.column, gesture))
     }
 
     /// Scrolls the body (and the scrolling columns) so that `cell` is inside the viewport.
@@ -1328,6 +1408,14 @@ impl TableView {
 /// The intent of a sort click: the key the click set (`column`, `direction`) and the table's keys
 /// after it (`keys`, first key first).
 fn sort_intent(commands: &TableCommands, clicked: Sort, keys: &[Sort]) -> Intent {
+    sort_keys_intent(commands, keys)
+        .with("column", clicked.column)
+        .with("direction", clicked.direction.as_str())
+}
+
+/// The intent of a removed sort key: the table's keys after the removal (`keys`, first key
+/// first), without the `column` and `direction` a click would name.
+fn sort_keys_intent(commands: &TableCommands, keys: &[Sort]) -> Intent {
     let keys = keys
         .iter()
         .map(|key| {
@@ -1337,10 +1425,7 @@ fn sort_intent(commands: &TableCommands, clicked: Sort, keys: &[Sort]) -> Intent
             })
         })
         .collect();
-    Intent::new(commands.sort.clone())
-        .with("column", clicked.column)
-        .with("direction", clicked.direction.as_str())
-        .with("keys", serde_json::Value::Array(keys))
+    Intent::new(commands.sort.clone()).with("keys", serde_json::Value::Array(keys))
 }
 
 /// A count as a message argument.

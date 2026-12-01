@@ -1,7 +1,8 @@
 //! The tool option bar (CORE-UI-008).
 //!
 //! The bar shows the active prompt of a command as controls: a button per keyword option and a
-//! labeled field per parameter with its current value. It never calls a command driver. A
+//! labeled field per parameter with its current value, with a button per allowed keyword value
+//! when a parameter offers a choice list. It never calls a command driver. A
 //! button returns the keyword identifier, and an edited field returns its text on Enter; the
 //! application feeds the returned text to the command line exactly as typed input, so both paths
 //! give the same answer.
@@ -19,6 +20,8 @@ use crate::text::{Direction, Localize, messages, resolve};
 pub const MAX_OPTIONS: usize = 64;
 /// Parameters shown; more are not drawn.
 pub const MAX_PARAMETERS: usize = 64;
+/// The most choices one parameter offers; more are not drawn.
+pub const MAX_CHOICES: usize = 16;
 
 /// A keyword option of the active prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,15 @@ pub struct OptionControl {
     pub label: String,
     /// The shortcut letter, shown in brackets after the label.
     pub shortcut: Option<char>,
+}
+
+/// One allowed value of a keyword parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterChoice {
+    /// The identifier: the text the choice returns, which the command line accepts as the value.
+    pub id: String,
+    /// The label's message identifier.
+    pub label: String,
 }
 
 /// A parameter of the active command with its current value.
@@ -42,6 +54,8 @@ pub struct ParameterControl {
     pub value: String,
     /// Whether the field accepts input: true for the parameter the active prompt asks for.
     pub editable: bool,
+    /// The keyword values the parameter accepts; the bar offers them as buttons beside the field.
+    pub choices: Vec<ParameterChoice>,
 }
 
 /// The controls of the active prompt. The default is empty: no prompt is active.
@@ -129,7 +143,8 @@ impl OptionBar {
     }
 
     /// Draws one parameter: its label, then a field when it is editable or the value as text.
-    /// Returns the trimmed text on Enter in the field.
+    /// The field returns the trimmed text on Enter, and a choice button returns the choice's
+    /// identifier when it is clicked.
     fn parameter(
         &mut self,
         ui: &mut Ui,
@@ -161,6 +176,13 @@ impl OptionBar {
                     .desired_width(120.0),
             )
             .labelled_by(label.id);
-        enter.then(|| draft.text.trim().to_owned())
+        let mut input = enter.then(|| draft.text.trim().to_owned());
+        for choice in parameter.choices.iter().take(MAX_CHOICES) {
+            let text = resolve(localize, &choice.label, &[]);
+            if ui.add(Button::new(text)).clicked() && input.is_none() {
+                input = Some(choice.id.clone());
+            }
+        }
+        input
     }
 }

@@ -1,6 +1,7 @@
 //! The virtualized table through a headless egui context (CORE-UI-013, CORE-UI-014): a source of
 //! one million rows is asked only for rows near the viewport, the keyboard moves and scrolls the
-//! selection, frozen columns stay at the left, headers report sorts, and copy and paste produce
+//! selection, frozen columns stay at the left, headers report sorts and their position after a
+//! reorder, one sort key is removed with Alt, the resize grip drags, and copy and paste produce
 //! tab-separated text and one paste intent with the refused cells reported.
 
 #![allow(
@@ -44,6 +45,12 @@ impl Localize for English {
             ),
             "ui-table-ascending" => "ascending".to_owned(),
             "ui-table-descending" => "descending".to_owned(),
+            "ui-table-column-position" => format!(
+                "Column {} of {}: {}",
+                arg("position"),
+                arg("count"),
+                arg("name")
+            ),
             "ui-table-paste-refused" => format!("{} refused", arg("count")),
             "ui-table-copy-too-large" => "Too many cells".to_owned(),
             "ui-table-too-large" => "Text too large".to_owned(),
@@ -1132,5 +1139,126 @@ fn keys_are_seeded_from_the_source_and_survive_a_refresh_until_their_column_vani
     assert_eq!(
         sort_keys_of(&intent),
         vec![(1, "descending".to_owned()), (0, "ascending".to_owned())]
+    );
+}
+
+#[test]
+fn dragging_the_resize_grip_resizes_the_column() {
+    let ctx = new_context();
+    let source = Grid::new(5, 3);
+    let mut view = TableView::default();
+    let (first, _) = frame(&ctx, &mut view, &source, vec![]);
+    let bounds = header_of(&first, "C0").unwrap().bounds().unwrap();
+    // The grip sits at the header cell's right edge, half of it inside the column.
+    let grip = egui::pos2(
+        bounds.x1 as f32 - 1.0,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    let [press, moved, release] = drag(grip, egui::pos2(grip.x + 40.0, grip.y));
+    let _ = frame(&ctx, &mut view, &source, press);
+    let _ = frame(&ctx, &mut view, &source, moved);
+    let _ = frame(&ctx, &mut view, &source, release);
+    assert_eq!(view.column_width(0), Some(140.0));
+    assert_eq!(view.column_width(1), Some(100.0), "only C0 resized");
+    assert_eq!(view.column_order(), &[0, 1, 2], "a grip drag is not a move");
+
+    // Dragging back shrinks the column again.
+    let [press, moved, release] = drag(
+        egui::pos2(grip.x + 40.0, grip.y),
+        egui::pos2(grip.x - 20.0, grip.y),
+    );
+    let _ = frame(&ctx, &mut view, &source, press);
+    let _ = frame(&ctx, &mut view, &source, moved);
+    let _ = frame(&ctx, &mut view, &source, release);
+    assert_eq!(view.column_width(0), Some(80.0));
+}
+
+#[test]
+fn alt_removes_one_sort_key_by_click_and_by_enter_and_ignores_a_keyless_column() {
+    let ctx = new_context();
+    let source = Grid::new(10, 5);
+    let mut view = TableView::default();
+    let (first, _) = frame(&ctx, &mut view, &source, vec![]);
+    let ctrl = egui::Modifiers::COMMAND;
+    let alt = egui::Modifiers::ALT;
+    let at = |pass: &Pass, column: &str| center(&header_of(pass, column).unwrap());
+
+    // Two keys: C1, then C0 added.
+    let _ = frame(&ctx, &mut view, &source, click(at(&first, "C1")));
+    let (pass, _) = frame(&ctx, &mut view, &source, vec![]);
+    let _ = frame_with(
+        &ctx,
+        &mut view,
+        &source,
+        click_with(at(&pass, "C0"), ctrl),
+        ctrl,
+    );
+
+    // An Alt click on C1 removes its key; the intent names the keys that remain and no key.
+    let (pass, _) = frame(&ctx, &mut view, &source, vec![]);
+    let (_, intent) = frame_with(
+        &ctx,
+        &mut view,
+        &source,
+        click_with(at(&pass, "C1"), alt),
+        alt,
+    );
+    let intent = intent.expect("Alt removes the key");
+    assert!(
+        intent.params.get("column").is_none(),
+        "no key was set, so none is named"
+    );
+    assert!(intent.params.get("direction").is_none());
+    assert_eq!(sort_keys_of(&intent), vec![(0, "ascending".to_owned())]);
+    assert_eq!(view.sort_keys().len(), 1);
+
+    // Alt on a column without a key changes nothing and gives no intent.
+    let (pass, _) = frame(&ctx, &mut view, &source, vec![]);
+    let (_, none) = frame_with(
+        &ctx,
+        &mut view,
+        &source,
+        click_with(at(&pass, "C2"), alt),
+        alt,
+    );
+    assert!(none.is_none(), "a keyless column gives no intent");
+    assert_eq!(view.sort_keys().len(), 1);
+
+    // Alt with Enter removes the cursor column's key.
+    let (pass, _) = frame(&ctx, &mut view, &source, vec![]);
+    let target = cell(&pass, "r0c0").unwrap();
+    let _ = frame(&ctx, &mut view, &source, click(center(&target)));
+    let _ = frame(&ctx, &mut view, &source, vec![]);
+    let (_, intent) = frame(
+        &ctx,
+        &mut view,
+        &source,
+        vec![key_with(egui::Key::Enter, alt)],
+    );
+    let intent = intent.expect("Alt with Enter removes the key");
+    assert!(intent.params.get("column").is_none());
+    assert!(sort_keys_of(&intent).is_empty());
+    assert!(view.sort_keys().is_empty());
+}
+
+#[test]
+fn a_reordered_table_names_each_header_s_position_and_the_source_order_does_not() {
+    let ctx = new_context();
+    let source = Grid::new(10, 3);
+    let mut view = TableView::default();
+    let (first, _) = frame(&ctx, &mut view, &source, vec![]);
+    // In the source order no header names its position.
+    assert!(header(&first, "C0").is_some());
+    assert!(header(&first, "Column 1 of 3: C0").is_none());
+
+    move_c0_after_c2(&ctx, &mut view, &source, &first);
+    assert_eq!(view.column_order(), &[1, 2, 0]);
+    let (pass, _) = frame(&ctx, &mut view, &source, vec![]);
+    assert!(header(&pass, "Column 1 of 3: C1").is_some());
+    assert!(header(&pass, "Column 2 of 3: C2").is_some());
+    assert!(header(&pass, "Column 3 of 3: C0").is_some());
+    assert!(
+        header(&pass, "C0").is_none(),
+        "the position is now part of the name"
     );
 }

@@ -370,6 +370,11 @@ pub mod messages {
     pub const TABLE_DESCENDING: Message = Message {
         message_id: "ui-table-descending",
     };
+    /// The accessible name of a column header in a reordered table, with the header `name`, its
+    /// 1-based `position` in the drawn order and the `count` of drawn columns.
+    pub const TABLE_COLUMN_POSITION: Message = Message {
+        message_id: "ui-table-column-position",
+    };
     /// Shown when a paste refused cells, with `count`.
     pub const TABLE_PASTE_REFUSED: Message = Message {
         message_id: "ui-table-paste-refused",
@@ -644,6 +649,7 @@ pub(crate) mod tests {
             messages::TABLE_SORTED_KEY,
             messages::TABLE_ASCENDING,
             messages::TABLE_DESCENDING,
+            messages::TABLE_COLUMN_POSITION,
             messages::TABLE_PASTE_REFUSED,
             messages::TABLE_COPY_TOO_LARGE,
             messages::STYLE_COLOR,

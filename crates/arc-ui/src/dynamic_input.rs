@@ -1,7 +1,9 @@
 //! Dynamic input near the cursor (CORE-UI-009).
 //!
 //! During point input the panel floats beside the pointer and shows the prompt, a distance
-//! field in meters and an angle field in degrees. The fields are measured from the last point.
+//! field and an angle field in degrees. The fields are measured from the last point. The distance
+//! field shows meters unless [`DynamicInput::distance_format`] carries the document's length
+//! display format, in which case it shows that unit and a typed number is read in it.
 //!
 //! Typing in a field locks it: a locked field emits what was typed. An unlocked field follows
 //! the values the caller derives from the pointer ([`Relative`]), and emits those exact values
@@ -9,8 +11,10 @@
 //! point input, and the panel stays inside the viewport rectangle: it flips to the other side of
 //! the pointer near an edge and is clamped into the viewport when neither side fits.
 //!
-//! The widget emits values. It never computes geometry and never runs a command.
+//! The widget emits values in meters and radians. It never computes geometry and never runs a
+//! command.
 
+use arc_base::{Dimension, DisplayFormat, Quantity};
 use egui::{Area, Context, Frame, Id, Key, Modifiers, Order, Pos2, Rect, Role, Vec2, WidgetInfo};
 
 use crate::text::{Localize, messages, resolve};
@@ -37,7 +41,8 @@ struct Field {
     locked: bool,
 }
 
-/// The dynamic input's state: its two fields, the focused one and the panel's last size.
+/// The dynamic input's state: its two fields, the focused one, the distance display format and
+/// the panel's last size.
 #[derive(Debug, Clone)]
 pub struct DynamicInput {
     fields: [Field; 2],
@@ -45,6 +50,9 @@ pub struct DynamicInput {
     /// The distance field takes focus once, when the input starts.
     focus_pending: bool,
     size: Vec2,
+    /// The format the distance field shows: the document's length display format. `None` shows
+    /// meters. A format whose unit does not measure length is ignored.
+    pub distance_format: Option<DisplayFormat>,
 }
 
 impl Default for DynamicInput {
@@ -54,6 +62,7 @@ impl Default for DynamicInput {
             focus: 0,
             focus_pending: true,
             size: ESTIMATED_SIZE,
+            distance_format: None,
         }
     }
 }
@@ -89,9 +98,18 @@ pub fn parse_number(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// The text a derived value shows in an unlocked field.
-fn shown(distance: f64, angle_degrees: f64) -> [String; 2] {
-    [format!("{distance:.3}"), format!("{angle_degrees:.2}")]
+/// The text a derived value shows in an unlocked field: the distance in the display format
+/// (meters when none is set), the angle in degrees.
+fn shown(format: Option<DisplayFormat>, distance: f64, angle_degrees: f64) -> [String; 2] {
+    let distance = format
+        .filter(|format| format.unit.dimension == Dimension::LENGTH)
+        .and_then(|format| {
+            format
+                .format(Quantity::new(distance, Dimension::LENGTH), '.')
+                .ok()
+        })
+        .unwrap_or_else(|| format!("{distance:.3}"));
+    [distance, format!("{angle_degrees:.2}")]
 }
 
 impl DynamicInput {
@@ -130,7 +148,8 @@ impl DynamicInput {
             .show(ctx, |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.label(resolve(localize, prompt, &[]));
-                    let texts = derived.map(|d| shown(d.distance, d.angle.to_degrees()));
+                    let texts = derived
+                        .map(|d| shown(self.distance_format, d.distance, d.angle.to_degrees()));
                     let labels = [messages::DYNAMIC_DISTANCE, messages::DYNAMIC_ANGLE];
                     for (index, field) in self.fields.iter_mut().enumerate() {
                         let Some(label_message) = labels.get(index) else {
@@ -173,11 +192,15 @@ impl DynamicInput {
     }
 
     /// The point input from the fields: a locked field gives its typed value, an unlocked one the
-    /// derived value. `None` when a needed value is missing or not a number.
+    /// derived value. A typed distance is read in the display format's unit, and meters when no
+    /// format is set; a typed angle is read in degrees. `None` when a needed value is missing or
+    /// not a number.
     fn values(&self, derived: Option<Relative>) -> Option<Relative> {
         let [distance_field, angle_field] = &self.fields;
         let distance = if distance_field.locked {
-            parse_number(&distance_field.text)?
+            let typed = parse_number(&distance_field.text)?;
+            self.length_format()
+                .map_or(typed, |format| format.unit.to_si(typed))
         } else {
             derived?.distance
         };
@@ -187,6 +210,12 @@ impl DynamicInput {
             derived?.angle
         };
         Some(Relative { distance, angle })
+    }
+
+    /// The distance display format, when its unit measures length.
+    fn length_format(&self) -> Option<DisplayFormat> {
+        self.distance_format
+            .filter(|format| format.unit.dimension == Dimension::LENGTH)
     }
 
     /// The index of the focused field: 0 for distance, 1 for angle.
