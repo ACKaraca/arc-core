@@ -1,7 +1,8 @@
 //! Dynamic input near the cursor (CORE-UI-009): the panel stays inside the viewport at every
 //! edge, Tab moves between the distance and angle fields, typing locks a field, Enter emits the
-//! locked typed values and the unlocked pointer-derived values, and unlocked fields follow the
-//! values the caller supplies each frame.
+//! locked typed values and the unlocked pointer-derived values, unlocked fields follow the
+//! values the caller supplies each frame, and a distance display format shows and reads the
+//! document's unit while the emitted point stays in meters.
 
 #![allow(
     clippy::unwrap_used,
@@ -250,4 +251,104 @@ fn unlocked_fields_follow_the_values_the_caller_supplies() {
         result.is_none(),
         "without a pointer value an unlocked field gives nothing"
     );
+}
+
+#[test]
+fn a_distance_display_format_shows_and_reads_that_unit() {
+    let ctx = new_context();
+    let millimeter = arc_base::Unit::by_name("millimeter")
+        .copied()
+        .expect("a built-in unit");
+    let mut input = DynamicInput::default();
+    input.distance_format = Some(arc_base::DisplayFormat::new(millimeter));
+    let derived = Relative {
+        distance: 2.5,
+        angle: 0.25,
+    };
+    let pointer = egui::pos2(100.0, 100.0);
+    // The first frame builds the accessibility tree; the second shows the fields.
+    let _ = run(&ctx, &mut input, pointer, Some(derived), vec![]);
+    let (pass, _) = run(&ctx, &mut input, pointer, Some(derived), vec![]);
+    let distance = pass
+        .nodes
+        .iter()
+        .find(|n| n.value() == Some("2500 mm"))
+        .expect("the distance field in millimeters");
+    assert_eq!(distance.role(), accesskit::Role::TextInput);
+
+    // A typed distance is read in the display unit and emitted in meters.
+    let _ = run(
+        &ctx,
+        &mut input,
+        pointer,
+        Some(derived),
+        vec![select_all(), egui::Event::Text("3000".into())],
+    );
+    let (_, result) = run(
+        &ctx,
+        &mut input,
+        pointer,
+        Some(derived),
+        vec![key(egui::Key::Enter)],
+    );
+    let result = result.expect("Enter emits the point input");
+    assert_eq!(result.distance, 3.0, "3000 mm is read as 3 m");
+    assert_eq!(result.angle, derived.angle);
+
+    // A format whose unit does not measure length is ignored: meters again.
+    let degrees = arc_base::Unit::by_name("degree")
+        .copied()
+        .expect("a built-in unit");
+    let mut plain = DynamicInput::default();
+    plain.distance_format = Some(arc_base::DisplayFormat::new(degrees));
+    let _ = run(&ctx, &mut plain, pointer, Some(derived), vec![]);
+    let (pass, result) = run(
+        &ctx,
+        &mut plain,
+        pointer,
+        Some(derived),
+        vec![key(egui::Key::Enter)],
+    );
+    assert_eq!(
+        result,
+        Some(derived),
+        "an angle unit does not change the distance"
+    );
+    let distance = pass
+        .nodes
+        .iter()
+        .find(|n| n.value() == Some("2.500"))
+        .expect("the distance field in meters");
+    assert_eq!(distance.role(), accesskit::Role::TextInput);
+}
+
+#[test]
+fn a_typed_distance_may_carry_the_unit_symbol() {
+    let ctx = new_context();
+    let millimeter = arc_base::Unit::by_name("millimeter")
+        .copied()
+        .expect("a built-in unit");
+    let mut input = DynamicInput::default();
+    input.distance_format = Some(arc_base::DisplayFormat::new(millimeter));
+    let derived = Relative {
+        distance: 2.5,
+        angle: 0.25,
+    };
+    let pointer = egui::pos2(100.0, 100.0);
+    let _ = run(&ctx, &mut input, pointer, Some(derived), vec![]);
+    let _ = run(
+        &ctx,
+        &mut input,
+        pointer,
+        Some(derived),
+        vec![select_all(), egui::Event::Text("3000 mm".into())],
+    );
+    let (_, result) = run(
+        &ctx,
+        &mut input,
+        pointer,
+        Some(derived),
+        vec![key(egui::Key::Enter)],
+    );
+    assert_eq!(result.expect("Enter emits the point input").distance, 3.0);
 }

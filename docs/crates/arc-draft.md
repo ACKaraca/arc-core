@@ -1130,7 +1130,7 @@ origin) and a bound to `Generated { marks, fallback }`; a mark is a segment or a
   only on the placement), repeats, and is cut to each kept stretch. A dash shorter than the linear
   tolerance after cutting is dropped. A dot is a mark when its position lies on a kept stretch.
 - **Bound and fallback.** The number of lines visited plus the number of marks must not exceed the
-  bound; the display list uses the smaller of `DisplayOptions::max_dashes` and `max_primitives`.
+  bound; the display list uses the smaller of `DisplayOptions::max_hatch_marks` and `max_primitives`.
   When the bound is exceeded, or positions in a dash list cannot be told apart in `f64`, the result
   is `fallback`: no marks, and the hatch is drawn as a solid fill (a region primitive with part 1).
   No error is raised; a solid fill is the defined result of a pattern too dense to draw.
@@ -1571,10 +1571,12 @@ The module `snap` is headless: pure functions over a document snapshot, `arc-geo
 values. It has no UI types and holds no state of its own. A host calls it per pick or per cursor
 move and passes the results of one call into the next; a host that queries on every cursor move
 keeps a `SnapIndex` between calls (see [Snap index](#snap-index)). The host supplies, per frame: the snapshot, the
-space, a `SnapQuery` (cursor, aperture in drawing units, enabled `SnapModes`, the previous point
-`from` of the running command if any, the UCS x axis, the tolerance, `Limits`, the nesting bound),
-and for constraints a `Frame` (the UCS or the last segment direction), the optional `PolarSettings`,
-`SnapStep` and acquired tracking points.
+space, a `SnapQuery` (cursor, aperture in drawing units, running `SnapModes`, an optional
+`one_shot_override`, the previous point `from` of the running command if any, the UCS x axis, the
+tolerance, `Limits`, the nesting bound), and for constraints a `Frame` (the UCS or the last segment
+direction), the optional `PolarSettings`, `SnapStep` and acquired tracking points. A one-shot
+override enables only its selected kind for that query; the running set is unchanged for subsequent
+queries.
 
 ### Entry points
 
@@ -1628,7 +1630,8 @@ order is the kind priority of the ranking.
 
 ### Precedence
 
-`constrain` applies, in order: an object snap point (the host passes the first candidate), a
+`constrain` applies, in order: an object snap point (the host passes the first candidate, computed
+with the running set or one-shot override), a
 tracking point, ortho (when on and a previous point exists), polar tracking (only when ortho is off
 and a previous point exists), the snap step, and the raw cursor. The object snap overrides the step
 as the rows require; ortho and polar exclude each other. The rows do not order tracking against

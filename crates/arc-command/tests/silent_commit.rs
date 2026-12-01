@@ -113,6 +113,14 @@ fn low_key(ctx: &mut Context<'_>, p: Note) -> arc_base::Result<()> {
 }
 
 static AFTER: AtomicUsize = AtomicUsize::new(0);
+/// Tests that read `AFTER` hold this: the counter is shared, and tests run in parallel.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(serde::Serialize, JsonSchema)]
 struct Done {
@@ -229,6 +237,7 @@ fn steps_recorded_before_a_silent_commit_still_undo_and_redo_around_it() {
 
 #[test]
 fn a_silent_commit_may_write_only_foreign_rows() {
+    let _serial = serial();
     let (r, doc, s) = (registry_with_notes(), document(), session());
     let before = doc.snapshot();
     let ran = AFTER.load(Ordering::SeqCst);
@@ -387,6 +396,7 @@ fn undo_many_counts_steps_and_skips_silent_records() {
 
 #[test]
 fn a_dry_run_of_a_silent_command_commits_and_runs_nothing() {
+    let _serial = serial();
     let (r, doc, s) = (registry_with_notes(), document(), session());
     create(&r, &doc, &s, "a");
     assert!(doc.undo().wait().unwrap().value);
@@ -408,6 +418,7 @@ fn a_dry_run_of_a_silent_command_commits_and_runs_nothing() {
 
 #[test]
 fn an_after_commit_action_runs_once_the_transaction_committed_and_amends_the_result() {
+    let _serial = serial();
     let (r, doc, s) = (registry_with_notes(), document(), session());
     let ran = AFTER.load(Ordering::SeqCst);
     let outcome = invoke(&r, &doc, &s, "test.row.finish", json!({"text": "t"})).unwrap();

@@ -1756,10 +1756,20 @@ fn base64_decode(input: &[u8], max: u64) -> Result<Vec<u8>> {
     if pad > 2 || data.contains(&b'=') || misplaced || data.len() % 4 == 1 {
         return Err(value_invalid());
     }
-    // The reserve is bounded by the output that may be produced, and by the input it comes from.
-    let allowed = usize::try_from(max).unwrap_or(usize::MAX);
-    let reserve = (data.len() / 4 * 3 + 2).min(input.len()).min(allowed);
-    let mut out = Vec::with_capacity(reserve);
+    let tail_bytes = match data.len() % 4 {
+        0 => 0,
+        2 => 1,
+        3 => 2,
+        _ => return Err(value_invalid()),
+    };
+    let decoded_len = (data.len() / 4)
+        .checked_mul(3)
+        .and_then(|bytes| bytes.checked_add(tail_bytes))
+        .ok_or_else(|| limit("decompressed_bytes", u64::MAX))?;
+    if len_u64(decoded_len) > max {
+        return Err(limit("decompressed_bytes", len_u64(decoded_len)));
+    }
+    let mut out = Vec::with_capacity(decoded_len);
     let mut bits: u32 = 0;
     let mut accumulator: u32 = 0;
     for &byte in data {
@@ -1769,9 +1779,6 @@ fn base64_decode(input: &[u8], max: u64) -> Result<Vec<u8>> {
         if bits >= 8 {
             bits -= 8;
             out.push(u8::try_from((accumulator >> bits) & 0xFF).unwrap_or_default());
-            if len_u64(out.len()) > max {
-                return Err(limit("decompressed_bytes", len_u64(out.len())));
-            }
         }
     }
     Ok(out)
@@ -1846,6 +1853,13 @@ mod tests {
         let out = base64_decode(b"AAAA", 3).unwrap();
         assert_eq!(out, vec![0, 0, 0]);
         assert!(out.capacity() <= 3);
+    }
+
+    #[test]
+    fn base64_refuses_an_oversized_output_before_reserving_it() {
+        let error = base64_decode(b"AAAA", 2).unwrap_err();
+        assert_eq!(error.code(), "io.limit_exceeded");
+        assert_eq!(error.details().get("value"), Some(&3_i64.into()));
     }
 
     #[test]

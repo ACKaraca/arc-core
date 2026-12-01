@@ -448,6 +448,8 @@ impl RecoveryJournal {
             clock: Arc::clone(&session.clock),
             limits: session.limits,
             directory: directory.clone(),
+            #[cfg(test)]
+            faults: std::cell::Cell::new(0),
         };
         let thread = std::thread::Builder::new()
             .name("arc-doc-recovery".into())
@@ -687,6 +689,15 @@ fn write_base(conn: &Connection, base: &BaseFile) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The attempts one group commit makes before protection is turned off. A failure that clears —
+/// a lock held by another process, a file that is briefly unavailable — must not end recovery for
+/// the rest of the session, so a failed write is retried first.
+const WRITE_ATTEMPTS: u32 = 3;
+
+/// The wait before retrying a failed group commit, multiplied by the number of the attempt that
+/// failed. Small, so that the retries stay far below [`FLUSH_INTERVAL`].
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(25);
+
 /// The storage thread of a recovery journal.
 struct Writer {
     conn: Connection,
@@ -694,6 +705,9 @@ struct Writer {
     clock: Arc<dyn Clock>,
     limits: Limits,
     directory: PathBuf,
+    /// The failures a test injects before the write goes through.
+    #[cfg(test)]
+    faults: std::cell::Cell<u32>,
 }
 
 impl Writer {
@@ -781,33 +795,15 @@ impl Writer {
             .unwrap_or(u64::MAX)
     }
 
-    /// Writes `batch` in one transaction (a group commit).
+    /// Writes `batch` in one transaction (a group commit), in at most [`WRITE_ATTEMPTS`]
+    /// attempts.
     fn flush(&mut self, batch: &mut Vec<Row>) {
         if batch.is_empty() {
             return;
         }
         let records = std::mem::take(batch);
         let count = u64::try_from(records.len()).unwrap_or(u64::MAX);
-        let written = (|| -> rusqlite::Result<()> {
-            let txn = self.conn.transaction()?;
-            {
-                let mut insert = txn.prepare(
-                    "INSERT INTO arc_record (txn_id, time_unix_ms, record, hash) VALUES (?1, ?2, ?3, ?4)",
-                )?;
-                for (id, time, bytes) in &records {
-                    let time = i64::try_from(*time).unwrap_or(i64::MAX);
-                    let hash = blake3::hash(bytes);
-                    insert.execute(params![
-                        id.as_u128().to_be_bytes().as_slice(),
-                        time,
-                        bytes,
-                        hash.as_bytes().as_slice()
-                    ])?;
-                }
-            }
-            txn.commit()
-        })();
-        match written {
+        match self.write(&records) {
             Ok(()) => {
                 self.status.written.fetch_add(count, Ordering::AcqRel);
                 self.status.batches.fetch_add(1, Ordering::AcqRel);
@@ -815,6 +811,65 @@ impl Writer {
             Err(error) => self.status.off(unavailable(&self.status.path, error)),
         }
         self.status.settle(records.len());
+    }
+
+    /// Group-commits `records`, retrying a failed write: each failure before the last is reported
+    /// as a warning, and the next attempt starts from a clean state, so a transaction the database
+    /// left open is rolled back first. Only the last failure returns, and turns protection off.
+    fn write(&mut self, records: &[Row]) -> rusqlite::Result<()> {
+        let mut attempt = 1;
+        loop {
+            match self.attempt(records) {
+                Ok(()) => return Ok(()),
+                Err(error) if attempt < WRITE_ATTEMPTS => {
+                    self.status
+                        .report(Severity::Warning, unavailable(&self.status.path, error));
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    std::thread::sleep(WRITE_RETRY_DELAY.saturating_mul(attempt));
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// One attempt at group-committing `records`.
+    fn attempt(&mut self, records: &[Row]) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        if let Some(error) = self.injected() {
+            return Err(error);
+        }
+        let txn = self.conn.transaction()?;
+        {
+            let mut insert = txn.prepare(
+                "INSERT INTO arc_record (txn_id, time_unix_ms, record, hash) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (id, time, bytes) in records {
+                let time = i64::try_from(*time).unwrap_or(i64::MAX);
+                let hash = blake3::hash(bytes);
+                insert.execute(params![
+                    id.as_u128().to_be_bytes().as_slice(),
+                    time,
+                    bytes,
+                    hash.as_bytes().as_slice()
+                ])?;
+            }
+        }
+        txn.commit()
+    }
+
+    /// The write failure a test injected, when it left one.
+    #[cfg(test)]
+    fn injected(&self) -> Option<rusqlite::Error> {
+        let left = self.faults.get();
+        if left == 0 {
+            return None;
+        }
+        self.faults.set(left - 1);
+        Some(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("injected write failure".to_owned()),
+        ))
     }
 
     /// Truncates the records to the saved state and records the new base.
@@ -1411,6 +1466,7 @@ mod tests {
     use arc_base::id::Identifier;
 
     use super::*;
+    use crate::diagnostic::CollectingSink;
     use crate::txn::TxnMeta;
 
     /// A clock that advances `step` milliseconds at every reading.
@@ -1462,6 +1518,7 @@ mod tests {
             clock,
             limits: Limits::DEFAULT,
             directory: dir.clone(),
+            faults: std::cell::Cell::new(0),
         };
         assert_eq!(writer.run(&receiver), 10);
         let _ = fs::remove_dir_all(&dir);
@@ -1564,6 +1621,95 @@ mod tests {
         assert!(journal.flush(Duration::from_secs(30)));
         assert_eq!(journal.written(), 2);
         drop(journal);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The records the database holds.
+    fn rows(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM arc_record", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// A writer over a fresh database in `dir`, injecting `faults` failed attempts, with a sink
+    /// that keeps its diagnostics.
+    fn faulty_writer(dir: &Path, faults: u32) -> (Writer, Arc<Status>, Arc<CollectingSink>) {
+        let path = dir.join("db.arcrec");
+        let session = Session::new(dir, DocumentId::from_u128(1), SessionId::from_u128(1), None);
+        let conn = create(&path, &session, None, &[]).unwrap();
+        let sink = Arc::new(CollectingSink::new(16));
+        let status = Arc::new(Status::new(
+            path,
+            Some(Arc::clone(&sink) as Arc<dyn DiagnosticSink>),
+        ));
+        let writer = Writer {
+            conn,
+            status: Arc::clone(&status),
+            clock: Arc::new(SystemClock),
+            limits: Limits::DEFAULT,
+            directory: dir.to_path_buf(),
+            faults: std::cell::Cell::new(faults),
+        };
+        (writer, status, sink)
+    }
+
+    /// A directory of this test, empty on entry.
+    fn fresh(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("arc-doc-recovery-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A write that fails once is retried: the record lands, protection stays on and the failure
+    /// is reported as a warning.
+    #[test]
+    fn a_transient_write_failure_is_retried_and_keeps_protection_on() {
+        let dir = fresh("retry");
+        let (mut writer, status, sink) = faulty_writer(&dir, 1);
+        let mut batch = vec![(TransactionId::from_u128(1), 0, vec![1_u8, 2, 3])];
+        writer.flush(&mut batch);
+        assert!(status.protected.load(Ordering::Acquire));
+        assert_eq!(status.written.load(Ordering::Acquire), 1);
+        assert_eq!(rows(&writer.conn), 1);
+        let (diagnostics, dropped) = sink.take();
+        assert_eq!(dropped, 0);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Severity::Warning);
+        assert_eq!(diagnostics[0].code(), codes::RECOVERY_UNAVAILABLE.code);
+        drop(writer);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A write that keeps failing turns protection off once, after the last attempt, and no record
+    /// is kept.
+    #[test]
+    fn a_write_that_keeps_failing_turns_protection_off_once() {
+        let dir = fresh("retry-failed");
+        let (mut writer, status, sink) = faulty_writer(&dir, WRITE_ATTEMPTS);
+        let mut batch = vec![(TransactionId::from_u128(1), 0, vec![1_u8, 2, 3])];
+        writer.flush(&mut batch);
+        assert!(!status.protected.load(Ordering::Acquire));
+        assert_eq!(status.written.load(Ordering::Acquire), 0);
+        assert_eq!(rows(&writer.conn), 0);
+        let (diagnostics, _) = sink.take();
+        assert_eq!(
+            usize::try_from(WRITE_ATTEMPTS).unwrap(),
+            diagnostics.len(),
+            "one warning per failed attempt before the last, and one error"
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Warning)
+                .count(),
+            usize::try_from(WRITE_ATTEMPTS).unwrap() - 1
+        );
+        assert_eq!(
+            diagnostics.last().map(|d| d.severity),
+            Some(Severity::Error)
+        );
+        drop(writer);
         let _ = fs::remove_dir_all(&dir);
     }
 }

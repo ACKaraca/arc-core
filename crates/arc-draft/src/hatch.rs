@@ -44,6 +44,9 @@ pub const HATCH_PATTERN: &str = "core.draft.hatch_pattern";
 /// The derived key of a hatch's resolved boundary.
 pub const RESOLVED: &str = "core.draft.hatch.resolved";
 
+/// The most marks ([`crate::hatch_pattern::Mark`]) a pattern hatch generates from one list
+/// before it falls back to its solid fill (see [`DisplayOptions::max_hatch_marks`]).
+pub const DEFAULT_MAX_HATCH_MARKS: usize = 100_000;
 /// The most stored loops of a hatch.
 pub const MAX_LOOPS: u64 = 4096;
 /// The most boundary objects of a hatch.
@@ -870,7 +873,7 @@ pub(crate) fn primitives(
                 angle: read_number(reader, id, "angle")?.unwrap_or(0.0),
                 origin,
             };
-            let bound = options.max_dashes.min(options.max_primitives);
+            let bound = options.max_hatch_marks.min(options.max_primitives);
             let generated = generate(
                 &resolution.region,
                 &lines,

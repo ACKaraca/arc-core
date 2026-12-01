@@ -245,10 +245,12 @@ pub fn round_trip(f: &Fixture) {
         rows
     }
     let before = f.document.snapshot();
+    // Tests of one binary run in parallel: the directory is unique per call, not per object count.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "arc-draft-text-{}-{}",
         std::process::id(),
-        before.len()
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

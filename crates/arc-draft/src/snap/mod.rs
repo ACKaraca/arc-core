@@ -173,8 +173,10 @@ pub struct SnapQuery {
     /// The pick aperture: the largest distance from the cursor to a candidate. Zero or less
     /// yields no candidates.
     pub aperture: f64,
-    /// The enabled kinds.
+    /// The running set of enabled kinds, replaced for this query by `one_shot_override` when set.
     pub modes: SnapModes,
+    /// A one-query override of the running modes. When present, only this kind is enabled.
+    pub one_shot_override: Option<SnapKind>,
     /// The previous point of the running command.
     pub from: Option<Point2>,
     /// The x axis of the current UCS; need not be unit length, must not be zero.
@@ -197,6 +199,7 @@ impl SnapQuery {
             cursor,
             aperture,
             modes,
+            one_shot_override: None,
             from: None,
             ucs_x: Vector2::x(),
             tolerance,
@@ -204,13 +207,26 @@ impl SnapQuery {
             max_depth: DEFAULT_MAX_NESTING,
         }
     }
+
+    /// Overrides the running modes for this query only.
+    #[must_use]
+    pub fn with_one_shot_override(mut self, kind: SnapKind) -> Self {
+        self.one_shot_override = Some(kind);
+        self
+    }
+
+    fn active_modes(&self) -> SnapModes {
+        self.one_shot_override
+            .map_or(self.modes, |kind| SnapModes::of(&[kind]))
+    }
 }
 
 /// The snap candidates of `space` for `query`, ranked: by kind (in [`SnapKind::ALL`] order),
 /// then actual before extended intersections, then by distance to the cursor, then by the
 /// identifiers of the entities, then by coordinates. Equal candidates are reported once.
 ///
-/// A zero or negative aperture and an empty running set yield no candidates.
+/// A zero or negative aperture, or an empty running set with no one-shot override, yields no
+/// candidates.
 ///
 /// # Errors
 ///
@@ -227,7 +243,7 @@ pub fn snap_candidates(
     query: &SnapQuery,
 ) -> Result<Vec<SnapCandidate>> {
     check_query(query)?;
-    if query.aperture <= 0.0 || query.modes == SnapModes::NONE {
+    if query.aperture <= 0.0 || query.active_modes() == SnapModes::NONE {
         return Ok(Vec::new());
     }
     let scene = Scene::collect(snapshot, space, &BuildParams::of(query))?;
@@ -337,7 +353,7 @@ pub fn snap_candidates_indexed(
     if BuildParams::of(query) != index.params {
         return Err(Error::new(codes::SNAP_INDEX_MISMATCH));
     }
-    if query.aperture <= 0.0 || query.modes == SnapModes::NONE {
+    if query.aperture <= 0.0 || query.active_modes() == SnapModes::NONE {
         return Ok(Vec::new());
     }
     query_scene(&index.scene, query)
@@ -419,7 +435,7 @@ struct Sink<'a> {
 impl Sink<'_> {
     /// Whether the kind is enabled.
     fn wants(&self, kind: SnapKind) -> bool {
-        self.query.modes.contains(kind)
+        self.query.active_modes().contains(kind)
     }
 
     /// Adds a candidate when the kind is enabled, the point is finite and it lies within the
