@@ -714,9 +714,10 @@ impl Evaluator<'_> {
     /// the IFC4 layout).
     fn has_attribute(&self, record: &Record, name: &str) -> bool {
         match self.file.tables() {
-            Some(tables) => tables
-                .entity_index(&record.type_name)
-                .is_some_and(|e| tables.attribute_position(e, name).is_some()),
+            Some(_) => self
+                .file
+                .mapped_entity(record, false)
+                .is_some_and(|(tables, e)| tables.attribute_position(e, name).is_some()),
             None => true,
         }
     }

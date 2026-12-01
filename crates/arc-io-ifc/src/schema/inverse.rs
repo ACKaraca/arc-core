@@ -96,14 +96,29 @@ impl InverseIndex {
     /// The instances that make up the inverse attribute `name` (ignoring ASCII case) of the
     /// instance `target`: those of the inverse's entity, or a subtype, that refer to `target`
     /// through the inverse's attribute. A `SET` lists each instance once; a `BAG` and a single
-    /// inverse list each reference. `None` without tables, for an unknown instance or entity, or
-    /// when the entity has no such inverse attribute.
+    /// inverse list each reference. `None` without tables, for an unknown instance or entity, when
+    /// the entity has no such inverse attribute, or when an instance referring to `target` is not
+    /// read through the IFC4X3 fallback tables.
     #[must_use]
     pub fn inverse(&self, file: &IfcFile, target: u64, name: &str) -> Option<Vec<u64>> {
         let tables = file.tables()?;
         let instance = file.instance(target)?;
         let inverse = find_inverse(tables, instance, name)?;
+        if self.incomplete(file, target) {
+            return None;
+        }
         Some(self.members(file, tables, target, inverse))
+    }
+
+    /// Whether an instance that refers to `target` is not read through the tables (see
+    /// [`super::fallback`]); an inverse attribute of `target` is then incomplete and cannot be
+    /// counted. Always false with the tables of the file's own schema.
+    pub(crate) fn incomplete(&self, file: &IfcFile, target: u64) -> bool {
+        file.tables_source() == super::TablesSource::Ifc4x3Fallback
+            && self.referrers(target).iter().any(|r| {
+                file.instance(r.instance)
+                    .is_some_and(|i| !file.instance_usable(i))
+            })
     }
 
     /// The members of `inverse` for the instance `target`.
@@ -119,7 +134,7 @@ impl InverseIndex {
             let Some(instance) = file.instance(referrer.instance) else {
                 continue;
             };
-            if refers_through(tables, instance, referrer, inverse) {
+            if refers_through(file, tables, instance, referrer, inverse) {
                 let set = inverse
                     .aggregate
                     .is_some_and(|a| a.kind == AggregateKind::Set);
@@ -155,6 +170,7 @@ pub(crate) fn find_inverse(
 /// Whether the reference `referrer` is made by an instance of the inverse's entity (or a subtype)
 /// through the inverse's attribute.
 fn refers_through(
+    file: &IfcFile,
     tables: &SchemaTables,
     instance: &Instance,
     referrer: &Referrer,
@@ -171,7 +187,7 @@ fn refers_through(
     let Some(record) = instance.records.get(referrer.record as usize) else {
         return false;
     };
-    let Some(entity) = tables.entity_index(&record.type_name) else {
+    let Some((_, entity)) = file.mapped_entity(record, instance.records.len() > 1) else {
         return false;
     };
     let position = if instance.records.len() == 1 {

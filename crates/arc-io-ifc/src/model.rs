@@ -138,6 +138,8 @@ pub struct IfcFile {
     pub(crate) by_type: BTreeMap<String, Vec<usize>>,
     parsed_bytes: u64,
     pub(crate) layout: Layout,
+    /// Read through the IFC4X3 tables even where the file's own are present.
+    pub(crate) tables_forced: bool,
 }
 
 impl IfcFile {
@@ -162,6 +164,7 @@ impl IfcFile {
             by_type: BTreeMap::new(),
             parsed_bytes,
             layout,
+            tables_forced: false,
         };
         file.reindex();
         file.layout.next_name = file

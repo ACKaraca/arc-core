@@ -132,7 +132,7 @@ application logic. The decision is
 | Layer | Guarantee on browser and tablet or phone |
 |---|---|
 | L0 | No direct operating-system calls. Time, randomness and paths come from traits that the shell implements per platform, so identifiers, quantities and tolerances behave identically everywhere. |
-| L1–L2 | `arc-geom` and `arc-solve` build for every target. `arc-mesh` builds everywhere; its Manifold-backed booleans, like `arc-brep`, are native code and follow the table below. |
+| L1–L2 | `arc-geom` and `arc-solve` build for every target. `arc-mesh` builds everywhere, its first-party booleans included; `arc-brep` is native code and follows the table below. |
 | L3 | `arc-doc` runs with one executor thread and a worker pool of any size down to one: results are identical, only latency differs. Commits flush the recovery journal on a suspend notification within the time the platform grants. `arc-command` builds without its `server` and `wasm-plugins` features in the browser. |
 | L4 | Every `arc-io-*` crate reads and writes byte buffers and streams, never paths. Readers default to the `constrained` limits profile. Format crates start no process; bridge and worker jobs are started by `arc-worker`, which these targets do not have. |
 | L5 | `arc-gpu` runs on WebGPU in the browser, Metal on iOS and Vulkan on Android, with the CPU culling path when multi-draw indirect is missing, quality and memory budgets adapted to the device, and recovery from device loss and surface changes without losing the scene. |
@@ -143,7 +143,7 @@ application logic. The decision is
 | Capability | Desktop | Browser | Tablet and phone |
 |---|---|---|---|
 | B-rep kernel (STEP and IGES import, booleans, blends) | In process or `arc-worker` | Server-side worker | Server-side worker; compiled into the application only where the license and the platform allow |
-| Mesh booleans (Manifold) | In process | Server-side worker | Compiled into the application |
+| Mesh booleans (first-party `arc-mesh::boolean`) | In process | In process (WebAssembly) | In process |
 | PDF rasterization (PDFium), 3DM import, PROJ coordinate operations | `arc-worker` or in process | Server-side worker | Server-side worker; PROJ compiled in where it builds |
 | Licensed bridges | Supported | Not available; run on a worker the user operates | Not available; run on a worker the user operates |
 | `arc-worker` and process isolation | Supported | Not available | Not available; isolation relies on the platform sandbox |

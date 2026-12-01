@@ -58,10 +58,11 @@ impl<'f> Reader<'f> {
         else {
             return false;
         };
+        let complex = instance.records.len() > 1;
         instance.records.iter().any(|r| {
-            tables
-                .entity_index(&r.type_name)
-                .is_some_and(|e| tables.is_subtype_of(e, ancestor))
+            self.file
+                .mapped_entity(r, complex)
+                .is_some_and(|(_, e)| tables.is_subtype_of(e, ancestor))
         })
     }
 

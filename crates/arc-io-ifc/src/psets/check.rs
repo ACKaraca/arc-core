@@ -171,7 +171,7 @@ pub(super) fn check(
 ) -> Result<PsetCheck> {
     let mut checker = Checker {
         file,
-        tables: SchemaTables::of(&file.schema),
+        tables: file.tables(),
         limits,
         visited: 0,
         findings: Vec::new(),

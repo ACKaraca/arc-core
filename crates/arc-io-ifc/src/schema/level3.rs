@@ -198,7 +198,8 @@ pub(super) fn check(
                 .or_insert_with(|| tables.positions(*entity)),
             _ => &[],
         };
-        let sound = structure_sound(tables, instance, &parts, simple);
+        let sound =
+            file.instance_usable(instance) && structure_sound(tables, instance, &parts, simple);
         let entity_name = || {
             instance
                 .records

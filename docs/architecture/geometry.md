@@ -85,8 +85,10 @@ the kernel.
 - **Subdivision surfaces:** Arc-owned Catmull–Clark with sharp and semi-sharp creases, corner
   vertices and boundary interpolation rules that follow the published OpenSubdiv specification, so
   limit surfaces match other tools on interchange ([ADR-0008](../adr/0008-native-subdivision-surfaces.md)).
-- **Mesh booleans** through Manifold, wrapped behind an `arc-mesh` API with Arc-owned error
-  reporting. Inputs that are not closed manifolds are rejected with the offending edges listed.
+- **Mesh booleans** first-party in `arc-mesh::boolean`: pure Rust, no FFI or `unsafe`, built for
+  WebAssembly, with bounds Arc controls and Arc-owned error reporting. Inputs that are not closed
+  manifolds are rejected with the offending edges listed. A licensed or Manifold backend may be added
+  later as an optional backend in a separate process, only if real files show failures.
 - **Simplification, vertex-cache optimization and meshlet building** through `meshopt`.
 - **Queries** through `parry`: ray casts, closest points, intersection tests, distance and contact,
   used for picking, snapping and clash detection.

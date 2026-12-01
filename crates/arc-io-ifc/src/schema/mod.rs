@@ -10,7 +10,8 @@
 //! Only the IFC4X3 file is part of the repository (published under CC BY-ND 4.0, ADR-0018). The
 //! IFC2X3 and IFC4 files are generated locally; the build script enables each schema when its file
 //! is present in `src/schema/generated/`, and [`SchemaTables::of`] returns `None` for a schema
-//! without one.
+//! without one. [`IfcFile::tables`](crate::IfcFile::tables) then reads an IFC4 or IFC2X3 file through
+//! the IFC4X3 tables and reports where that is not exact ([`fallback`]).
 
 use std::cmp::Ordering;
 
@@ -19,12 +20,14 @@ use crate::model::Schema;
 pub(crate) mod access;
 mod check;
 mod eval;
+pub mod fallback;
 mod inverse;
 mod level3;
 pub mod tree;
 
 pub use access::Typed;
 pub use check::{Conformance, Finding, RuleCount};
+pub use fallback::{FallbackMismatch, TablesSource};
 pub use inverse::{InverseIndex, Referrer};
 pub use level3::{RuleScope, WhereCount};
 use tree::{Algorithm, Expr};
