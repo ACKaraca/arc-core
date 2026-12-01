@@ -5,7 +5,7 @@
 //! an identifier, a display name and a [`Preview`]. The caller maps its own styles to entries, so
 //! this module knows nothing of document types. The drop-down shows the current entry, opens with
 //! a click, Enter or Space, filters the list as the user types (matching the name, the identifier
-//! or the category, as [`crate::text::matches_filter` does) and moves through it with the arrow
+//! or the category, as [`crate::text::matches_filter`] does) and moves through it with the arrow
 //! keys. An entry that carries a category is listed under a heading with its name; headings are
 //! not choices, and the arrow keys skip them. Enter returns the chosen identifier; Escape closes
 //! without a choice.

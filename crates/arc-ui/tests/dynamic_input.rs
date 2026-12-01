@@ -321,3 +321,34 @@ fn a_distance_display_format_shows_and_reads_that_unit() {
         .expect("the distance field in meters");
     assert_eq!(distance.role(), accesskit::Role::TextInput);
 }
+
+#[test]
+fn a_typed_distance_may_carry_the_unit_symbol() {
+    let ctx = new_context();
+    let millimeter = arc_base::Unit::by_name("millimeter")
+        .copied()
+        .expect("a built-in unit");
+    let mut input = DynamicInput::default();
+    input.distance_format = Some(arc_base::DisplayFormat::new(millimeter));
+    let derived = Relative {
+        distance: 2.5,
+        angle: 0.25,
+    };
+    let pointer = egui::pos2(100.0, 100.0);
+    let _ = run(&ctx, &mut input, pointer, Some(derived), vec![]);
+    let _ = run(
+        &ctx,
+        &mut input,
+        pointer,
+        Some(derived),
+        vec![select_all(), egui::Event::Text("3000 mm".into())],
+    );
+    let (_, result) = run(
+        &ctx,
+        &mut input,
+        pointer,
+        Some(derived),
+        vec![key(egui::Key::Enter)],
+    );
+    assert_eq!(result.expect("Enter emits the point input").distance, 3.0);
+}

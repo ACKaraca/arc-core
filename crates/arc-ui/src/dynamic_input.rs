@@ -14,6 +14,7 @@
 //! The widget emits values in meters and radians. It never computes geometry and never runs a
 //! command.
 
+use arc_base::display::Notation;
 use arc_base::{Dimension, DisplayFormat, Quantity};
 use egui::{Area, Context, Frame, Id, Key, Modifiers, Order, Pos2, Rect, Role, Vec2, WidgetInfo};
 
@@ -198,9 +199,21 @@ impl DynamicInput {
     fn values(&self, derived: Option<Relative>) -> Option<Relative> {
         let [distance_field, angle_field] = &self.fields;
         let distance = if distance_field.locked {
-            let typed = parse_number(&distance_field.text)?;
-            self.length_format()
-                .map_or(typed, |format| format.unit.to_si(typed))
+            match self.length_format() {
+                None => parse_number(&distance_field.text)?,
+                // The unlocked field shows the unit symbol, so an edited text may still carry it.
+                Some(format) => match parse_number(&distance_field.text) {
+                    Some(typed) => format.unit.to_si(typed),
+                    None => format
+                        .parse_with(
+                            &distance_field.text.replace(',', "."),
+                            Notation::Decimal,
+                            '.',
+                        )
+                        .ok()?
+                        .value(),
+                },
+            }
         } else {
             derived?.distance
         };

@@ -138,7 +138,8 @@ pub fn paint(ui: &Ui, localize: &dyn Localize, snap: Option<&Snap>, tracking: &[
     let stroke = ui.visuals().selection.stroke;
     for segment in tracking.iter().take(MAX_TRACKING) {
         for (from, to) in fade_pieces(*segment, snap.position) {
-            let strength = fade_strength((from.distance(to) + to.distance(snap.position)) * 0.5);
+            let strength =
+                fade_strength((from.distance(snap.position) + to.distance(snap.position)) * 0.5);
             painter.line_segment([from, to], Stroke::new(1.0, faded(stroke.color, strength)));
         }
     }
