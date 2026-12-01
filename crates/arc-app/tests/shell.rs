@@ -26,7 +26,7 @@ use arc_app::shell::{
 use arc_base::error::Value;
 use arc_base::{IdGenerator, Limits};
 use arc_command::prompt::{Accept, PointDims, Prompt};
-use arc_command::{CommandSpec, FixedClock, Permission, Session, Surface, UndoBehavior};
+use arc_command::{CommandSpec, FixedClock, LineStep, Permission, Session, Surface, UndoBehavior};
 use arc_doc::package::{LockOwner, Metadata, Package};
 use arc_ui::egui::{self, accesskit};
 use arc_ui::{
@@ -796,6 +796,36 @@ fn submit(shell: &mut Shell, app: &mut Application, ctx: &egui::Context, text: &
     frame(shell, app, ctx, typed, Vec::new(), false);
     let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
     frame(shell, app, ctx, vec![enter], Vec::new(), false);
+}
+
+#[test]
+fn command_line_steps_do_not_repeat_identifier_streams() {
+    let dir = TempDir::new("line-seeds");
+    let mut app = app(&dir.0, false);
+    let tab = app.new_document().unwrap();
+    let mut shell_config = config();
+    shell_config.seed = 0x8453_F605_A661_A24B;
+    let mut shell = Shell::new(&app, shell_config, None);
+    let mut requests = Vec::new();
+
+    for _ in 0..7 {
+        let preset = serde_json::json!({"position": [0.0, 0.0, 0.0]})
+            .as_object()
+            .unwrap()
+            .clone();
+        shell
+            .line_step(
+                &mut app,
+                LineStep::Start {
+                    command: "shell.point.create",
+                    preset,
+                },
+                &mut requests,
+            )
+            .unwrap();
+    }
+
+    assert_eq!(app.tab(tab).unwrap().document().snapshot().len(), 7);
 }
 
 #[test]
