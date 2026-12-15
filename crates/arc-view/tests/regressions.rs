@@ -803,3 +803,34 @@ fn qa_only_collinear_sliver() {
     assert_eq!(fills(&view).len(), 1);
     assert_eq!(lines(&view, VisibilityClass::Cut).len(), 4);
 }
+
+/// Two joined solids that touch only at a corner, or along part of an edge, give one region
+/// that triangulates: parts touching at a vertex are separated by the join's walk and the
+/// triangulation accepts them (#150).
+#[test]
+fn joined_cut_regions_touching_at_a_corner_or_an_edge_triangulate() {
+    for (a, b, area, parts) in [
+        (((0.0, 1.0), (0.0, 1.0)), ((1.0, 2.0), (1.0, 2.0)), 2.0, 2),
+        // Sharing part of an edge: one merged part.
+        (((0.0, 1.0), (0.0, 1.0)), ((1.0, 2.0), (0.5, 1.5)), 2.0, 1),
+    ] {
+        let mut model = Model::default();
+        model.add(1, object(cuboid(a.0, a.1, (0.0, 3.0)), "wall", Some(1)));
+        model.add(2, object(cuboid(b.0, b.1, (0.0, 3.0)), "wall", Some(1)));
+        let view = build_view(&plan(), &model, &TOL, &Cancel::new()).expect("view");
+        assert!(view.diagnostics.is_empty(), "{:?}", view.diagnostics);
+        let regions = fills(&view);
+        assert_eq!(regions.len(), 1, "joined");
+        assert_eq!(regions[0].parts().len(), parts);
+        let mesh = arc_geom::triangulate_with(regions[0], &TOL, &Limits::DEFAULT).expect("mesh");
+        let mesh_area: f64 = mesh
+            .triangles()
+            .iter()
+            .map(|t| {
+                let [p, q, r] = t.map(|i| mesh.vertices()[i as usize]);
+                0.5 * ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x))
+            })
+            .sum();
+        assert!((mesh_area - area).abs() < 1e-9, "{mesh_area}");
+    }
+}

@@ -150,6 +150,18 @@ pub struct DraftExtraction {
     /// The glyphs of outline text that were not drawn: the font is not registered or the
     /// glyph's outline is unreadable or has overlapping contours.
     pub skipped_glyphs: usize,
+    /// The primitives that [`extract_primitives_tolerant`] could not draw, in list order; always
+    /// empty from [`extract_primitives`], which fails instead.
+    pub skipped: Vec<SkippedPrimitive>,
+}
+
+/// A primitive that could not be extracted, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedPrimitive {
+    /// The source of the primitive: its entity, nested path and part.
+    pub sub_object: SubObject,
+    /// The stable error code of the failure, such as `geom.triangulate.edges_cross`.
+    pub code: &'static str,
 }
 
 /// A sheet: its objects and how to render it.
@@ -821,6 +833,7 @@ fn group(
     mask: u32,
     clip: Option<&Clip>,
     options: &DraftOptions,
+    tolerant: bool,
 ) -> Result<DraftExtraction> {
     let mut builder = Builder {
         snapshot,
@@ -832,7 +845,27 @@ fn group(
         glyph_geometries: BTreeMap::new(),
     };
     for p in primitives {
-        builder.primitive(p)?;
+        let (items, subs) = (
+            builder.out.extraction.items.len(),
+            builder.out.sub_objects.len(),
+        );
+        if let Err(error) = builder.primitive(p) {
+            if !tolerant {
+                return Err(error);
+            }
+            // Items the primitive had started are dropped; one geometry that is left over is
+            // not referenced.
+            builder.out.extraction.items.truncate(items);
+            builder.out.sub_objects.truncate(subs);
+            builder.out.skipped.push(SkippedPrimitive {
+                sub_object: SubObject {
+                    source: p.source,
+                    path: p.path.clone(),
+                    part: p.part,
+                },
+                code: error.code(),
+            });
+        }
     }
     let max = usize::try_from(options.limits.max_items_per_object).unwrap_or(usize::MAX);
     if builder.out.extraction.items.len() > max {
@@ -858,7 +891,44 @@ pub fn extract_primitives(
     options: &DraftOptions,
 ) -> Result<DraftExtraction> {
     let clip = clip.map(|c| clip_of(c, options)).transpose()?;
-    group(snapshot, primitives, widths, mask, clip.as_ref(), options)
+    group(
+        snapshot,
+        primitives,
+        widths,
+        mask,
+        clip.as_ref(),
+        options,
+        false,
+    )
+}
+
+/// [`extract_primitives`] that draws the rest of the list when one primitive fails: the failing
+/// primitive is left out and listed in [`DraftExtraction::skipped`] with its source and error
+/// code. A product shows the view instead of an empty one when, for example, one fill cannot be
+/// triangulated.
+///
+/// # Errors
+///
+/// The errors of a viewport clip; `gpu.limit.exceeded` beyond the scene limits. The errors of
+/// one primitive are reported in the result.
+pub fn extract_primitives_tolerant(
+    snapshot: &Snapshot,
+    primitives: &[Primitive],
+    widths: Widths,
+    mask: u32,
+    clip: Option<&Polyline2>,
+    options: &DraftOptions,
+) -> Result<DraftExtraction> {
+    let clip = clip.map(|c| clip_of(c, options)).transpose()?;
+    group(
+        snapshot,
+        primitives,
+        widths,
+        mask,
+        clip.as_ref(),
+        options,
+        true,
+    )
 }
 
 /// The extraction of one entity by itself: its display list with the primitives on off or
@@ -1079,6 +1149,8 @@ pub fn apply(
 
 #[cfg(test)]
 mod tests {
+    use arc_base::id::Identifier;
+
     use super::*;
 
     fn tri(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Triangle {
@@ -1107,6 +1179,74 @@ mod tests {
         assert!((area(&out) - 0.25).abs() < 1e-12);
         let none = intersect(&square(0.0, 0.0), &square(2.0, 0.0), &options).unwrap();
         assert!(area(&none).abs() < 1e-12);
+    }
+
+    /// A region fill of rectangles given as `[x0, y0, x1, y1]`.
+    fn fill(parts: &[[f64; 4]]) -> Primitive {
+        let tolerance = DraftOptions::default().display.tolerance;
+        let parts = parts
+            .iter()
+            .map(|&[x0, y0, x1, y1]| {
+                let outer = Loop2::new(
+                    vec![Curve2::Polyline(
+                        rectangle(Point2::new(x0, y0), Point2::new(x1, y1)).unwrap(),
+                    )],
+                    &tolerance,
+                )
+                .unwrap();
+                RegionPart::new(outer, Vec::new())
+            })
+            .collect();
+        Primitive {
+            shape: Shape::Region(Region::new(parts).unwrap()),
+            color: None,
+            linetype: None,
+            lineweight: None,
+            transparency: None,
+            linetype_scale: 1.0,
+            continuous: false,
+            layers: Vec::new(),
+            draw_order: 0,
+            source: ObjectId::from_u128(7),
+            path: Vec::new(),
+            part: 0,
+            annotation_scale: None,
+        }
+    }
+
+    #[test]
+    fn a_failing_primitive_is_skipped_and_the_rest_drawn() {
+        let snapshot = Snapshot::empty(Arc::new(arc_doc::TypeRegistry::new()));
+        let options = DraftOptions::default();
+        let extract = |list: &[Primitive], tolerant: bool| {
+            let f = if tolerant {
+                extract_primitives_tolerant
+            } else {
+                extract_primitives
+            };
+            f(
+                &snapshot,
+                list,
+                Widths::Screen,
+                PAINT_BACKGROUND,
+                None,
+                &options,
+            )
+        };
+        // Two squares meeting at a corner, as a joined cut region has them, draw.
+        let corner = fill(&[[0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 2.0, 2.0]]);
+        let drawn = extract(std::slice::from_ref(&corner), false).unwrap();
+        assert_eq!((drawn.extraction.items.len(), drawn.skipped.len()), (1, 0));
+        // Two squares sharing an edge cannot be triangulated.
+        let shared = fill(&[[0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 2.0, 1.0]]);
+        let list = [corner.clone(), shared, corner];
+        assert!(extract(&list, false).is_err());
+        let out = extract(&list, true).unwrap();
+        assert_eq!(out.extraction.items.len(), 2);
+        assert_eq!(out.sub_objects.len(), 2);
+        assert_eq!(out.skipped.len(), 1);
+        assert_eq!(out.skipped[0].code, "geom.triangulate.edges_cross");
+        assert_eq!(out.skipped[0].sub_object.source, ObjectId::from_u128(7));
     }
 
     #[test]

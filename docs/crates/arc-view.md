@@ -177,7 +177,9 @@ cut part (the lower) and one overhead part.
   regions far apart are never united; each component is united with `arc_geom::boolean` as a
   balanced tree of pairwise unions. The curves entering every union count against
   `ViewLimits::max_join_curves`; a union that fails leaves its operands unjoined with the error
-  as a diagnostic. A joined region takes the fill of its first part in scope order. A boundary
+  as a diagnostic. A joined region may have parts that touch at a corner (two solids meeting
+  there); it triangulates for occlusion and display, since `arc_geom::triangulate` accepts loops
+  that share a vertex. A joined region takes the fill of its first part in scope order. A boundary
   piece of a region is drawn as a cut line of the part whose section it lies on (within twice
   the linear tolerance); pieces on no section, such as the crop edge, are not drawn, so shared
   boundaries of joined parts disappear.
