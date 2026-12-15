@@ -87,8 +87,8 @@ pub use gesture::{
 };
 #[cfg(feature = "viewport")]
 pub use hooks::{
-    OverlayColor, PointerEvent, PointerHandler, PointerKind, ProductOverlay, ViewProjection,
-    WorkPlane,
+    HAlign, LabelSize, OverlayColor, PointerEvent, PointerHandler, PointerKind, ProductOverlay,
+    VAlign, ViewProjection, WorkPlane, label_origin,
 };
 pub use icons::{IconAtlas, Icons};
 pub use keys::{Binding, ChordResolver, KeyCombo, KeyOutcome, KeySequence, Keymap};

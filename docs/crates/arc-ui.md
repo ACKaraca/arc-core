@@ -833,7 +833,22 @@ Module `hooks` (feature `viewport`). A product gives the viewport a `ProductInpu
   `SnapKind`, drawn by `snap::paint` with the kind's name), `Label` (text at a point that
   faces the screen, shown as given on a plate; the product localizes it; a label that would cover
   an earlier one steps down (at most 64 steps) until it does not, so the order given is the order
-  of the stack) and `Fill` (a polygon: the first ring is the outline, the others holes).
+  of the stack), `AnchoredLabel` (below) and `Fill` (a polygon: the first ring is the outline, the
+  others holes).
+  - `AnchoredLabel { at, text, horizontal, vertical, rotation, size, plate }` places text exactly:
+    the point of the text named by `horizontal` (`HAlign::Left`, `Center`, `Right`) and `vertical`
+    (`VAlign::Top`, `Middle`, `Baseline`, `Bottom`) sits on the projected `at`, with no offset and
+    no nudging. `rotation` is the angle of the baseline in the model's XY plane in radians,
+    counterclockwise from +X; the text is drawn at the angle of that direction as projected (the
+    screen angle `-rotation` where it cannot be projected), and the product chooses angles that
+    read upright. `size` is `LabelSize::Points(p)` (logical points, whatever the zoom; the
+    default is 12) or `LabelSize::World(h)` (a text height in model units, scaled by
+    `ViewProjection::pixels_per_unit`, so it grows and shrinks with the zoom). Text under
+    `MIN_LABEL_POINTS` (3) is not drawn; text over `MAX_LABEL_POINTS` (256) is drawn at that size.
+    `plate` adds the translucent plate behind the text. The color is a `Styled` wrapper's, as for
+    `Label`; the item counts against `MAX_LABELS`. The layout is `label_origin`: the text's
+    top-left corner, the pivot of the rotation, for an anchor, a text size, the baseline offset,
+    the alignment and the angle.
   - Color: `ProductOverlay::Styled { color, item }` (or `item.colored(color)`) gives a `Line`, a
     `Path`, a `Label` or a `Fill` its own `OverlayColor`: the roles `Accent`, `Muted` and `Warning`
     of the theme, or `Rgba`. A named role is opaque for lines and text and translucent (alpha 64)
