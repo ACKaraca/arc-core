@@ -475,6 +475,12 @@ and the dash bound.
   the lists that read it; a list whose result does not change leaves its readers clean. Editing a
   block definition's fields or its set of entities regenerates the lists of its references.
   `display::entity_list` evaluates the same rules from a snapshot without the graph.
+- **Shape transform.** `display::transform_shape(shape, transform, tolerance)` maps one `Shape` by
+  a `Transform2`: points, curves (and the drawn pieces of a stroke), fills, masks and regions
+  exactly, glyph runs by their `placement`. It is the function the viewport and external
+  assemblies use, public so that a product placing a view's primitives on a sheet does not
+  reimplement it. A polyline with arcs or widths under a non-similar map fails with
+  `geom.transform.not_similarity`. `tests/display.rs` checks it through the public API.
 - **Space lists.** `space_list` takes the lists of the space's entities in draw order, from the
   graph or by direct evaluation (`Lists`), and leaves out every primitive with an off or frozen
   layer in its chain. Then, in draw order, each wipeout mask cuts away what the curves and points

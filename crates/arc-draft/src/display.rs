@@ -652,7 +652,19 @@ fn transform_piece(p: &Piece, t: &Transform2, tol: &Tolerance) -> Result<Piece> 
     })
 }
 
-pub(crate) fn transform_shape(shape: &Shape, t: &Transform2, tol: &Tolerance) -> Result<Shape> {
+/// Maps the geometry of a display primitive by `t`, for placing a view's primitives on a sheet or
+/// in another space.
+///
+/// Points, curves, drawn pieces, fills, masks and regions are mapped exactly (a polyline with
+/// arcs or widths needs a similarity, see [`Curve2::transformed`]); glyph runs keep their font,
+/// size and glyphs and map their `placement`, so a mirror reverses the text. Appearance is the
+/// primitive's, not the shape's: a caller that scales a stroke scales its lineweight itself.
+///
+/// # Errors
+///
+/// `geom.transform.not_similarity` for a polyline with arcs or widths under a map that is not a
+/// similarity, and the geometry errors of a non-finite or degenerate result.
+pub fn transform_shape(shape: &Shape, t: &Transform2, tol: &Tolerance) -> Result<Shape> {
     Ok(match shape {
         Shape::Point(p) => Shape::Point(t * p),
         Shape::Stroke { curve, drawn } => Shape::Stroke {
