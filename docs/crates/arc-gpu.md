@@ -857,6 +857,12 @@ by clips and wipeouts.
   is crisp at any zoom, is positioned by an exact `f64` transform, and picks and highlights as
   geometry. The cost is the triangle count of the glyphs, which grows with the glyph's detail
   and not with the size on the screen.
+- **A failing primitive.** `extract_primitives` fails the whole list when one primitive fails
+  (for example a fill that cannot be triangulated). `extract_primitives_tolerant` leaves that
+  primitive out, draws the rest and lists it in `DraftExtraction::skipped` with its sub-object
+  (source, nested path, part) and the stable error code; a clip error and a limit overflow
+  still fail the call. Fill regions whose parts touch at a vertex, such as a joined cut region
+  of a view, triangulate (`arc-geom`, "Polygon triangulation").
 - **The glyph cache** (`arc_gpu::glyph::GlyphCache`, held by `DraftOptions::glyphs`; clones
   share it) maps a font (its bytes and face index) and a glyph identifier to a triangle mesh in
   em units. Outlines are read with `skrifa` from the bytes of the font the plot primitive carries

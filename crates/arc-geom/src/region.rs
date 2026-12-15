@@ -21,8 +21,10 @@
 //! - **Regions.** [`Region::new`] takes loops already grouped into parts and normalizes their
 //!   orientation: outer loops counterclockwise, holes clockwise. It checks only what is cheap:
 //!   at least one part, and the bounding box of each hole inside that of its outer loop. That
-//!   the loops of a region neither cross nor touch one another or themselves, and that each
-//!   hole lies inside its outer loop, is the caller's precondition; building regions from
+//!   the loops of a region neither cross nor overlap one another or themselves, and that each
+//!   hole lies inside its outer loop, is the caller's precondition; loops may touch one another
+//!   at isolated vertices, as the loops that [`crate::boolean`] returns do, and
+//!   [`crate::triangulate`] accepts that; building regions from
 //!   arbitrary curves with containment and self-intersection detection is a separate
 //!   capability.
 //! - **Containment.** A point is [`Containment::OnBoundary`] when its distance to some curve of
@@ -530,8 +532,9 @@ crate::deserialize_through_new!(Region, RegionRaw { parts: Vec<RegionPart> });
 
 impl Region {
     /// Creates a region from parts, turning each outer loop counterclockwise and each hole
-    /// clockwise. The loops must neither cross nor touch, and each hole must lie inside its
-    /// outer loop; only the bounding boxes are checked.
+    /// clockwise. The loops must neither cross nor overlap, though they may touch at isolated
+    /// vertices, and each hole must lie inside its outer loop; only the bounding boxes are
+    /// checked.
     ///
     /// # Errors
     ///

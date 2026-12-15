@@ -19,7 +19,7 @@
 //! - **Triangulation and simplicity.** The vertices and the loop edges as constraints form a
 //!   constrained Delaunay triangulation, whose predicates are exact. Vertices are inserted in
 //!   output order and each loop edge is added as soon as both of its ends are present. An edge
-//!   that would cross an earlier edge, two equal vertices (two loops sharing a vertex), and a
+//!   that would cross an earlier edge, two equal vertices of one loop, and a
 //!   vertex on an edge or an edge through a vertex (touching away from a shared vertex, overlap,
 //!   or adjacent edges folding back) fail with `geom.triangulate.edges_cross`. This catches loops that cross, and loops
 //!   that do not but whose chords cross after coarse flattening. Among all triangulations of the
@@ -34,6 +34,13 @@
 //!   0.1 s. The worst case is `O(n²)`: many long edges of later loops that each cross the
 //!   triangles of many earlier vertices, such as 2,500 long thin holes stacked inside a loop
 //!   whose two long sides have 5,000 vertices each (20,000 vertices in all), take about 12 s.
+//! - **Touching loops.** Different loops may share a vertex: two parts that touch at a corner,
+//!   or a hole that touches its outer loop or another hole, as [`crate::boolean`] returns for
+//!   squares that meet at a corner. [`TriangleMesh2`] then lists the vertex once per loop and
+//!   its triangles use the first. Loops that share an edge and a loop that meets itself still
+//!   fail with `geom.triangulate.edges_cross`. This is preferred to merging or splitting such
+//!   parts in every producer: every region `boolean` returns triangulates. The faces of a
+//!   polyhedron keep the stricter check.
 //! - **Inside.** Triangles are kept by parity: a walk from the outside across the
 //!   triangulation toggles at every loop edge, so a triangle is inside when it is enclosed by
 //!   an odd number of loops. Outer loops, holes and parts inside holes need no centroid tests.
@@ -142,7 +149,7 @@ pub fn triangulate(
 ) -> Result<TriangleMesh2> {
     let limit = max_vertices.min(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
     let loops = flatten_region(region, chord, angle, limit)?;
-    let (vertices, triangles) = triangulate_point_loops(&loops)?;
+    let (vertices, triangles) = triangulate_loops(&loops, true)?;
     Ok(TriangleMesh2 {
         vertices,
         triangles,
@@ -155,10 +162,20 @@ pub fn triangulate(
 pub(crate) fn triangulate_point_loops(
     loops: &[Vec<Point2>],
 ) -> Result<(Vec<Point2>, Vec<[u32; 3]>)> {
+    triangulate_loops(loops, false)
+}
+
+/// [`triangulate_point_loops`]; with `touching`, vertices of different loops may coincide.
+fn triangulate_loops(
+    loops: &[Vec<Point2>],
+    touching: bool,
+) -> Result<(Vec<Point2>, Vec<[u32; 3]>)> {
     let mut vertices = Vec::new();
     let mut edges = Vec::new();
-    for points in loops {
+    let mut loop_of = Vec::new();
+    for (index, points) in loops.iter().enumerate() {
         let first = vertices.len();
+        loop_of.extend(std::iter::repeat_n(index, points.len()));
         let count = points.len();
         for k in 0..count {
             edges.push(Edge {
@@ -168,7 +185,7 @@ pub(crate) fn triangulate_point_loops(
         }
         vertices.extend_from_slice(points);
     }
-    let triangles = constrained_delaunay(&vertices, &edges)?;
+    let triangles = constrained_delaunay(&vertices, &edges, touching.then_some(&loop_of[..]))?;
     Ok((vertices, triangles))
 }
 
@@ -399,10 +416,33 @@ struct Edge {
     to: usize,
 }
 
+/// Records that loop `owner` has a vertex at the triangulation vertex `at`; false when `at` was
+/// already visited by that loop or, without loops to tell apart (`None`), by anything.
+fn visit(owners: &mut Vec<Vec<usize>>, at: usize, owner: Option<usize>) -> bool {
+    match owners.get_mut(at) {
+        None => {
+            owners.push(owner.into_iter().collect());
+            true
+        }
+        Some(seen) => match owner {
+            Some(o) if !seen.contains(&o) => {
+                seen.push(o);
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
 /// The triangles inside the loops of the constrained Delaunay triangulation of `vertices` with
 /// the loop `edges` as constraints, after checking that the edges meet only at the shared
-/// vertices of consecutive edges.
-fn constrained_delaunay(vertices: &[Point2], edges: &[Edge]) -> Result<Vec<[u32; 3]>> {
+/// vertices of consecutive edges. With `loop_of` (the loop of every vertex), loops may also
+/// meet at vertices they share; a loop meeting itself, or two loops sharing an edge, still fails.
+fn constrained_delaunay(
+    vertices: &[Point2],
+    edges: &[Edge],
+    loop_of: Option<&[usize]>,
+) -> Result<Vec<[u32; 3]>> {
     let crossing = |edge: usize| {
         Error::new(codes::TRIANGULATE_EDGES_CROSS)
             .with_detail("edge", i64::try_from(edge).unwrap_or(i64::MAX))
@@ -416,7 +456,9 @@ fn constrained_delaunay(vertices: &[Point2], edges: &[Edge]) -> Result<Vec<[u32;
     }
     let mut cdt = ConstrainedDelaunayTriangulation::<spade::Point2<f64>>::new();
     let mut handles: Vec<Option<FixedVertexHandle>> = vec![None; vertices.len()];
-    let mut inserted = 0_usize;
+    // The loops that visited each vertex of the triangulation.
+    let mut owners: Vec<Vec<usize>> = Vec::new();
+    let mut used_edges = std::collections::HashSet::new();
     // Vertices are inserted in order, so the result is deterministic, and each loop edge is
     // added as soon as both of its ends are present, so that it crosses few triangles.
     for (v, p) in vertices.iter().enumerate() {
@@ -426,8 +468,8 @@ fn constrained_delaunay(vertices: &[Point2], edges: &[Edge]) -> Result<Vec<[u32;
         })?;
         // An equal vertex is merged into the earlier one: two loops share a vertex, or a loop
         // passes through one of its own vertices twice.
-        inserted += 1;
-        if cdt.num_vertices() != inserted {
+        let owner = loop_of.and_then(|l| l.get(v).copied());
+        if !visit(&mut owners, handle.index(), owner) {
             return Err(crossing(v));
         }
         if let Some(slot) = handles.get_mut(v) {
@@ -441,8 +483,10 @@ fn constrained_delaunay(vertices: &[Point2], edges: &[Edge]) -> Result<Vec<[u32;
             else {
                 continue;
             };
-            // A constraint that would cross an earlier one is refused.
-            if cdt.try_add_constraint(*from, *to).is_empty() {
+            // Two loops sharing an edge would toggle the parity once instead of twice; a
+            // constraint that would cross an earlier one is refused.
+            let key = (from.index().min(to.index()), from.index().max(to.index()));
+            if !used_edges.insert(key) || cdt.try_add_constraint(*from, *to).is_empty() {
                 return Err(crossing(k));
             }
         }
@@ -869,6 +913,11 @@ mod tests {
             let Ok(loops) = flatten_region(&r, chord, 0.4, 100_000) else {
                 return Ok(());
             };
+            // Loops that share a vertex are allowed and covered by their own tests.
+            let points: Vec<_> = loops.iter().flatten().collect();
+            if points.iter().enumerate().any(|(i, p)| points[i + 1..].contains(p)) {
+                return Ok(());
+            }
             let result = triangulate(&r, chord, 0.4, 100_000);
             let crosses = matches!(&result, Err(e) if e.code() == "geom.triangulate.edges_cross");
             prop_assert_eq!(crosses, pairwise_conflict(&loops), "{:?}", result.as_ref().err());
@@ -957,6 +1006,73 @@ mod tests {
         run(&one(lens.reversed(), vec![]), 1e-3, 0.1);
     }
 
+    fn mesh_area(mesh: &TriangleMesh2) -> f64 {
+        mesh.triangles()
+            .iter()
+            .map(|t| {
+                let [a, b, c] = corners(mesh, t);
+                0.5 * twice_area(&a, &b, &c)
+            })
+            .sum()
+    }
+
+    #[test]
+    fn loops_touching_at_a_vertex_triangulate() {
+        let one = |outer, holes| Region::new(vec![part(outer, holes)]).unwrap();
+        // Two squares sharing the corner (2, 2): two parts.
+        let corner = Region::new(vec![
+            part(square(0.0, 0.0, 2.0), vec![]),
+            part(square(4.0, 4.0, 2.0), vec![]),
+        ])
+        .unwrap();
+        let mesh = triangulate(&corner, 0.1, 0.5, 1000).unwrap();
+        assert_eq!((mesh.triangles().len(), mesh_area(&mesh)), (4, 32.0));
+        assert_eq!(triangulate(&corner, 0.1, 0.5, 1000).unwrap(), mesh);
+        // Three loops at one vertex: a square with two holes that meet at its corner (0, 0).
+        let ring = one(
+            square(0.0, 0.0, 4.0),
+            vec![
+                polygon(&[(0.0, 0.0), (-2.0, -1.0), (-1.0, -2.0)], 0.0),
+                polygon(&[(0.0, 0.0), (2.0, 1.0), (1.0, 2.0)], 0.0),
+            ],
+        );
+        let mesh = triangulate(&ring, 0.1, 0.5, 1000).unwrap();
+        assert!((mesh_area(&mesh) - (64.0 - 1.5 - 1.5)).abs() < 1e-9);
+        // A hole touching the outer loop at a vertex.
+        let notched = one(
+            square(0.0, 0.0, 2.0),
+            vec![polygon(&[(-2.0, -2.0), (0.0, -1.0), (-1.0, 0.0)], 0.0)],
+        );
+        let mesh = triangulate(&notched, 0.1, 0.5, 1000).unwrap();
+        assert!((mesh_area(&mesh) - (16.0 - 1.5)).abs() < 1e-9);
+        // One loop that meets itself is still refused, and so are loops sharing an edge.
+        let eight = polygon(
+            &[
+                (0.0, 0.0),
+                (2.0, 2.0),
+                (4.0, 0.0),
+                (4.0, 4.0),
+                (2.0, 2.0),
+                (0.0, 4.0),
+            ],
+            0.0,
+        );
+        let eight = Region::new(vec![part(eight, vec![])]).unwrap();
+        assert_eq!(
+            code(triangulate(&eight, 0.1, 0.5, 1000)),
+            "geom.triangulate.edges_cross"
+        );
+        let shared = Region::new(vec![
+            part(square(0.0, 0.0, 2.0), vec![]),
+            part(square(4.0, 0.0, 2.0), vec![]),
+        ])
+        .unwrap();
+        assert_eq!(
+            code(triangulate(&shared, 0.1, 0.5, 1000)),
+            "geom.triangulate.edges_cross"
+        );
+    }
+
     #[test]
     fn degenerate_inputs_fail_with_specific_errors() {
         let one = |outer, holes| Region::new(vec![part(outer, holes)]).unwrap();
@@ -967,15 +1083,17 @@ mod tests {
             code(triangulate(&ring, 3.0, 2.0, 1000)),
             "geom.triangulate.edges_cross"
         );
-        // A hole touching the outer loop at a vertex.
-        let touching = one(
-            square(0.0, 0.0, 2.0),
-            vec![polygon(&[(-2.0, -2.0), (0.0, -1.0), (-1.0, 0.0)], 0.0)],
-        );
-        assert_eq!(
-            code(triangulate(&touching, 0.1, 0.5, 1000)),
-            "geom.triangulate.edges_cross"
-        );
+        // A hole with a vertex on an edge of the outer loop, and one that shares an edge with it.
+        for hole in [
+            polygon(&[(-1.0, 2.0), (0.0, 1.0), (1.0, 2.0), (0.0, 1.5)], 0.0),
+            polygon(&[(0.0, -2.0), (1.0, -2.0), (1.0, -1.0)], 0.0),
+        ] {
+            let touching = one(square(0.0, 0.0, 2.0), vec![hole]);
+            assert_eq!(
+                code(triangulate(&touching, 0.1, 0.5, 1000)),
+                "geom.triangulate.edges_cross"
+            );
+        }
         // A hole whose bounding box is inside but which lies in the notch of an L.
         let l = polygon(
             &[

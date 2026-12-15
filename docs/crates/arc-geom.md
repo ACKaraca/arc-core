@@ -407,8 +407,9 @@ an outer loop with holes (CORE-GEOM-021).
   segment.
 - `Region::new(parts)` turns outer loops counterclockwise and holes clockwise, and checks that
   there is a part and that each hole's bounding box lies inside its outer loop's. That loops
-  neither cross nor touch and that holes lie inside their outer loops is the caller's
-  precondition; building regions from arbitrary curves is CORE-GEOM-016.
+  neither cross nor overlap, that each loop is simple and that holes lie inside their outer
+  loops is the caller's precondition. Loops of a region may touch one another at isolated
+  vertices (the result of `boolean` can, see "Region booleans"); `triangulate` accepts that; building regions from arbitrary curves is CORE-GEOM-016.
 - `classify(point, tolerance)` on a loop or a region returns `Inside`, `Outside` or
   `OnBoundary`. A point within `linear` of a curve, by the closest-point query, is on the
   boundary; a circular arc whose sagitta is at most `linear` is measured to its chord instead,
@@ -446,12 +447,20 @@ counterclockwise triangles of `u32` indices (CORE-GEOM-022).
 - The vertices and loop edges form a constrained Delaunay triangulation (`spade`, behind the API),
   whose predicates are exact. Vertices are inserted in output order and each loop edge is added
   as soon as both of its ends are present. An edge that would cross an earlier one, equal
-  vertices, and a vertex on an edge or an edge through a vertex (touching away from a shared
-  vertex, overlap, folding back) fail with `geom.triangulate.edges_cross`, which also catches
+  vertices within one loop, and a vertex on an edge or an edge through a vertex (touching away
+  from a shared vertex, overlap, folding back) fail with `geom.triangulate.edges_cross`, which also catches
   loops whose chords cross only after coarse flattening. Among the triangulations of the
   flattened vertices that contain the loop edges it maximizes the smallest angle; no vertices
   are added, so a thin triangle remains only where the flattened boundary forces it. This is the
   meaning of "where the input allows".
+- Different loops of a region may share a vertex: two parts that touch at a corner, or a hole
+  that touches its outer loop or another hole at a vertex, which is what `boolean` returns for
+  squares meeting at a corner. The mesh then lists the vertex once per loop and its triangles
+  use the first of them. Two loops that share an edge, and a loop that meets itself, still fail
+  with `geom.triangulate.edges_cross`. This is the choice made over merging or splitting such
+  parts in each producer: every region `boolean` returns, such as a joined cut region of a view,
+  triangulates, and no caller has to split a region first. The faces of a `Polyhedron` keep the
+  stricter check.
 - Each edge is added by walking the triangles it crosses; added right after its end vertices, it
   crosses few, so typical input costs close to `O(n log n)` for `n` vertices (in an optimized
   build a 314,000-vertex circle takes under 1 s, a 20,000-vertex comb of long slanted teeth under
@@ -474,7 +483,8 @@ region or in a hole), the constrained Delaunay condition on interior edges with 
 that every flattened vertex and edge midpoint lies within `chord` of the region by projection
 onto its curves, that meshes round-trip through serde, and determinism. On regions of a small
 integer grid, where collinear and coincident vertices and touching loops are common,
-`geom.triangulate.edges_cross` is compared with an exact pairwise test of all flattened edges.
+`geom.triangulate.edges_cross` is compared with an exact pairwise test of all flattened edges
+(regions whose loops share a vertex are left to the tests of vertex-touching loops).
 Unit tests cover loops of short segment curves, slanted combs of 1,000 and 20,002 vertices (the
 larger under a generous time bound), and hostile meshes.
 
@@ -537,7 +547,7 @@ The codes `arc-geom` owns. A code is never reused for a different meaning; messa
 | `geom.region.loop_zero_area` | `invalid_input` | A loop encloses an area of exactly zero (not one that underflows) |
 | `geom.region.empty` | `invalid_input` | A region has no parts |
 | `geom.region.hole_outside` | `invalid_input` | The bounding box of a hole is not inside that of its outer loop |
-| `geom.triangulate.edges_cross` | `invalid_input` | Edges of the flattened loops of a region cross, touch away from a shared vertex, or fold back |
+| `geom.triangulate.edges_cross` | `invalid_input` | Edges of the flattened loops of a region cross, touch away from a vertex the loops share, share an edge, or fold back, or a loop meets itself |
 | `geom.triangulate.loop_collapsed` | `invalid_input` | A flattened loop has fewer than three vertices, no area, or the opposite orientation |
 | `geom.triangulate.nesting_invalid` | `invalid_input` | The flattened loops are not nested as the parts of the region say: a hole lies outside its outer loop or parts overlap |
 | `geom.mesh.invalid` | `invalid_input` | A triangle mesh has a non-finite vertex, a triangle index outside its vertex list, or a triangle that is not strictly counterclockwise |
