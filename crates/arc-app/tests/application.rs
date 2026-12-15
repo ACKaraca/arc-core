@@ -700,3 +700,36 @@ fn an_edit_undone_back_to_the_saved_state_is_not_dirty_and_a_redo_is() {
     );
     assert!(app.tab(tab).unwrap().is_dirty());
 }
+
+#[test]
+fn recovery_offers_discard_a_new_document_that_holds_only_its_starting_record() {
+    let dir = TempDir::new("recovery-start");
+    let data = dir.join("data");
+    let config = |seed: u64| {
+        let next = AtomicU64::new(seed << 32);
+        AppConfig {
+            data_dir: data.clone(),
+            limits: Limits::DEFAULT,
+            id_generators: Box::new(move || {
+                IdGenerator::seeded(next.fetch_add(1, Ordering::Relaxed))
+            }),
+            recent: RecentFiles::new(20),
+        }
+    };
+    let mut crashed = Application::new(product_with_start(), config(1));
+    let untouched = crashed.new_document().unwrap();
+    assert!(!crashed.tab(untouched).unwrap().is_dirty());
+    // A kill keeps the journals; a clean drop would delete them.
+    let kept = dir.join("kept");
+    copy_tree(&data.join("recovery"), &kept);
+    drop(crashed);
+    copy_tree(&kept, &data.join("recovery"));
+
+    let app = Application::new(product_with_start(), config(2));
+    let before = app.recoverable().unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].records, 1);
+    assert!(before[0].starting_only);
+    assert!(app.recovery_offers().unwrap().is_empty());
+    assert!(app.recoverable().unwrap().is_empty());
+}

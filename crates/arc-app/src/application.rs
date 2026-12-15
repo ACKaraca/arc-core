@@ -993,8 +993,9 @@ impl Application {
     }
 
     /// The sessions the start-up prompt offers: [`Application::recoverable`] without the sessions
-    /// that hold no record, which are deleted here. A readable session without records only
-    /// restates its base file (or an empty document), so there is nothing to recover; an
+    /// that hold no record or only the starting transaction of a new document
+    /// ([`Orphan::starting_only`]), which are deleted here. Such a readable session only restates
+    /// its base file (or an empty or starting document), so there is nothing to recover; an
     /// unreadable one is kept, since the user alone decides to discard what cannot be inspected.
     ///
     /// # Errors
@@ -1003,7 +1004,7 @@ impl Application {
         let (empty, offers): (Vec<_>, Vec<_>) = self
             .recoverable()?
             .into_iter()
-            .partition(|o| o.records == 0 && o.problem.is_none());
+            .partition(|o| (o.records == 0 || o.starting_only) && o.problem.is_none());
         for orphan in &empty {
             if let Err(e) = self.discard_recovery(orphan) {
                 tracing::warn!(path = %orphan.path.display(), error = %e, "empty session kept");

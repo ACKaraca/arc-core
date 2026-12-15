@@ -733,8 +733,10 @@ identifier and arguments.
   file, record count and times. The application's own open documents hold their journals and are
   not listed.
 - `recovery_offers()` is `recoverable()` for the start-up prompt: a readable orphan with no
-  records (for example an application killed right after opening a document) has nothing to
-  recover, since its base file, if any, is the saved file itself, so it is deleted instead of
+  records (for example an application killed right after opening a document), or whose only
+  record is the starting transaction of a new document (`Orphan::starting_only`: kind merge and
+  no parent, which the journal already stores, so journals of earlier builds are recognized
+  too), has nothing to recover, since its base file, if any, is the saved file itself, so it is deleted instead of
   listed. An unreadable orphan is kept and offered for discard.
 - `compare(orphan)` changes nothing and replays nothing. It reports the base path, whether the
   base still has the recorded fingerprint, the number of objects in the base file as it is now

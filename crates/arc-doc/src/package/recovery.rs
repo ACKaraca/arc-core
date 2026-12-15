@@ -40,6 +40,7 @@ use crate::load::LoadOptions;
 use crate::record::TxnRecord;
 use crate::registry::TypeRegistry;
 use crate::schema::Severity;
+use crate::txn::TxnKind;
 use crate::snapshot::Snapshot;
 use crate::validate::DocumentValidator;
 
@@ -956,6 +957,9 @@ pub struct Orphan {
     pub base: Option<BaseFile>,
     /// The number of records.
     pub records: u64,
+    /// True when the only record is a starting transaction (kind merge, no parent: the content
+    /// a new document is given before the user edits), which restates a new document.
+    pub starting_only: bool,
     /// When the session began, in milliseconds since the Unix epoch.
     pub created_unix_ms: Option<u64>,
     /// When the last record was committed.
@@ -1047,6 +1051,7 @@ fn inspect(path: PathBuf, limits: &Limits) -> Orphan {
         session: None,
         base: None,
         records: 0,
+        starting_only: false,
         created_unix_ms: None,
         last_unix_ms: None,
         problem: None,
@@ -1067,6 +1072,14 @@ fn inspect(path: PathBuf, limits: &Limits) -> Orphan {
             .map_err(|e| damaged(&orphan.path, e))?;
         orphan.records = u64::try_from(count).unwrap_or(0);
         orphan.last_unix_ms = last.and_then(|t| u64::try_from(t).ok());
+        if orphan.records == 1 {
+            let bytes: Vec<u8> = conn
+                .query_row("SELECT record FROM arc_record", [], |row| row.get(0))
+                .map_err(|e| damaged(&orphan.path, e))?;
+            // An undecodable record leaves the session offered: the user decides.
+            orphan.starting_only = TxnRecord::decode_header(&bytes, limits)
+                .is_ok_and(|h| h.kind == TxnKind::Merge && h.parent.is_none());
+        }
         Ok(())
     })();
     orphan.problem = read.err();
