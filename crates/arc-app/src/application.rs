@@ -518,10 +518,12 @@ impl Application {
     }
 
     fn document_config(&mut self, session: SessionId) -> DocumentConfig {
+        let clock = Arc::clone(&self.product.headless().clock);
         DocumentConfig {
             ids: (self.id_generators)(),
             session,
             limits: self.limits,
+            time: Some(arc_doc::TimeSource::new(move || clock.now_unix_millis())),
             ..DocumentConfig::default()
         }
     }
