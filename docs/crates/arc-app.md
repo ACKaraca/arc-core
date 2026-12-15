@@ -863,6 +863,10 @@ it is registered. Without a registration the shell behaves as before.
   prompt of the shell's own line (the widget does not answer prompts itself); the command panel
   draws the controller's prompt, history and option bar and sends its lines and options to `line`;
   dynamic events go to `dynamic`. The shell's own command line does not prompt.
+- Command panel layout: the field, its option bar and the completion list sit at the bottom of
+  the panel and take the height they need (measured in the last frame), but never more than what
+  leaves the history three monospace lines (at least half of the panel when the panel is smaller);
+  beyond that they scroll. The history fills the rest, scrolled to the newest line.
 - Shell commands are the shell's, whoever controls the line, unless the controller claims them
   with `Interaction::handles(command) -> bool`. The default claims nothing; a controller with its own
   undo, such as one that steps back one answer, claims `app.edit.undo`, `app.edit.redo` and

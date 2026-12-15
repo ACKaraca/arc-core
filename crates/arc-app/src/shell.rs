@@ -3557,6 +3557,7 @@ fn show_console(ui: &mut Ui, lines: &[ConsoleLine], colors: &Colors) {
     egui::ScrollArea::vertical()
         .id_salt("arc-command-console")
         .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
         .stick_to_bottom(true)
         .show(ui, |ui| {
             for line in lines {
@@ -3573,17 +3574,61 @@ fn show_console(ui: &mut Ui, lines: &[ConsoleLine], colors: &Colors) {
         });
 }
 
+/// The history lines that stay visible whatever the input and option rows need.
+const MIN_HISTORY_LINES: f32 = 3.0;
+
+/// The most height the input and option rows of the command panel take of `available`, for
+/// history rows of `row` height: what is left after [`MIN_HISTORY_LINES`] rows of history, but at
+/// least half of it, so a strip too small for both still shows the input.
+fn input_height_cap(available: f32, row: f32) -> f32 {
+    (available - MIN_HISTORY_LINES * row).max(available / 2.0)
+}
+
 /// Lays out the command panel: the input pinned at the bottom, whatever the panel's height, and
-/// the history in the space above it, which scrolls.
-fn command_panel(ui: &mut Ui, colors: &Colors, lines: &[ConsoleLine], input: impl FnOnce(&mut Ui)) {
-    egui::Panel::bottom("arc-command-input")
-        .show_separator_line(false)
-        .resizable(false)
-        .frame(egui::Frame::NONE)
-        .show(ui, input);
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE)
-        .show(ui, |ui| show_console(ui, lines, colors));
+/// the history in the space above it, which scrolls. The input rows take the height they need
+/// (measured in the last frame) but scroll when they would leave the history fewer than
+/// [`MIN_HISTORY_LINES`] lines. Returns the rectangle of the history.
+fn command_panel(
+    ui: &mut Ui,
+    colors: &Colors,
+    lines: &[ConsoleLine],
+    input: impl FnOnce(&mut Ui),
+) -> egui::Rect {
+    let rect = ui.available_rect_before_wrap();
+    let cap = input_height_cap(
+        rect.height(),
+        ui.text_style_height(&egui::TextStyle::Monospace),
+    );
+    let id = ui.scope_id("arc-command-input-height");
+    let used = ui
+        .data(|d| d.get_temp::<f32>(id))
+        .unwrap_or(ui.spacing().interact_size.y)
+        .min(cap);
+    let split = (rect.bottom() - used).max(rect.top());
+    let input_rect = egui::Rect::from_min_max(egui::pos2(rect.left(), split), rect.max);
+    let history_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), split));
+    let needed = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(input_rect), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("arc-command-input-rows")
+                .max_height(used)
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, input)
+                .content_size
+                .y
+        })
+        .inner;
+    // The next frame gives the rows the height they need now.
+    if (needed.min(cap) - used).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, needed.min(cap)));
+        ui.ctx().request_repaint();
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(history_rect), |ui| {
+        show_console(ui, lines, colors);
+    });
+    ui.allocate_rect(rect, egui::Sense::hover());
+    history_rect
 }
 
 /// The command-line panel of the active tab.
@@ -3933,6 +3978,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn tall_input_rows_leave_the_history_its_lines() {
+        let ctx = egui::Context::default();
+        let colors = arc_ui::ThemeId::Dark.theme().colors;
+        let lines: Vec<ConsoleLine> = (0..30)
+            .map(|i| ConsoleLine::Text(format!("line {i}")))
+            .collect();
+        for (height, rows) in [(100.0_f32, 1), (100.0, 8), (160.0, 8), (60.0, 8)] {
+            let mut history = egui::Rect::NOTHING;
+            let mut row = 0.0;
+            // The panels size themselves from the last frame, so run a few.
+            for _ in 0..4 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, height),
+                        )),
+                        ..egui::RawInput::default()
+                    },
+                    |ui| {
+                        row = ui.text_style_height(&egui::TextStyle::Monospace);
+                        history = command_panel(ui, &colors, &lines, |ui| {
+                            for _ in 0..rows {
+                                ui.allocate_space(egui::vec2(1.0, 24.0));
+                            }
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            let wanted = (3.0 * row).min(height / 2.0);
+            assert!(
+                history.height() >= wanted - 1.0,
+                "{height} with {rows} rows: {}",
+                history.height()
+            );
+        }
+    }
+
     #[test]
     fn a_sphere_beyond_the_view_exceeds_it_and_a_framed_one_does_not() {
         let up = Vector3::y();
