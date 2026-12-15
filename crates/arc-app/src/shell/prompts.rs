@@ -69,6 +69,8 @@ const TAKE_OVER: Message = Message {
 
 /// The banner whose cause the user can remove by taking over the edit lock.
 pub const STALE_LOCK: &str = "app-banner-stale-lock";
+/// The same banner for a holder whose lock names no user.
+pub const STALE_LOCK_ANONYMOUS: &str = "app-banner-stale-lock-anonymous";
 
 /// A recoverable session in the prompt.
 #[derive(Debug)]
@@ -216,7 +218,8 @@ pub fn banners(ui: &mut Ui, tab: &Tab, localize: &dyn Localize, choices: &mut Ve
         for banner in tab.banners() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(banner_text(banner, localize));
-                if banner.message_id == STALE_LOCK && ui.button(TAKE_OVER.text(localize)).clicked()
+                if matches!(banner.message_id, STALE_LOCK | STALE_LOCK_ANONYMOUS)
+                    && ui.button(TAKE_OVER.text(localize)).clicked()
                 {
                     choices.push(Choice::TakeOver(tab.id()));
                 }

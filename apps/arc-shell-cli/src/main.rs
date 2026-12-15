@@ -31,7 +31,7 @@ fn env(names: &[&str], fallback: &str) -> String {
 
 fn main() -> ExitCode {
     let owner = LockOwner {
-        user: env(&["USER", "USERNAME"], "unknown"),
+        user: arc_app::user::system_user_name().unwrap_or_default(),
         host: env(&["HOSTNAME", "COMPUTERNAME"], "localhost"),
         application: format!("arc-shell-cli {}", env!("CARGO_PKG_VERSION")),
         time_unix_ms: SystemClock.now_unix_millis(),

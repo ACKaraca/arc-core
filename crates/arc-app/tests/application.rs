@@ -337,6 +337,21 @@ fn failed_save_keeps_the_document_open_and_dirty() {
 }
 
 #[test]
+fn a_lock_without_a_user_name_has_a_banner_that_names_none() {
+    let dir = TempDir::new("anonymous");
+    let path = dir.join("shared.arc");
+    new_package(&path);
+    let mut first = app_in(&dir.join("data1"), "", 5);
+    first.open(&path).unwrap();
+    let mut second = app_in(&dir.join("data2"), "second-user", 6);
+    let theirs = second.open(&path).unwrap();
+    let banner = &second.tab(theirs).unwrap().banners()[0];
+    assert_eq!(banner.message_id, "app-banner-locked-anonymous");
+    assert!(!banner.arguments.contains_key("user"));
+    assert_eq!(banner.arguments["host"], "test-host".into());
+}
+
+#[test]
 fn second_instance_opens_read_only_with_the_lock_holder_in_the_banner() {
     let dir = TempDir::new("lock");
     let path = dir.join("shared.arc");

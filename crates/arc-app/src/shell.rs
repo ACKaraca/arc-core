@@ -3560,6 +3560,8 @@ fn show_console(ui: &mut Ui, lines: &[ConsoleLine], colors: &Colors) {
         .min_scrolled_height(0.0)
         .stick_to_bottom(true)
         .show(ui, |ui| {
+            // Lines touch, so a short strip shows as many as it can.
+            ui.spacing_mut().item_spacing.y = 0.0;
             for line in lines {
                 let (text, color) = match line {
                     ConsoleLine::Text(t) => (t.as_str(), colors.text),
@@ -3575,13 +3577,13 @@ fn show_console(ui: &mut Ui, lines: &[ConsoleLine], colors: &Colors) {
 }
 
 /// The history lines that stay visible whatever the input and option rows need.
-const MIN_HISTORY_LINES: f32 = 3.0;
+const MIN_HISTORY_LINES: f32 = 2.0;
 
 /// The most height the input and option rows of the command panel take of `available`, for
 /// history rows of `row` height: what is left after [`MIN_HISTORY_LINES`] rows of history, but at
-/// least half of it, so a strip too small for both still shows the input.
+/// least 60 percent of it, so a small strip still shows the field and one row of options.
 fn input_height_cap(available: f32, row: f32) -> f32 {
-    (available - MIN_HISTORY_LINES * row).max(available / 2.0)
+    (available - MIN_HISTORY_LINES * row).max(available * 0.6)
 }
 
 /// Lays out the command panel: the input pinned at the bottom, whatever the panel's height, and
@@ -3599,7 +3601,7 @@ fn command_panel(
         rect.height(),
         ui.text_style_height(&egui::TextStyle::Monospace),
     );
-    let id = ui.scope_id("arc-command-input-height");
+    let id = ui.scope_id().with("arc-command-input-height");
     let used = ui
         .data(|d| d.get_temp::<f32>(id))
         .unwrap_or(ui.spacing().interact_size.y)
@@ -4010,7 +4012,7 @@ mod tests {
                 );
                 out.textures_delta.clear();
             }
-            let wanted = (3.0 * row).min(height / 2.0);
+            let wanted = (MIN_HISTORY_LINES * row).min(height * 0.4);
             assert!(
                 history.height() >= wanted - 1.0,
                 "{height} with {rows} rows: {}",

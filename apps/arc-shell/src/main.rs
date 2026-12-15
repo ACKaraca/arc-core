@@ -161,7 +161,7 @@ fn fallback_localizer() -> Option<arc_app::locale::Localizer> {
 fn start() -> Result<(), String> {
     let fail = |e: Error| arc_shell::describe(&e, None);
     let owner = LockOwner {
-        user: env(&["USER", "USERNAME"], "unknown"),
+        user: arc_app::user::system_user_name().unwrap_or_default(),
         host: env(&["HOSTNAME", "COMPUTERNAME"], "localhost"),
         application: format!("arc-shell {}", env!("CARGO_PKG_VERSION")),
         time_unix_ms: now_millis(),

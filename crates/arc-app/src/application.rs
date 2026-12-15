@@ -46,30 +46,35 @@ impl Banner {
     /// The banner of a read-only cause; `None` for [`ReadOnlyCause::Requested`].
     fn of_cause(cause: &ReadOnlyCause) -> Option<Self> {
         let empty = BTreeMap::new;
-        let holder = |banner: Self, h: &arc_doc::package::LockHolder| {
-            banner
-                .with("user", h.user.as_str())
-                .with("host", h.host.as_str())
-                .with("application", h.application.as_str())
-        };
+        // A holder without a user name gets the message that names none.
+        let holder =
+            |id: &'static str, anonymous: &'static str, h: &arc_doc::package::LockHolder| {
+                let named = !h.user.is_empty();
+                let banner = Self {
+                    message_id: if named { id } else { anonymous },
+                    arguments: empty(),
+                };
+                let banner = if named {
+                    banner.with("user", h.user.as_str())
+                } else {
+                    banner
+                };
+                banner
+                    .with("host", h.host.as_str())
+                    .with("application", h.application.as_str())
+            };
         Some(match cause {
             ReadOnlyCause::Requested => return None,
-            ReadOnlyCause::Locked(Some(h)) => holder(
-                Self {
-                    message_id: "app-banner-locked",
-                    arguments: empty(),
-                },
-                h,
-            ),
+            ReadOnlyCause::Locked(Some(h)) => {
+                holder("app-banner-locked", "app-banner-locked-anonymous", h)
+            }
             ReadOnlyCause::Locked(None) => Self {
                 message_id: "app-banner-locked-unknown",
                 arguments: empty(),
             },
             ReadOnlyCause::StaleLock(h) => holder(
-                Self {
-                    message_id: "app-banner-stale-lock",
-                    arguments: empty(),
-                },
+                "app-banner-stale-lock",
+                "app-banner-stale-lock-anonymous",
                 h,
             ),
             ReadOnlyCause::NewerFormat(v) => Self {

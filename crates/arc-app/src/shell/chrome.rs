@@ -1275,28 +1275,33 @@ pub fn show_commands(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>) -> Opti
         return reply;
     }
     ui.add_space(2.0);
-    egui::ScrollArea::horizontal()
-        .id_salt("arc-command-panel")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (n, group) in bar.groups.iter().enumerate() {
-                    if n > 0 {
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(1.0, ROW_H + GROUP_LABEL_H),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().vline(
-                            rect.center().x,
-                            rect.y_range(),
-                            egui::Stroke::new(1.0, colors.border),
-                        );
+    // A solid bar shows whenever the tools overflow the width; the floating bar only shows
+    // while the pointer is over it, so the tools past the edge could not be seen to exist.
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::horizontal()
+            .id_salt("arc-command-panel")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (n, group) in bar.groups.iter().enumerate() {
+                        if n > 0 {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(1.0, ROW_H + GROUP_LABEL_H),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().vline(
+                                rect.center().x,
+                                rect.y_range(),
+                                egui::Stroke::new(1.0, colors.border),
+                            );
+                        }
+                        show_group(ui, group, look, &mut reply);
                     }
-                    show_group(ui, group, look, &mut reply);
-                }
+                });
             });
-        });
+    });
     reply
 }
 
@@ -1622,6 +1627,62 @@ mod tests {
         };
         assert_eq!(toggled("Home"), Some(egui::accesskit::Toggled::False));
         assert_eq!(toggled("Draw"), Some(egui::accesskit::Toggled::True));
+    }
+
+    #[test]
+    fn overflowing_tools_show_a_scroll_bar() {
+        let ctx = egui::Context::default();
+        let colors = arc_ui::ThemeId::Dark.theme().colors;
+        let look = Look {
+            icons: None,
+            colors: &colors,
+        };
+        let groups = || {
+            (0..12)
+                .map(|n| GroupView {
+                    label: format!("Group {n}"),
+                    items: vec![ToolView::Button {
+                        label: format!("Tool {n}"),
+                        hint: None,
+                        line: String::new(),
+                    }],
+                })
+                .collect::<Vec<_>>()
+        };
+        let height = |width: f32, tag: &str| {
+            let bar = CommandBarView {
+                state_id: egui::Id::NULL.with(tag),
+                heads: vec![TabHead {
+                    index: 0,
+                    label: "Home".into(),
+                    contextual: false,
+                }],
+                current: 0,
+                collapsed: false,
+                groups: groups(),
+            };
+            let mut used = 0.0;
+            for _ in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 400.0),
+                    )),
+                    ..egui::RawInput::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    show_commands(ui, &bar, &look);
+                    used = ui.min_rect().height();
+                });
+                out.textures_delta.clear();
+            }
+            used
+        };
+        let (narrow, wide) = (height(300.0, "narrow"), height(5000.0, "wide"));
+        assert!(
+            narrow >= wide + 4.0,
+            "the bar takes room: {narrow} against {wide}"
+        );
     }
 
     #[test]

@@ -1642,9 +1642,12 @@ fn a_menu_command_that_ends_a_controller_prompt_says_cancel_before_its_line() {
     frame(&mut shell, &mut app, &ctx, Vec::new(), ends, false);
     let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
     let labels = labels(&run.nodes);
-    let cancels: Vec<_> = labels
+    // A visible line is a label node and its text run: count the labels.
+    let cancels: Vec<_> = run
+        .nodes
         .iter()
-        .filter(|l| l.contains("app-history-cancel"))
+        .filter(|n| n.role() == accesskit::Role::Label)
+        .filter(|n| n.value().is_some_and(|v| v.contains("app-history-cancel")))
         .collect();
     assert_eq!(cancels.len(), 1, "{labels:?}");
     let at = |text: &str| labels.iter().position(|l| l.contains(text));

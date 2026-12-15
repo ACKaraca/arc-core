@@ -718,7 +718,12 @@ A `Banner` is a message identifier and named arguments. A package that opens rea
 | Live lock with a readable holder | `app-banner-locked` | `user`, `host`, `application` |
 | Live lock that cannot be read | `app-banner-locked-unknown` | none |
 | Stale lock of this host | `app-banner-stale-lock` | `user`, `host`, `application` |
+| Either lock whose holder has no user name | `app-banner-locked-anonymous`, `app-banner-stale-lock-anonymous` | `host`, `application` |
 | Newer format minor version | `app-banner-newer-format` | `version` (`major.minor`) |
+
+`arc_app::user::system_user_name()` gives the user name for a `LockOwner`: `USER`, `LOGNAME` or
+`USERNAME`, else the password database entry of the process's user id on Linux, else `None`;
+the products leave the name empty then rather than invent one.
 
 A package of a newer format major version is not opened at all: `open` fails with
 `doc.package.newer_format` (arguments `version` and `current`), as the package reader refuses it
@@ -865,8 +870,8 @@ it is registered. Without a registration the shell behaves as before.
   dynamic events go to `dynamic`. The shell's own command line does not prompt.
 - Command panel layout: the field, its option bar and the completion list sit at the bottom of
   the panel and take the height they need (measured in the last frame), but never more than what
-  leaves the history three monospace lines (at least half of the panel when the panel is smaller);
-  beyond that they scroll. The history fills the rest, scrolled to the newest line.
+  leaves the history two monospace lines (at least 60 percent of the panel when the panel is small);
+  beyond that they scroll. The history fills the rest, its lines set close together, scrolled to the newest line.
 - Shell commands are the shell's, whoever controls the line, unless the controller claims them
   with `Interaction::handles(command) -> bool`. The default claims nothing; a controller with its own
   undo, such as one that steps back one answer, claims `app.edit.undo`, `app.edit.redo` and
@@ -991,7 +996,8 @@ needs no window:
   hover, outlined while focused, the current one reported as selected to assistive technology)
   sits under the menu bar: the current tab has an accent underline, a double click on it folds the panel away or back (kept per window), and
   picking another tab while folded expands it. Below the row a fixed-height panel lays the
-  current tab's groups out left to right in a horizontal scroll area, without wrapping: each
+  current tab's groups out left to right in a horizontal scroll area, without wrapping, with a solid
+  scroll bar that shows whenever the groups are wider than the window (the wheel scrolls it too): each
   group draws its items, its label centered underneath in the muted text color, and a thin
   separator divides groups. `ToolItem::IconButton` is large (a 32 point icon above a label of up
   to two lines, 64 points wide) or small (a 16 point icon beside the label; consecutive small
