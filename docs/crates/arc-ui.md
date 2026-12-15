@@ -416,6 +416,12 @@ Objects are listed as hyphenated identifier texts.
 - The view never sorts data: the source applies the keys. `table_model::sort_rows` is a helper for
   a source. It orders row indices by a comparison of two rows in one column that the caller
   supplies, stable for ties and without copying cell data.
+- Edit keys: `TableSource::row_key(row)` and `column_key(column)` return an opaque text of the
+  product's own (for example an object identifier and a field name), by default none. The edit
+  intent and each cell of a paste intent carry them as `row_key` and `column_key` next to the
+  indices, only when the source returns one, so existing sources and callers see the same
+  parameters as before. The view never interprets, sorts or stores a key; the key of the cell is
+  read when the intent is made, so it belongs to the row the edit started on.
 - Accessibility: a header's accessible name is its text, followed by its sort state
   (`ui-table-sorted`). With several keys it also gives the key's position (`ui-table-sorted-key`).
   When the drawn order is not the source order, the name also states the column's place in the
@@ -434,7 +440,7 @@ Objects are listed as hyphenated identifier texts.
   is placed at the top-left corner of the selection, and each pasted column goes to the next drawn
   column. Each cell is offered to
   `TableSource::accepts`; the accepted cells make one intent of `TableCommands::paste` with
-  `cells`, an array of objects with `row`, `column` and `value`. Refused cells, including those
+  `cells`, an array of objects with `row`, `column` and `value` (plus `row_key` and `column_key` when the source gives them, see Edit keys). Refused cells, including those
   outside the table, are counted by `refused_count()` and listed (at most 100) by `refused()`,
   and the table shows how many were refused.
 - Decisions with the rejected alternatives:
@@ -508,7 +514,7 @@ Objects are listed as hyphenated identifier texts.
     in its own data. Rejected: a new trait method, which would be a second comparison hook.
 - In-place editing: Enter, F2 or a double click on a cell that `TableSource::editable` reports
   opens a text field over the cell with the cell's text. Enter emits one intent of the edit
-  command, `TableView::edit`, with `row`, `column` and `value`; Escape cancels, and so does moving
+  command, `TableView::edit`, with `row`, `column` and `value` (plus `row_key` and `column_key`, see Edit keys); Escape cancels, and so does moving
   focus elsewhere. Enter on an editable cell edits instead of sorting. The view changes no data:
   the command validates the value and the source's `accepts` is not checked before the intent.
   With `TableView::edit` unset, cells do not open an editor.
