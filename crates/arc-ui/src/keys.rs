@@ -417,7 +417,11 @@ mod tests {
             },
         };
         let mut chords = ChordResolver::default();
-        let mut events = vec![press(Key::Z, false), press(Key::Z, true), press(Key::S, false)];
+        let mut events = vec![
+            press(Key::Z, false),
+            press(Key::Z, true),
+            press(Key::S, false),
+        ];
         let intents = chords.take_events(&map, &mut events, 0, true);
         assert_eq!(intents.len(), 1, "only Ctrl+S runs while typing");
         assert_eq!(events.len(), 2, "both undo strokes stay for the field");

@@ -407,6 +407,9 @@ pub struct View {
     frame_revision: u64,
     /// The camera has been framed on the drawing (or the user moved it).
     framed: bool,
+    /// The person navigated (or a view request moved the camera): the shell no longer reframes
+    /// the camera when the drawing grows beyond the view.
+    navigated: bool,
     /// Frame the camera on the drawing in the next viewport pass.
     zoom_extents: bool,
     /// The cameras before the zoom requests of the product, the last one on top.
@@ -1161,6 +1164,7 @@ impl Shell {
             cursor_digits: 3,
             frame_revision: document.snapshot().revision(),
             framed: false,
+            navigated: false,
             zoom_extents: false,
             previous: Vec::new(),
             locked: false,
@@ -2638,6 +2642,29 @@ fn frame_drawing(
     }
 }
 
+/// Whether the sphere (`center`, `radius`) reaches beyond what `camera` shows in a viewport of
+/// `size` pixels. A perspective camera is judged at the depth of the center, and a sphere at or
+/// behind the eye exceeds the view.
+fn exceeds_view(camera: &ViewFrame, size: [u32; 2], center: &Point3, radius: f64) -> bool {
+    let aspect = f64::from(size[0].max(1)) / f64::from(size[1].max(1));
+    let forward = camera.forward();
+    let up = camera.up();
+    let right = forward.cross(&up);
+    let offset = center - camera.target();
+    let half_height = match camera.projection() {
+        Projection::Orthographic { height } => height / 2.0,
+        Projection::Perspective { vertical_fov } => {
+            let depth = (center - camera.eye()).dot(&forward);
+            if depth <= radius {
+                return true;
+            }
+            depth * (vertical_fov / 2.0).tan()
+        }
+    };
+    offset.dot(&up).abs() + radius > half_height
+        || offset.dot(&right).abs() + radius > half_height * aspect
+}
+
 /// The screen position of the viewport pixel `px`, in logical points.
 #[allow(
     clippy::cast_possible_truncation,
@@ -2918,6 +2945,7 @@ impl Panel for ViewportPanel {
             cursor,
             frame_revision,
             framed,
+            navigated,
             zoom_extents,
             previous,
             locked,
@@ -3089,6 +3117,7 @@ impl Panel for ViewportPanel {
             *camera = c;
             // The user's own navigation settles the framing.
             *framed = true;
+            *navigated = true;
         }
         if let Some(request) = interaction.as_deref_mut().and_then(|c| c.take_view()) {
             apply_view(
@@ -3100,6 +3129,7 @@ impl Panel for ViewportPanel {
                 cx.actions,
             );
             *framed = true;
+            *navigated = true;
             ui.ctx().request_repaint();
         }
         // The pointer the controller resolved (snap step, ortho, object snap) is where the
@@ -3127,7 +3157,14 @@ impl Panel for ViewportPanel {
             .tab
             .and_then(|t| cx.app.tab(t).ok())
             .map(|t| t.document().snapshot().revision());
-        if *zoom_extents || (!*framed && revision == Some(*frame_revision)) {
+        // A committed change that grows the drawing beyond the view frames it again, until the
+        // person navigates.
+        let regrown = !*navigated
+            && revision.is_some_and(|r| r != *frame_revision)
+            && ViewportPicker(viewport.as_ref(), Some(display), None)
+                .bounds()
+                .is_some_and(|(center, radius)| exceeds_view(camera, out.size, &center, radius));
+        if *zoom_extents || regrown || (!*framed && revision == Some(*frame_revision)) {
             frame_drawing(
                 (viewport.as_ref(), display),
                 out.size,
@@ -3896,6 +3933,36 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn a_sphere_beyond_the_view_exceeds_it_and_a_framed_one_does_not() {
+        let up = Vector3::y();
+        let camera = ViewFrame::new(
+            Point3::new(0.0, 0.0, 100.0),
+            Point3::origin(),
+            up,
+            Projection::Orthographic { height: 20.0 },
+            0.1,
+            1000.0,
+        )
+        .unwrap();
+        let size = [800, 600];
+        let at = |x: f64, r: f64| exceeds_view(&camera, size, &Point3::new(x, 0.0, 0.0), r);
+        assert!(!at(0.0, 5.0));
+        assert!(at(0.0, 11.0), "taller than the view");
+        assert!(at(20.0, 2.0), "off to the side");
+        // Framing on it (what the shell then does) makes it fit.
+        let center = Point3::new(30.0, 0.0, 0.0);
+        let fit = arc_gpu::navigation::zoom_to_sphere(
+            &camera,
+            &center,
+            20.0 * 1.1,
+            800.0 / 600.0,
+            &Tolerance::DEFAULT,
+        )
+        .unwrap();
+        assert!(!exceeds_view(&fit, size, &center, 20.0));
+    }
+
     use arc_base::id::Identifier;
 
     #[test]

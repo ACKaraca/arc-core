@@ -316,7 +316,10 @@ impl Core {
         let base = self.shared.cell.load();
         let mut meta = TxnMeta::new(self.ids.generate(), self.session);
         meta.parent = self.last;
-        meta.time_unix_millis = self.time.as_ref().map_or(0, crate::document::TimeSource::now);
+        meta.time_unix_millis = self
+            .time
+            .as_ref()
+            .map_or(0, crate::document::TimeSource::now);
         let hooks = self
             .shared
             .hooks

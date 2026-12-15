@@ -40,8 +40,8 @@ use crate::load::LoadOptions;
 use crate::record::TxnRecord;
 use crate::registry::TypeRegistry;
 use crate::schema::Severity;
-use crate::txn::TxnKind;
 use crate::snapshot::Snapshot;
+use crate::txn::TxnKind;
 use crate::validate::DocumentValidator;
 
 /// The longest time a committed transaction waits before it is durable: no transaction committed

@@ -1022,7 +1022,9 @@ needs no window:
   answered with Cancel, or could not be shown, says so.
 - `ShellConfig::initial_view` (`InitialView { toward_camera }`) sets the direction a new tab's
   viewport looks from (model coordinates, z up; straight down without one); the camera is framed
-  on the scene once it is known. `ShellConfig::overlays` (`OverlayProbe`) is called each frame
+  on the scene once it is known, and again after a committed change when the drawing then reaches
+  beyond the view, until the person navigates or a view request moves the camera (Zoom Extents
+  frames at any time). `ShellConfig::overlays` (`OverlayProbe`) is called each frame
   with the application, the active tab and the language tag, and returns
   `arc_ui::ProductOverlay`s the viewport paints over the scene in model coordinates, such as
   `Label`s that face the screen; labels that would cover each other are stepped down in the
@@ -1069,7 +1071,8 @@ needs no window:
   `invocations()` lists the commands that did. Each command-line step takes the next seed of a
   sequence from `ShellConfig::seed`, so commands generate new identifiers also in a reopened
   document whose revisions repeat earlier ones; the reference shell seeds it from the clock and
-  the process. Errors are kept in `errors()` (at most 64).
+  the process. Errors are kept in `errors()` (at most 64). An error of an action with no document open has no
+  command history to appear in, so it is also posted as a notification.
 - `FrameInput::language` and `PanelContext::language` carry the active language tag (the
   localizer's language, for example `tr`). The diagnostics panel's `language` and the outliner's
   filter (`arc_ui::text::matches_filter`) fold case by it, so in Turkish `İ` matches `i` and `I`

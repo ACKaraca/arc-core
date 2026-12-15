@@ -748,7 +748,9 @@ fn undo_and_redo_journal_records_carry_the_product_clock_time() {
             save: true,
         })
         .unwrap();
-    let product = builder.build(Arc::new(FixedClock(4242)), owner("a")).unwrap();
+    let product = builder
+        .build(Arc::new(FixedClock(4242)), owner("a"))
+        .unwrap();
     let next = AtomicU64::new(1 << 32);
     let config = AppConfig {
         data_dir: dir.join("data"),
@@ -763,7 +765,12 @@ fn undo_and_redo_journal_records_carry_the_product_clock_time() {
     assert!(app.redo(tab).unwrap());
     let times: Vec<(String, u64)> = app.tab(tab).unwrap().document().with_journal(|j| {
         j.iter()
-            .map(|e| (format!("{:?}", e.record().kind), e.record().time_unix_millis))
+            .map(|e| {
+                (
+                    format!("{:?}", e.record().kind),
+                    e.record().time_unix_millis,
+                )
+            })
             .collect()
     });
     assert_eq!(times.len(), 3, "{times:?}");
