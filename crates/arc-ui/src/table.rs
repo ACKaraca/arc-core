@@ -17,7 +17,8 @@
 //! in the order ([`TableView::column_order`]). An in-place edit (Enter, F2 or a
 //! double click on a cell the source reports through [`TableSource::editable`]) shows a text field
 //! over the cell; Enter returns one intent of the edit command named by [`TableView::edit`] with
-//! `row`, `column` and `value`, and Escape cancels. A paste of tab-separated text returns one
+//! `row`, `column` and `value` (and `row_key` and `column_key` when the source gives them, see
+//! [`TableSource::row_key`]), and Escape cancels. A paste of tab-separated text returns one
 //! intent of [`TableCommands::paste`] with the accepted cells (`cells`, each with `row`, `column`
 //! and `value`); the source decides per cell through [`TableSource::accepts`], and refused cells
 //! are kept in [`TableView::refused`].
@@ -141,6 +142,29 @@ pub trait TableSource {
     fn editable(&self, _row: usize, _column: usize) -> bool {
         false
     }
+    /// An opaque key of row `row` (a product's own row identifier), copied as `row_key` into the
+    /// edit intent and into each pasted cell, so the product need not map indices back. The
+    /// view never reads it. The default is no key.
+    fn row_key(&self, _row: usize) -> Option<String> {
+        None
+    }
+    /// An opaque key of source column `column`, copied as `column_key` the same way as
+    /// [`TableSource::row_key`]. The default is no key.
+    fn column_key(&self, _column: usize) -> Option<String> {
+        None
+    }
+}
+
+/// The keys of a cell as intent parameters: `row_key` and `column_key` when the source has them.
+fn keys(source: &dyn TableSource, cell: CellRef) -> serde_json::Map<String, serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(k) = source.row_key(cell.row) {
+        map.insert("row_key".to_owned(), k.into());
+    }
+    if let Some(k) = source.column_key(cell.column) {
+        map.insert("column_key".to_owned(), k.into());
+    }
+    map
 }
 
 /// The intent names of a table: `sort` takes `column` and `direction` (the key the click set) and
@@ -496,7 +520,7 @@ impl TableView {
         }
         intent = intent.or(self.header(ui, source, commands, &g, id, localize));
         self.body(ui, source, &g, id);
-        intent = intent.or(self.editor(ui, &g, id, localize));
+        intent = intent.or(self.editor(ui, source, &g, id, localize));
         self.scrollbars(ui, &g, id, localize);
         intent
     }
@@ -1034,6 +1058,7 @@ impl TableView {
     fn editor(
         &mut self,
         ui: &mut Ui,
+        source: &dyn TableSource,
         g: &Geometry,
         id: Id,
         localize: &dyn Localize,
@@ -1057,12 +1082,12 @@ impl TableView {
         if commit {
             ui.ctx().memory_mut(|m| m.request_focus(id));
             let command = self.edit.as_ref()?;
-            return Some(
-                Intent::new(command.clone())
-                    .with("row", editing.cell.row)
-                    .with("column", editing.cell.column)
-                    .with("value", editing.text),
-            );
+            let mut intent = Intent::new(command.clone())
+                .with("row", editing.cell.row)
+                .with("column", editing.cell.column)
+                .with("value", editing.text);
+            intent.params.extend(keys(source, editing.cell));
+            return Some(intent);
         }
         let cell = self.cell_rect(g, editing.cell);
         let at = self.visual(editing.cell.column).unwrap_or(0);
@@ -1384,11 +1409,11 @@ impl TableView {
                 };
                 let in_table = cell.row < g.rows && position < g.columns;
                 if in_table && source.accepts(cell.row, cell.column, value) {
-                    accepted.push(serde_json::json!({
-                        "row": cell.row,
-                        "column": cell.column,
-                        "value": value,
-                    }));
+                    let mut entry = keys(source, cell);
+                    entry.insert("row".to_owned(), cell.row.into());
+                    entry.insert("column".to_owned(), cell.column.into());
+                    entry.insert("value".to_owned(), value.as_str().into());
+                    accepted.push(serde_json::Value::Object(entry));
                 } else {
                     refused_count = refused_count.saturating_add(1);
                     if refused.len() < MAX_REPORTED_REFUSALS {

@@ -48,7 +48,9 @@ pub use command::{
     AreaName, Format, MAX_LAYOUTS, Message, ModelSource, Overrides, PLOT_DESCRIPTION, PLOT_LABEL,
     PlotParams, PlotResult, numbered_path, register_commands,
 };
-pub use common::{DEFAULT_CHORD_MM, HAIRLINE_MM, Output, Progress, WriteOptions};
+pub use common::{
+    DEFAULT_CHORD_MM, HAIRLINE_MM, MAX_OUTLINE_DEPTH, OutlineEntry, Output, Progress, WriteOptions,
+};
 pub use error::{codes, reasons};
 pub use loss::{LossItem, LossReport, Outcome, Severity};
 pub use pdf::write_pdf;

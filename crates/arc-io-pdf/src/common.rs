@@ -32,6 +32,33 @@ pub struct Progress {
     pub items_total: u64,
 }
 
+/// One bookmark of the outline of a PDF: a title, the page it opens and the entries nested
+/// under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// The title shown in the bookmark panel; not empty, without control characters.
+    pub title: String,
+    /// The zero-based index of the page the entry opens, in the order of the streams written.
+    pub page: usize,
+    /// The entries nested under this one, in order.
+    pub children: Vec<OutlineEntry>,
+}
+
+impl OutlineEntry {
+    /// An entry without children.
+    #[must_use]
+    pub fn new(title: impl Into<String>, page: usize) -> Self {
+        Self {
+            title: title.into(),
+            page,
+            children: Vec::new(),
+        }
+    }
+}
+
+/// The deepest outline [`WriteOptions::outline`] may nest, whatever the limits profile allows.
+pub const MAX_OUTLINE_DEPTH: u32 = 16;
+
 /// Options of [`crate::write_svg`] and [`crate::write_pdf`].
 pub struct WriteOptions<'a> {
     /// The limits profile. For an export `input_bytes` bounds the file size, `record_count` the
@@ -50,6 +77,10 @@ pub struct WriteOptions<'a> {
     /// The PDF creation date as `YYYY-MM-DDTHH:MM:SSZ`; without it the file has no date, so the
     /// bytes depend on the input only. Ignored by SVG.
     pub creation_date: Option<String>,
+    /// The bookmarks of a PDF (its outline), top level first; empty writes none. The count of all
+    /// entries is bounded by `record_count`, the nesting by `nesting_depth` (at most 16) and
+    /// every title by `string_bytes`; each page index must exist. Ignored by SVG.
+    pub outline: Vec<OutlineEntry>,
 }
 
 impl Default for WriteOptions<'_> {
@@ -61,6 +92,7 @@ impl Default for WriteOptions<'_> {
             chord_mm: DEFAULT_CHORD_MM,
             title: None,
             creation_date: None,
+            outline: Vec::new(),
         }
     }
 }
@@ -83,6 +115,32 @@ impl WriteOptions<'_> {
             && pdf_date(date).is_none()
         {
             return Err(option("creation_date"));
+        }
+        Ok(())
+    }
+
+    /// Checks the outline against the number of pages and the limits.
+    pub(crate) fn validate_outline(&self, pages: usize) -> Result<()> {
+        let depth = u64::from(self.limits.nesting_depth.min(MAX_OUTLINE_DEPTH));
+        let mut count = 0u64;
+        let mut stack: Vec<(&[OutlineEntry], u64)> = vec![(&self.outline, 1)];
+        while let Some((level, at)) = stack.pop() {
+            if at > depth && !level.is_empty() {
+                return Err(limit("nesting_depth"));
+            }
+            for e in level {
+                count += 1;
+                if count > self.limits.record_count {
+                    return Err(limit("record_count"));
+                }
+                if e.title.len() as u64 > self.limits.string_bytes {
+                    return Err(limit("string_bytes"));
+                }
+                if e.title.is_empty() || e.title.chars().any(char::is_control) || e.page >= pages {
+                    return Err(option("outline"));
+                }
+                stack.push((&e.children, at + 1));
+            }
         }
         Ok(())
     }

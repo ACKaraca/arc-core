@@ -12,7 +12,8 @@ use arc_draft::plot_style::{EndStyle, JoinStyle, Pen};
 use arc_draft::text_layout::PositionedGlyph;
 
 use crate::common::{
-    Gate, Output, WriteOptions, check_count, check_stream, pdf_date_of, push_num, srgb,
+    Gate, OutlineEntry, Output, WriteOptions, check_count, check_stream, pdf_date_of, push_num,
+    srgb,
 };
 use crate::error::reasons;
 use crate::font::{Fonts, OBJECTS_PER_FONT, Program, Refusal};
@@ -235,9 +236,11 @@ pub fn write_pdf(streams: &[&PlotStream], options: &mut WriteOptions<'_>) -> Res
     for s in streams {
         check_stream(s, MAX_PAGE_MM)?;
     }
+    options.validate_outline(streams.len())?;
     let total = check_count(options, streams, false)?;
     let cx = options.cx();
     let (title, date) = (options.title.clone(), pdf_date_of(options));
+    let outline = options.outline.clone();
     let layers: Vec<ObjectId> = streams
         .iter()
         .flat_map(|s| s.items.iter().filter_map(|i| i.layer))
@@ -281,6 +284,11 @@ pub fn write_pdf(streams: &[&PlotStream], options: &mut WriteOptions<'_>) -> Res
     let first_page = first_layer + layers.len();
     let kids = refs(&mut (0..pages.len()).map(|p| first_page + 2 * p));
     let mut catalog = String::from("<< /Type /Catalog /Pages 2 0 R");
+    // The outline objects follow the fonts: the root, then the entries in document order.
+    let outline_root = first_page + 2 * pages.len() + OBJECTS_PER_FONT * fonts.embedded().count();
+    if !outline.is_empty() {
+        catalog += &format!(" /Outlines {outline_root} 0 R /PageMode /UseOutlines");
+    }
     if !layers.is_empty() {
         catalog +=
             &format!(" /OCProperties << /OCGs [{ocgs}] /D << /Order [{ocgs}] /ON [{ocgs}] >> >>");
@@ -328,7 +336,11 @@ pub fn write_pdf(streams: &[&PlotStream], options: &mut WriteOptions<'_>) -> Res
             file.font(*base, program);
         }
     }
-    file.trailer(first_font + OBJECTS_PER_FONT * bases.len());
+    let mut size = first_font + OBJECTS_PER_FONT * bases.len();
+    if !outline.is_empty() {
+        size = file.outline(outline_root, &outline, first_page);
+    }
+    file.trailer(size);
     gate.finish(file.out.len())?;
     Ok(Output {
         bytes: file.out,
@@ -354,6 +366,19 @@ fn pdf_string(text: &str) -> String {
         }
         out + ">"
     }
+}
+
+/// One outline entry with its object number and links.
+struct OutlineItem<'e> {
+    entry: &'e OutlineEntry,
+    number: usize,
+    parent: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+    first: Option<usize>,
+    last: Option<usize>,
+    /// The descendants, open (positive).
+    count: usize,
 }
 
 #[derive(Default)]
@@ -391,6 +416,84 @@ impl File {
 }
 
 impl File {
+    /// The outline: the root at `root` and one item per entry after it, in document order.
+    /// Returns the number after the last object. `first_page` is the object of page 0. The depth
+    /// was bounded by [`WriteOptions::validate_outline`].
+    fn outline(&mut self, root: usize, entries: &[OutlineEntry], first_page: usize) -> usize {
+        let mut items = Vec::new();
+        let (first, last, _) = Self::flatten(entries, root, root, &mut items);
+        self.object(
+            root,
+            format!(
+                "<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {} >>",
+                first.unwrap_or(root),
+                last.unwrap_or(root),
+                items.len()
+            )
+            .as_bytes(),
+        );
+        for item in &items {
+            let mut body = format!(
+                "<< /Title {} /Parent {} 0 R /Dest [{} 0 R /Fit]",
+                pdf_string(&item.entry.title),
+                item.parent,
+                first_page + 2 * item.entry.page
+            );
+            for (key, n) in [
+                ("Prev", item.prev),
+                ("Next", item.next),
+                ("First", item.first),
+                ("Last", item.last),
+            ] {
+                if let Some(n) = n {
+                    body += &format!(" /{key} {n} 0 R");
+                }
+            }
+            if item.count > 0 {
+                body += &format!(" /Count {}", item.count);
+            }
+            self.object(item.number, format!("{body} >>").as_bytes());
+        }
+        root + 1 + items.len()
+    }
+
+    /// Numbers `entries` after `items` (document order) and links siblings; returns the numbers
+    /// of the first and last entry of the level and how many items it added.
+    fn flatten<'e>(
+        entries: &'e [OutlineEntry],
+        parent: usize,
+        root: usize,
+        items: &mut Vec<OutlineItem<'e>>,
+    ) -> (Option<usize>, Option<usize>, usize) {
+        let start = items.len();
+        let (mut first, mut previous) = (None, None::<usize>);
+        for entry in entries {
+            let number = root + 1 + items.len();
+            items.push(OutlineItem {
+                entry,
+                number,
+                parent,
+                prev: previous,
+                next: None,
+                first: None,
+                last: None,
+                count: 0,
+            });
+            if let Some(p) = previous
+                && let Some(item) = items.get_mut(p - root - 1)
+            {
+                item.next = Some(number);
+            }
+            let (kid_first, kid_last, added) = Self::flatten(&entry.children, number, root, items);
+            if let Some(item) = items.get_mut(number - root - 1) {
+                (item.first, item.last, item.count) = (kid_first, kid_last, added);
+            }
+            first = first.or(Some(number));
+            previous = Some(number);
+        }
+        (first, previous, items.len() - start)
+    }
+
     /// The objects of one embedded font from `base`: the composite font, its descendant font,
     /// the font descriptor, the font file and the ToUnicode map.
     fn font(&mut self, base: usize, program: &Program) {

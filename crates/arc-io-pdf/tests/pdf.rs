@@ -501,3 +501,96 @@ fn region_fill_uses_the_even_odd_operator_with_the_hole_as_beziers() {
     assert!(c.contains(" c\n"), "{c}");
     assert_eq!(c, parse(&write(&[&ring()]).bytes).content(0));
 }
+
+/// The object `n` of a parsed file.
+fn object(parsed: &Parsed, n: usize) -> &str {
+    &parsed.objects.iter().find(|(k, _)| *k == n).unwrap().1
+}
+
+#[test]
+fn outline_is_a_linked_tree_of_destinations() {
+    use arc_io_pdf::OutlineEntry;
+    let (a, b) = (scene(), empty(100.0, 100.0));
+    let mut nested = OutlineEntry::new("Plans (\u{c7})", 0);
+    nested.children = vec![OutlineEntry::new("A-101", 0), OutlineEntry::new("A-102", 1)];
+    let mut o = WriteOptions {
+        outline: vec![nested, OutlineEntry::new("Sections", 1)],
+        ..WriteOptions::default()
+    };
+    let parsed = parse(&write_pdf(&[&a, &b], &mut o).unwrap().bytes);
+    let pages: Vec<usize> = parsed.pages().iter().map(|(n, _)| *n).collect();
+    assert_eq!(pages.len(), 2);
+    let catalog = object(&parsed, 1);
+    let root: usize = catalog
+        .split("/Outlines ")
+        .nth(1)
+        .and_then(|t| t.split(' ').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(catalog.contains("/PageMode /UseOutlines"));
+    let r = object(&parsed, root);
+    assert!(r.contains(&format!(
+        "/First {} 0 R /Last {} 0 R /Count 4",
+        root + 1,
+        root + 4
+    )));
+    let top = object(&parsed, root + 1);
+    assert!(
+        top.contains("/Title <FEFF") && top.contains(&format!("/Dest [{} 0 R /Fit]", pages[0]))
+    );
+    assert!(top.contains(&format!(
+        "/First {} 0 R /Last {} 0 R /Count 2",
+        root + 2,
+        root + 3
+    )));
+    assert!(top.contains(&format!("/Next {} 0 R", root + 4)));
+    let child = object(&parsed, root + 3);
+    assert!(
+        child.contains("/Title (A-102)") && child.contains(&format!("/Parent {} 0 R", root + 1))
+    );
+    assert!(child.contains(&format!("/Prev {} 0 R", root + 2)));
+    assert!(child.contains(&format!("/Dest [{} 0 R /Fit]", pages[1])));
+    let last = object(&parsed, root + 4);
+    assert!(last.contains(&format!("/Prev {} 0 R", root + 1)) && !last.contains("/Next"));
+}
+
+#[test]
+fn outline_hostile_values_are_rejected() {
+    use arc_io_pdf::OutlineEntry;
+    let s = scene();
+    let try_write = |outline: Vec<OutlineEntry>, limits: Limits| {
+        let mut o = WriteOptions {
+            outline,
+            limits,
+            ..WriteOptions::default()
+        };
+        write_pdf(&[&s], &mut o).unwrap_err().code()
+    };
+    let d = Limits::CONSTRAINED;
+    assert_eq!(
+        try_write(vec![OutlineEntry::new("x", 1)], d),
+        "io.pdf.option_invalid"
+    );
+    assert_eq!(
+        try_write(vec![OutlineEntry::new("", 0)], d),
+        "io.pdf.option_invalid"
+    );
+    assert_eq!(
+        try_write(vec![OutlineEntry::new("a\nb", 0)], d),
+        "io.pdf.option_invalid"
+    );
+    let mut deep = OutlineEntry::new("leaf", 0);
+    for _ in 0..40 {
+        let mut parent = OutlineEntry::new("n", 0);
+        parent.children = vec![deep];
+        deep = parent;
+    }
+    assert_eq!(try_write(vec![deep], d), "io.limit_exceeded");
+    let few = Limits {
+        record_count: 3,
+        ..d
+    };
+    let two = vec![OutlineEntry::new("a", 0), OutlineEntry::new("b", 0)];
+    assert_eq!(try_write(two, few), "io.limit_exceeded");
+}

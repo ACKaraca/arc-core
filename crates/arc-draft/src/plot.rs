@@ -33,7 +33,8 @@ use crate::fonts::OutlineFont;
 use crate::layout::{LAYOUT, VIEWPORT, settings, sheet_size, view};
 use crate::linetype::{DashOptions, Dashes, Pattern, dashes};
 use crate::plot_style::{
-    Appearance, DEFAULT_LINEWEIGHT_MM, PLOT_STYLE_TABLE, Pen, PlotStyleTable, resolve_pen_on_paper,
+    Appearance, DEFAULT_LINEWEIGHT_MM, InkMapping, PLOT_STYLE_TABLE, Pen, PlotStyleTable,
+    resolve_pen_on_paper_inked,
 };
 use crate::text_layout::PositionedGlyph;
 use crate::types::{SPACE, SpaceUnit, entity, f64_at, layer, table, text_at};
@@ -104,6 +105,8 @@ pub struct PlotOptions {
     pub style_table: Option<String>,
     /// The paper color, the color of masks.
     pub paper_color: Color,
+    /// How display colors become ink; the default plots them as they are.
+    pub ink: InkMapping,
     /// The most items of the stream.
     pub max_items: usize,
 }
@@ -119,6 +122,7 @@ impl Default for PlotOptions {
             styles: true,
             style_table: None,
             paper_color: Color::WHITE,
+            ink: InkMapping::Identity,
             max_items: usize::try_from(Limits::DEFAULT.array_length).unwrap_or(usize::MAX),
         }
     }
@@ -458,8 +462,12 @@ impl Context<'_> {
             transparency: p.transparency.as_ref().map_or(0.0, |t| t.value),
             style_name: name.as_deref(),
         };
-        let mut pen =
-            resolve_pen_on_paper(self.table.as_ref(), &appearance, self.options.paper_color);
+        let mut pen = resolve_pen_on_paper_inked(
+            self.table.as_ref(),
+            &appearance,
+            self.options.paper_color,
+            self.options.ink,
+        );
         if !self.options.lineweights {
             pen.width = DEFAULT_LINEWEIGHT_MM;
         }

@@ -1262,3 +1262,64 @@ fn a_reordered_table_names_each_header_s_position_and_the_source_order_does_not(
         "the position is now part of the name"
     );
 }
+
+/// An editable grid whose rows and columns have the product's own keys.
+struct Keyed(Editable);
+
+impl TableSource for Keyed {
+    fn row_count(&self) -> usize {
+        self.0.row_count()
+    }
+    fn column_count(&self) -> usize {
+        self.0.column_count()
+    }
+    fn column(&self, index: usize) -> Option<ColumnInfo> {
+        self.0.column(index)
+    }
+    fn cells(&self, rows: Range<usize>, columns: Range<usize>) -> Vec<Vec<String>> {
+        self.0.cells(rows, columns)
+    }
+    fn sorted(&self) -> Option<Sort> {
+        None
+    }
+    fn accepts(&self, row: usize, column: usize, text: &str) -> bool {
+        self.0.accepts(row, column, text)
+    }
+    fn editable(&self, row: usize, column: usize) -> bool {
+        self.0.editable(row, column)
+    }
+    fn row_key(&self, row: usize) -> Option<String> {
+        Some(format!("wall-{row}"))
+    }
+    fn column_key(&self, column: usize) -> Option<String> {
+        Some(format!("field-{column}"))
+    }
+}
+
+#[test]
+fn edit_and_paste_intents_carry_the_sources_row_and_column_keys() {
+    let ctx = new_context();
+    let source = Keyed(Editable(Grid::new(10, 3)));
+    let mut view = edit_view();
+    view.edit = Some("demo.table.edit".into());
+    select(&ctx, &mut view, &source, "r2c1");
+    let _ = frame(&ctx, &mut view, &source, vec![key(egui::Key::F2, false)]);
+    let (_, intent) = frame(&ctx, &mut view, &source, vec![key(egui::Key::Enter, false)]);
+    let intent = intent.expect("Enter commits the edit");
+    assert_eq!(intent.params["row"], 2);
+    assert_eq!(intent.params["row_key"], "wall-2");
+    assert_eq!(intent.params["column_key"], "field-1");
+
+    let (_, intent) = frame(
+        &ctx,
+        &mut view,
+        &source,
+        vec![egui::Event::Paste("x".into())],
+    );
+    let cells = intent.expect("paste").params["cells"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(cells[0]["row_key"], "wall-2");
+    assert_eq!(cells[0]["column_key"], "field-1");
+}

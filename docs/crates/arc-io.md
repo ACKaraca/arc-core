@@ -548,7 +548,7 @@ stream's units are millimeters from the lower left corner of the page.
 - `write_pdf(streams, options)` writes one page per stream, in the order given; no stream is
   `io.pdf.option_invalid` (argument `option` is `streams`).
 - Both return `Output { bytes, report }`. `WriteOptions` holds the limits profile (`constrained`
-  by default), a `Cancel` token, a progress callback, `chord_mm`, `title` and `creation_date`.
+  by default), a `Cancel` token, a progress callback, `chord_mm`, `title`, `creation_date` and `outline` (PDF bookmarks).
   `chord_mm` is the chord tolerance in millimeters (0.000001 to 100, default 0.005) and `Tolerance`
   of `arc-base` is not used, because its chord is in meters of model space and a plot needs
   page-space values.
@@ -676,6 +676,14 @@ then the five objects of each embedded font in the order of its family name and 
 - **Information.** `Producer` is `Arc arc-io-pdf`; `Title` is a literal string for printable
   ASCII and UTF-16 hexadecimal otherwise; `CreationDate` is written only when
   `creation_date` is set.
+- **Outline.** `WriteOptions::outline` is a list of `OutlineEntry { title, page, children }`
+  written as the document outline (bookmarks): each entry opens the page at the zero-based index
+  `page` of the streams written, fit to the window, and the catalog asks viewers to show the panel
+  (`PageMode /UseOutlines`). Entries nest through `children`; every entry is open. Bounds:
+  all entries count against `record_count`, the nesting against `nesting_depth` (and 16 at most),
+  a title against `string_bytes` (each is `io.limit_exceeded`); an empty title, a control
+  character or a page index without a page is `io.pdf.option_invalid` (argument `option` is
+  `outline`). No outline writes no outline objects. SVG ignores it.
 - Not written: hyperlinks, PDF/A-2b, compression, a file identifier.
 
 ### The plot command

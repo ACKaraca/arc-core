@@ -648,3 +648,50 @@ fn lists_beyond_the_nesting_and_size_bounds_fail_and_are_left_out() {
         assert_eq!(list.primitives[0].source, fine);
     }
 }
+
+#[test]
+fn transform_shape_maps_points_strokes_and_fills() {
+    use arc_base::Tolerance;
+    use arc_base::math::{Matrix3, Transform2};
+    // Scale by 2, then translate by (5, 7).
+    let t = Transform2::from_matrix_unchecked(Matrix3::new(
+        2.0, 0.0, 5.0, 0.0, 2.0, 7.0, 0.0, 0.0, 1.0,
+    ));
+    let tol = Tolerance::default();
+    let at = |x: f64, y: f64| Point2::new(x, y);
+
+    let Shape::Point(p) = display::transform_shape(&Shape::Point(at(1.0, 1.0)), &t, &tol).unwrap()
+    else {
+        panic!("point")
+    };
+    assert!((p - at(7.0, 9.0)).norm() < 1e-12);
+
+    let line = Curve2::Segment(Segment2::new(at(0.0, 0.0), at(1.0, 0.0)).unwrap());
+    let stroke = Shape::Stroke {
+        curve: line,
+        drawn: None,
+    };
+    let Shape::Stroke {
+        curve: Curve2::Segment(seg),
+        drawn: None,
+    } = display::transform_shape(&stroke, &t, &tol).unwrap()
+    else {
+        panic!("stroke")
+    };
+    assert!((seg.start() - at(5.0, 7.0)).norm() < 1e-12);
+    assert!((seg.end() - at(7.0, 7.0)).norm() < 1e-12);
+
+    let square = Polyline2::new(
+        vec![
+            PolylineVertex::new(at(0.0, 0.0), 0.0),
+            PolylineVertex::new(at(1.0, 0.0), 0.0),
+            PolylineVertex::new(at(1.0, 1.0), 0.0),
+        ],
+        true,
+    )
+    .unwrap();
+    let Shape::Fill(f) = display::transform_shape(&Shape::Fill(square), &t, &tol).unwrap() else {
+        panic!("fill")
+    };
+    assert!((f.vertices()[2].point - at(7.0, 9.0)).norm() < 1e-12);
+}
