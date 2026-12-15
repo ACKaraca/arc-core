@@ -8,7 +8,7 @@ attributes, subdivision surfaces, mesh booleans, simplification, repair and geom
 - Indexed triangle meshes with grouped attributes, and the half-edge polygon mesh for editing.
 - Typed attribute storage on vertices, corners, faces and edges.
 - Catmull–Clark subdivision with creases following the published OpenSubdiv rules.
-- Mesh booleans (first-party for closed meshes of moderate size; a Manifold wrapper is the planned engine for large ones), meshlets (wrapping `meshopt`), and first-party simplification,
+- Mesh booleans (first-party, in `arc-mesh::boolean`; see the decision below), meshlets (wrapping `meshopt`), and first-party simplification,
   level-of-detail chains, repair, measurements and ray and distance queries.
 - Plane sections of meshes, used by derived views and section caps.
 - Repair operations with change reports.
@@ -40,15 +40,25 @@ which belong to Arc Review.
 | Kind | Crates |
 |---|---|
 | Arc | `arc-base`, `arc-geom` |
-| Third-party | Manifold (through its Rust binding) and `meshopt`, each from the phase of the first capability that needs it; none in phase 0 |
+| Third-party | `meshopt`, from the phase of the first capability that needs it; none in phase 0. No Manifold binding (see the decision below) |
 
 ## Test strategy
 
 Property tests on half-edge invariants after every edit operation; subdivision conformance against
 reference outputs generated out of process; boolean corpus (coplanar, coincident, tangent and
 nested cases) with expected volumes and manifoldness; fuzzing of the mesh decoder; benchmarks for
-booleans, simplification and ray queries; WebAssembly build except the Manifold-backed boolean,
-which has a feature gate.
+booleans, simplification and ray queries; WebAssembly build of the whole crate, the boolean included.
+
+## Decision: the mesh boolean stays first-party
+
+The maintainer decided to keep the first-party boolean in `arc-mesh::boolean` as the engine of
+CORE-MESH-013 and CORE-MESH-014, instead of the Manifold wrapper this specification and the
+architecture documents had planned as the default. Reasons: it is pure Rust, with no FFI and no `unsafe`;
+it builds for WebAssembly, so the browser needs no server-side worker for booleans; and its bounds
+(the operands and the candidate pairs) are under Arc's control and are reported with the suite's
+stable code `mesh.limit.exceeded`. A licensed or Manifold backend may be added later as an optional backend that
+runs in a separate process, and only if real files show failures of the first-party boolean; until then
+no such backend is planned and `arc-mesh` has no dependency on one.
 
 ## Capabilities
 
@@ -293,7 +303,7 @@ with the same or the opposite direction, or by the generalized winding number of
 component that the curve does not cut) and selects them per operation. The result is checked closed
 (every directed edge has its opposite) and fails with `mesh.boolean.failed` otherwise; edges where the
 operands touch along a line may be shared by four triangles. The operands, the box tests of the candidate sweep and
-the pairs are bounded (`mesh.limit.exceeded`). The Manifold-backed engine of the table above is not implemented; face provenance
+the pairs are bounded (`mesh.limit.exceeded`). There is no second engine (see the decision above); face provenance
 and attributes are not carried over.
 
 ### Feature edges

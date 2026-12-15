@@ -750,6 +750,9 @@ impl<'f> Interp<'f> {
                 let Some(instance) = self.file.instance(*n) else {
                     return stop("a reference to a missing instance");
                 };
+                if !self.file.instance_usable(instance) {
+                    return stop("an instance the IFC4X3 tables do not map");
+                }
                 let mut out = Vec::new();
                 for record in &instance.records {
                     let Some(entity) = tables.entity_index(&record.type_name) else {
@@ -1083,6 +1086,9 @@ impl<'f> Interp<'f> {
             };
             Some((entity, attribute.to_owned()))
         };
+        if self.index.incomplete(self.file, n) {
+            return Ok(Value::Indeterminate);
+        }
         let referrers = self.index.referrers(n);
         self.check_len(referrers.len())?;
         let mut items = Vec::new();
@@ -1093,6 +1099,9 @@ impl<'f> Interp<'f> {
                     .file
                     .instance(referrer.instance)
                     .and_then(|i| {
+                        if !self.file.instance_usable(i) {
+                            return Some(false);
+                        }
                         let record = i.records.get(usize::try_from(referrer.record).ok()?)?;
                         let part = tables.entity_index(&record.type_name)?;
                         if !tables.is_subtype_of(part, *entity) {
@@ -1198,6 +1207,9 @@ impl<'f> Interp<'f> {
                         let Some(instance) = self.file.instance(*n) else {
                             return Ok(Value::Indeterminate);
                         };
+                        if !self.file.instance_usable(instance) {
+                            return Ok(Value::Indeterminate);
+                        }
                         let parameter = if instance.records.len() == 1 {
                             tables
                                 .attribute_position(part, name)
@@ -1229,6 +1241,9 @@ impl<'f> Interp<'f> {
                     let Inst::File(n) = inst else {
                         return Ok(Value::Indeterminate);
                     };
+                    if self.index.incomplete(self.file, n) {
+                        return Ok(Value::Indeterminate);
+                    }
                     let members = self.index.members(self.file, tables, n, inverse);
                     self.check_len(members.len())?;
                     let items: Vec<Value> = members

@@ -95,7 +95,7 @@ impl Reader<'_> {
             else {
                 continue;
             };
-            let Some(e) = tables.entity_index(&r.type_name) else {
+            let Some((_, e)) = self.file.mapped_entity(r, false) else {
                 continue;
             };
             let at = tables.attribute_position(e, attr).map(|(p, _)| p);

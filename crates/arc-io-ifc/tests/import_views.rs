@@ -20,7 +20,7 @@ mod support;
 use arc_base::{Cancel, Limits};
 use arc_io_ifc::{
     GeoSource, IfcFile, MaterialAssociation, ObjectKind, ObjectView, Origin, PlacementState,
-    PropertyValue, ReadOptions, TypedViews, Value, read,
+    PropertyValue, ReadOptions, TablesSource, TypedViews, Value, read,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -391,7 +391,8 @@ fn load(f: Flavor) -> Option<(IfcFile, TypedViews)> {
     let file = read(text.as_bytes(), &mut ReadOptions::default())
         .unwrap()
         .file;
-    file.tables()?;
+    // These tests read the file through the tables of its own schema; the fallback has its own.
+    (file.tables_source() == TablesSource::Own).then_some(())?;
     let views = file.typed_views(&Limits::DEFAULT, &Cancel::new()).unwrap();
     Some((file, views))
 }
@@ -879,4 +880,187 @@ fn hostile_placements_units_and_references_are_reported_not_followed() {
             .any(|i| i.reason == "io.ifc.not_mapped")
     );
     assert!(object(&v, 400).openings.is_empty() && object(&v, 400).groups.is_empty());
+}
+
+/// The file of a flavor read through the IFC4X3 tables, as a build without the tables of its own
+/// schema reads it; forced, so the tests run in every build.
+fn load_fallback(f: Flavor) -> (IfcFile, TypedViews) {
+    let text = model(f);
+    let mut file = read(text.as_bytes(), &mut ReadOptions::default())
+        .unwrap()
+        .file;
+    file.set_ifc4x3_fallback(true);
+    assert_eq!(file.tables_source(), TablesSource::Ifc4x3Fallback);
+    assert!(file.tables().unwrap().name.starts_with("IFC4X3"));
+    let views = file.typed_views(&Limits::DEFAULT, &Cancel::new()).unwrap();
+    (file, views)
+}
+
+/// The loss items of a reason: the record kinds with their counts.
+fn items(views: &TypedViews, code: &str) -> Vec<(String, i64)> {
+    views
+        .report
+        .items
+        .iter()
+        .filter(|i| i.reason == code)
+        .map(|i| {
+            let count = match i.arguments.get("count") {
+                Some(arc_io_ifc::loss::Argument::Int(n)) => *n,
+                other => panic!("count: {other:?}"),
+            };
+            (i.record_kind.clone().unwrap_or_default(), count)
+        })
+        .collect()
+}
+
+#[test]
+fn an_ifc4_file_is_read_through_the_ifc4x3_tables() {
+    let (file, v) = load_fallback(Flavor::X4);
+    // Units, placements, objects, types, sets and quantities read as through the own tables.
+    assert!(near(v.import.units.length_to_meters, 0.001));
+    assert_eq!(v.import.units.assigned, 5);
+    let storey = object(&v, 33).placement.clone().unwrap();
+    assert_eq!(storey.state, PlacementState::Resolved);
+    assert!(near(storey.world[7], 7.0) && near(storey.world[11], 3.0));
+    let wall = object(&v, 70);
+    assert_eq!(wall.name.as_deref(), Some("Wall A"));
+    assert_eq!(wall.tag.as_deref(), Some("T1"));
+    assert_eq!(wall.type_object, Some(40));
+    assert_eq!(wall.container, Some(33));
+    assert_eq!(wall.effective_predefined_type.as_deref(), Some("SOLIDWALL"));
+    let length = wall.quantity_sets[0]
+        .quantities
+        .iter()
+        .find(|q| q.quantity.name.as_deref() == Some("Length"))
+        .unwrap();
+    assert!(near(length.si_value.unwrap(), 5.0));
+    // The fallback is marked, and the places where IFC4X3 does not match are reported: a derived
+    // unit that lacks the attribute IFC4X3 appended (read, the attribute omitted), a grid
+    // placement, which IFC4X3 gave another attribute in front (not read), and an entity IFC4X3
+    // does not declare (kept as a generic instance).
+    assert_eq!(
+        items(&v, "io.ifc.schema_fallback"),
+        [("FILE_SCHEMA".to_owned(), 1)]
+    );
+    assert_eq!(
+        items(&v, "io.ifc.fallback_attribute_appended"),
+        [("IFCDERIVEDUNIT".to_owned(), 1)]
+    );
+    assert_eq!(
+        items(&v, "io.ifc.fallback_entity_unmapped"),
+        [("IFCPRESENTATIONSTYLEASSIGNMENT".to_owned(), 1)]
+    );
+    assert_eq!(
+        items(&v, "io.ifc.fallback_attribute_count"),
+        [("IFCGRIDPLACEMENT".to_owned(), 1)]
+    );
+    assert!(items(&v, "io.ifc.fallback_value_shape").is_empty());
+    let mismatches = file.fallback_mismatches(&Cancel::new()).unwrap();
+    assert_eq!(mismatches.len(), 3);
+    // The conformance says what it was checked against and leaves the unmapped alone.
+    let c = file.conformance(&Limits::DEFAULT, &Cancel::new()).unwrap();
+    assert_eq!(c.source, TablesSource::Ifc4x3Fallback);
+    assert!(c.schema.unwrap().starts_with("IFC4X3"));
+    assert_eq!(c.mismatches, mismatches);
+    assert_eq!((c.failed(), c.findings.len()), (0, 0), "{:?}", c.findings);
+    assert!(c.not_evaluated() > 0);
+}
+
+#[test]
+fn an_ifc2x3_file_is_not_read_at_positions_of_another_layout() {
+    let (file, v) = load_fallback(Flavor::X23);
+    assert_eq!(items(&v, "io.ifc.schema_fallback").len(), 1);
+    // IFC2X3 elements have no `PredefinedType`: their records are shorter than IFC4X3's, so they
+    // are not mapped, not read at shifted positions.
+    let counts = items(&v, "io.ifc.fallback_attribute_count");
+    assert!(counts.contains(&("IFCWALL".to_owned(), 3)), "{counts:?}");
+    assert!(counts.iter().any(|(kind, _)| kind == "IFCWINDOW"));
+    let mismatches = file.fallback_mismatches(&Cancel::new()).unwrap();
+    let wall = mismatches.iter().find(|m| m.entity == "IFCWALL").unwrap();
+    assert_eq!(wall.code, "io.ifc.fallback_attribute_count");
+    assert_eq!((wall.expected, wall.found), (Some(9), Some(8)));
+    assert_eq!((wall.instances, wall.first_instance), (3, 70));
+    // No IFC2X3 record is "appended": that is for IFC4 only.
+    assert!(items(&v, "io.ifc.fallback_attribute_appended").is_empty());
+    for unmapped in [70, 71, 96, 92, 91] {
+        assert!(v.import.object(unmapped).is_none(), "#{unmapped}");
+    }
+    // Records of the same layout in both schemas are read.
+    assert_eq!(object(&v, 33).name.as_deref(), Some("Storey"));
+    assert!(near(object(&v, 33).elevation.unwrap(), 3.0));
+    assert!(near(object(&v, 31).elevation.unwrap(), 0.0125));
+    // The conformance leaves them out instead of failing them, and says it ran against IFC4X3.
+    let c = file.conformance(&Limits::DEFAULT, &Cancel::new()).unwrap();
+    assert_eq!(c.source, TablesSource::Ifc4x3Fallback);
+    assert_eq!(c.failed(), 0, "{:?}", c.findings);
+    assert!(c.not_evaluated() > 0);
+    assert!(c.mismatches.iter().any(|m| m.entity == "IFCWALL"));
+}
+
+#[test]
+fn an_enumeration_item_and_an_entity_ifc4x3_lacks_are_reported() {
+    let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+FILE_NAME('f.ifc','',(''),(''),'','','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#1=IFCWALL('0000000000000000000001',$,'W',$,$,$,$,$,.NOSUCHVALUE.);\n\
+#2=IFCWALL('0000000000000000000002',$,'V',$,$,$,$,$,.SOLIDWALL.);\n\
+#3=IFCDOORSTYLE('0000000000000000000003',$,'D',$,$,$,$,$,.SINGLE_SWING.,.NOTDEFINED.,.F.,.F.);\n\
+ENDSEC;\nEND-ISO-10303-21;\n";
+    let mut file = read(text.as_bytes(), &mut ReadOptions::default())
+        .unwrap()
+        .file;
+    file.set_ifc4x3_fallback(true);
+    let mismatches = file.fallback_mismatches(&Cancel::new()).unwrap();
+    let got: Vec<_> = mismatches
+        .iter()
+        .map(|m| {
+            (
+                m.code,
+                m.entity.as_str(),
+                m.attribute,
+                m.instances,
+                m.first_instance,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "io.ifc.fallback_value_shape",
+                "IFCWALL",
+                Some("PredefinedType"),
+                1,
+                1
+            ),
+            (
+                "io.ifc.fallback_entity_unmapped",
+                "IFCDOORSTYLE",
+                None,
+                1,
+                3
+            ),
+        ]
+    );
+    // The wall with a valid item is read, the other is not read at all.
+    let wall = |n| {
+        file.instance(n)
+            .map(|i| file.attribute(&i.records[0], "Name").is_some())
+    };
+    assert_eq!(wall(1), Some(false));
+    assert_eq!(wall(2), Some(true));
+    assert_eq!(wall(3), Some(false));
+    let v = file.typed_views(&Limits::DEFAULT, &Cancel::new()).unwrap();
+    assert_eq!(
+        items(&v, "io.ifc.fallback_value_shape"),
+        [("IFCWALL".to_owned(), 1)]
+    );
+    assert_eq!(
+        items(&v, "io.ifc.fallback_entity_unmapped"),
+        [("IFCDOORSTYLE".to_owned(), 1)]
+    );
+    // Not forced, a build with the tables of IFC4 reads the file through them and reports nothing.
+    file.set_ifc4x3_fallback(false);
+    if file.tables_source() == TablesSource::Own {
+        assert!(file.fallback_mismatches(&Cancel::new()).unwrap().is_empty());
+    }
 }

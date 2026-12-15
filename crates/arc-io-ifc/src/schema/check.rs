@@ -16,6 +16,7 @@ use crate::error::limit;
 use crate::error::rules::{self, Rule};
 use crate::model::{IfcFile, Instance, Parameter, Record};
 
+use super::fallback::{FallbackMismatch, TablesSource};
 use super::inverse::InverseIndex;
 use super::level3::{self, WhereCount};
 use super::{AggregateKind, Attribute, Bound, Inverse, Named, Position, SchemaTables, TypeRef};
@@ -56,6 +57,14 @@ pub struct RuleCount {
 pub struct Conformance {
     /// The schema of the tables the file was checked against, or `None` when there are none.
     pub schema: Option<&'static str>,
+    /// Where the tables come from. With [`TablesSource::Ifc4x3Fallback`] an IFC4 or IFC2X3 file
+    /// was checked against the declarations and `WHERE` rules of IFC4X3, which may differ from
+    /// those of its own schema: a pass is not a statement of conformance to the file's schema,
+    /// and an instance that [`Conformance::mismatches`] lists was not evaluated.
+    pub source: TablesSource,
+    /// Where the IFC4X3 tables do not map the file exactly; empty unless `source` is the
+    /// fallback.
+    pub mismatches: Vec<FallbackMismatch>,
     /// The findings in file order, at most [`MAX_FINDINGS`] and at most `record_count`.
     pub findings: Vec<Finding>,
     /// Whether findings were left out because of the bound.
@@ -143,6 +152,8 @@ impl IfcFile {
             let n = u64::try_from(self.instances().len()).unwrap_or(u64::MAX);
             return Ok(Conformance {
                 schema: None,
+                source: TablesSource::Absent,
+                mismatches: Vec::new(),
                 findings: Vec::new(),
                 truncated: false,
                 rules: rules::ALL
@@ -217,6 +228,8 @@ impl IfcFile {
         }
         Ok(Conformance {
             schema: Some(tables.name),
+            source: self.tables_source(),
+            mismatches: self.fallback_mismatches(cancel)?,
             findings: checker.findings,
             truncated: checker.truncated,
             where_rules: level3.counts,
@@ -323,7 +336,12 @@ impl Checker<'_> {
             match tables.entity_index(&record.type_name) {
                 Some(e) => parts.push(e),
                 None => {
-                    self.fail(rules::ENTITY_UNKNOWN, None);
+                    if self.file.tables_source() == TablesSource::Ifc4x3Fallback {
+                        // An entity of IFC4 or IFC2X3 that IFC4X3 does not declare.
+                        self.set(rules::ENTITY_UNKNOWN, State::NotEvaluated);
+                    } else {
+                        self.fail(rules::ENTITY_UNKNOWN, None);
+                    }
                     self.set(rules::ENTITY_ABSTRACT, State::NotEvaluated);
                     self.set(rules::ATTRIBUTE_COUNT, State::NotEvaluated);
                     for rule in VALUE_RULES {
@@ -337,6 +355,19 @@ impl Checker<'_> {
             }
         }
         self.pass(rules::ENTITY_UNKNOWN);
+        if !self.file.instance_usable(instance) {
+            // Through the IFC4X3 tables the record's layout is not known to be the file's own;
+            // it is reported as a mismatch and not judged.
+            self.set(rules::ENTITY_ABSTRACT, State::NotEvaluated);
+            self.set(rules::ATTRIBUTE_COUNT, State::NotEvaluated);
+            for rule in VALUE_RULES {
+                self.set(rule, State::NotEvaluated);
+            }
+            if instance.records.len() > 1 {
+                self.set(rules::COMPLEX_INVALID, State::NotEvaluated);
+            }
+            return None;
+        }
         match (instance.records.as_slice(), parts.as_slice()) {
             ([record], [entity]) => {
                 let abstract_ = tables
@@ -344,7 +375,11 @@ impl Checker<'_> {
                     .get(usize::from(*entity))
                     .is_some_and(|e| e.is_abstract);
                 self.check(rules::ENTITY_ABSTRACT, !abstract_, None);
-                let positions = self.positions(*entity);
+                let mut positions = self.positions(*entity);
+                // An IFC4 record without the optional attributes IFC4X3 appended.
+                if self.file.tables_source() == TablesSource::Ifc4x3Fallback {
+                    positions.truncate(record.parameters.len());
+                }
                 self.record(record, &positions);
             }
             _ => {
@@ -590,6 +625,10 @@ impl Checker<'_> {
             }
         }
         for inverse in declared {
+            if index.incomplete(self.file, instance.name) {
+                self.set(rules::INVERSE_CARDINALITY, State::NotEvaluated);
+                continue;
+            }
             let count = index
                 .members(self.file, tables, instance.name, inverse)
                 .len();
@@ -637,6 +676,9 @@ impl UniqueKeys {
                 .map(|r| tables.entity_index(&r.type_name))
                 .collect();
             let Some(parts) = parts else { continue };
+            if !file.instance_usable(instance) {
+                continue;
+            }
             let mut found = Vec::new();
             unique_keys(file, tables, instance, &parts, |owner, r, _, key| {
                 found.push((owner, r, key));

@@ -360,6 +360,7 @@ impl IfcFile {
         let property_sets = reader.property_sets()?;
         let quantity_sets = reader.quantity_sets()?;
         let import = reader.import(&property_sets, &quantity_sets, &types)?;
+        reader.report_fallback()?;
         let report = reader.log.finish(LossHeader::new(
             "ifc",
             self.schema.identifier(),
@@ -374,6 +375,33 @@ impl IfcFile {
             import,
             report,
         })
+    }
+}
+
+impl Reader<'_> {
+    /// Reports that the file was read through the IFC4X3 tables and every place where they do
+    /// not map it exactly.
+    fn report_fallback(&mut self) -> Result<()> {
+        if self.file.tables_source() != crate::schema::TablesSource::Ifc4x3Fallback {
+            return Ok(());
+        }
+        self.log
+            .add(reasons::SCHEMA_FALLBACK, "FILE_SCHEMA", None, 1);
+        for m in self.file.fallback_mismatches(&self.cancel)? {
+            let reason = match m.code {
+                crate::schema::fallback::ENTITY_UNMAPPED => reasons::FALLBACK_ENTITY_UNMAPPED,
+                crate::schema::fallback::ATTRIBUTE_COUNT => reasons::FALLBACK_ATTRIBUTE_COUNT,
+                crate::schema::fallback::ATTRIBUTE_APPENDED => reasons::FALLBACK_ATTRIBUTE_APPENDED,
+                _ => reasons::FALLBACK_VALUE_SHAPE,
+            };
+            self.log.add(
+                reason,
+                &m.entity,
+                Some(Source::Decimal(m.first_instance)),
+                m.instances,
+            );
+        }
+        Ok(())
     }
 }
 

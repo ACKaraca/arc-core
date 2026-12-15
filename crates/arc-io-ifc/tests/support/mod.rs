@@ -22,7 +22,9 @@ pub fn dump(name: &str, bytes: &[u8]) {
     dump_nonconformant(name, bytes);
 }
 
-/// Checks every level of the conformance checker on a file; nothing is checked without tables.
+/// Checks every level of the conformance checker on a file; nothing is checked without tables. A
+/// file checked through the IFC4X3 fallback is not held to the rules of its own schema, which can
+/// differ (IFC4X3 declares `IfcCountMeasure` as an integer, IFC4 as a number).
 pub fn assert_conformant(name: &str, bytes: &[u8]) {
     let file = arc_io_ifc::read(bytes, &mut arc_io_ifc::ReadOptions::default())
         .unwrap()
@@ -30,7 +32,7 @@ pub fn assert_conformant(name: &str, bytes: &[u8]) {
     let result = file
         .conformance(&arc_base::Limits::DEFAULT, &arc_base::Cancel::new())
         .unwrap();
-    if result.schema.is_some() {
+    if result.schema.is_some() && result.source == arc_io_ifc::TablesSource::Own {
         assert!(result.findings.is_empty(), "{name}: {:?}", result.findings);
         assert_eq!(result.failed(), 0, "{name}");
     }
@@ -100,7 +102,7 @@ const BODY: &str = "\
 #3=IFCBUILDING('2Hb4dC2sD0mW1nKxT9z0dP',$,'Building A',$,$,$,$,$,$,$,$,$);
 #4=IFCBUILDINGSTOREY('3Gf5dE3tE1nX2pLyU0A1eQ',$,'Ground',$,$,$,$,$,$,0.);
 #5=IFCBUILDINGSTOREY('4Hg6eF4uF2oY3qMzV1B2fR',$,'First',$,$,$,$,$,$,3000.);
-#6=IFCSPACE('5Jh7fG5vG3pZ4rNaW2C3gS',$,'Room 1',$,$,$,$,$,$,$,$,$,$,$);
+#6=IFCSPACE('5Jh7fG5vG3pZ4rNaW2C3gS',$,'Room 1',$,$,$,$,$,$,$,$);
 #7=IFCWALLTYPE('6Ki8gH6wH4qA5sObX3D4hT',$,'Brick wall',$,$,$,$,$,$,.NOTDEFINED.);
 #8=IFCWALL('7Lj9hJ7xJ5rB6tPcY4E5iU',$,'Wall A','North elevation',$,$,$,$,$);
 #9=IFCWALL('8Mk0iK8yK6sC7uQdZ5F6jV',$,'Wall B',$,$,$,$,$,$);

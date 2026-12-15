@@ -249,6 +249,46 @@ pub mod reasons {
         severity: Severity::Warning,
         message_id: "io-ifc-loss-schema-unrecognized",
     };
+    /// The tables of the file's own schema (IFC4 or IFC2X3) are not part of this build; the file
+    /// was read through the tables of IFC4X3, which are not exact for it. See the reasons below
+    /// for where.
+    pub const SCHEMA_FALLBACK: Reason = Reason {
+        code: "io.ifc.schema_fallback",
+        outcome: Outcome::Approximated,
+        severity: Severity::Warning,
+        message_id: "io-ifc-loss-schema-fallback",
+    };
+    /// Records of an entity that IFC4X3 does not declare; they are kept as generic instances.
+    pub const FALLBACK_ENTITY_UNMAPPED: Reason = Reason {
+        code: crate::schema::fallback::ENTITY_UNMAPPED,
+        outcome: Outcome::Preserved,
+        severity: Severity::Warning,
+        message_id: "io-ifc-loss-fallback-entity-unmapped",
+    };
+    /// Records with a different number of values than their IFC4X3 entity has attributes; they
+    /// are kept as generic instances and not read at positions that may be wrong.
+    pub const FALLBACK_ATTRIBUTE_COUNT: Reason = Reason {
+        code: crate::schema::fallback::ATTRIBUTE_COUNT,
+        outcome: Outcome::Preserved,
+        severity: Severity::Warning,
+        message_id: "io-ifc-loss-fallback-attribute-count",
+    };
+    /// IFC4 records without optional attributes that IFC4X3 appended; the attributes read as
+    /// omitted.
+    pub const FALLBACK_ATTRIBUTE_APPENDED: Reason = Reason {
+        code: crate::schema::fallback::ATTRIBUTE_APPENDED,
+        outcome: Outcome::Approximated,
+        severity: Severity::Info,
+        message_id: "io-ifc-loss-fallback-attribute-appended",
+    };
+    /// Records with a value that is not of the kind IFC4X3 declares at its position, such as an
+    /// enumeration item IFC4X3 does not list; they are kept as generic instances.
+    pub const FALLBACK_VALUE_SHAPE: Reason = Reason {
+        code: crate::schema::fallback::VALUE_SHAPE,
+        outcome: Outcome::Preserved,
+        severity: Severity::Warning,
+        message_id: "io-ifc-loss-fallback-value-shape",
+    };
     /// An attribute of a typed view does not hold the value the view expects; the value is not read.
     pub const VALUE_UNEXPECTED: Reason = Reason {
         code: "io.ifc.value_unexpected",
@@ -457,6 +497,11 @@ pub mod reasons {
         ENTITY_PRESERVED,
         REFERENCE_UNRESOLVED,
         SCHEMA_UNRECOGNIZED,
+        SCHEMA_FALLBACK,
+        FALLBACK_ENTITY_UNMAPPED,
+        FALLBACK_ATTRIBUTE_COUNT,
+        FALLBACK_ATTRIBUTE_APPENDED,
+        FALLBACK_VALUE_SHAPE,
         VALUE_UNEXPECTED,
         CYCLE_CUT,
         DUPLICATE_PLACEMENT,

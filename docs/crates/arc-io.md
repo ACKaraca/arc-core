@@ -1320,7 +1320,8 @@ assignments, the property sets, the quantity sets and a loss report of the views
 `TypedViews::import` (`ImportViews`) is the neutral model an importer maps to its own: it holds no
 product mapping. It is built from the schema tables by attribute name, so IFC2X3, IFC4 and IFC4X3 share
 one code path; without the tables of the file's schema (`IfcFile::tables` is `None`) it is empty and
-the coverage lists every instance as not read. It shares the budget, the cancellation checks and the
+the coverage lists every instance as not read; through the IFC4X3 fallback the records that are not
+mapped are not read and are reported. It shares the budget, the cancellation checks and the
 inverse index (`IfcFile::inverse_index`) with the views above.
 
 - Objects: `ImportViews::objects` holds an `ObjectView` for every `IfcObjectDefinition` that is not a
@@ -1413,6 +1414,11 @@ reports no mapped records, so the `mapped` count is zero.
 | `io.ifc.entity_preserved` | `preserved` |
 | `io.ifc.reference_unresolved` | `preserved` |
 | `io.ifc.schema_unrecognized` | `preserved` |
+| `io.ifc.schema_fallback` | `approximated` |
+| `io.ifc.fallback_entity_unmapped` | `preserved` |
+| `io.ifc.fallback_attribute_count` | `preserved` |
+| `io.ifc.fallback_attribute_appended` | `approximated` |
+| `io.ifc.fallback_value_shape` | `preserved` |
 | `io.ifc.value_unexpected` | `dropped` |
 | `io.ifc.cycle_cut` | `dropped` |
 | `io.ifc.duplicate_placement` | `dropped` |
@@ -1894,7 +1900,7 @@ argument `limit` naming `memory_bytes`, `record_count` or `array_length`.
 ### Schema tables
 
 `arc_io_ifc::schema` holds tables of the IFC schemas IFC2X3 TC1, IFC4 ADD2 TC1 and IFC4X3 ADD2
-([ADR-0018](../adr/0018-ifc-schema-tables-from-express.md), proposed). The typed views, the geometry
+([ADR-0018](../adr/0018-ifc-schema-tables-from-express.md)). The typed views, the geometry
 evaluation and the conformance checker use them; the writer does not yet.
 
 - `SchemaTables::of(&Schema)` returns the tables of a schema. Each table (`entities`,
@@ -1938,7 +1944,8 @@ IFC2X3 TC1 and IFC4 ADD2 TC1 releases are published under non-commercial terms, 
 `ifc4.rs` are generated locally and ignored by git. The build script of the crate sets one cfg per
 schema (`arc_ifc_tables_ifc2x3`, `arc_ifc_tables_ifc4`, `arc_ifc_tables_ifc4x3`) when its file exists;
 `SchemaTables::of` returns `None` for a schema without one. `--check` compares the stored file and
-any local file that is present.
+any local file that is present. The IFC2X3 and IFC4 tables are never committed or distributed; a
+distributed build reads those files through the IFC4X3 tables (next section).
 
 To regenerate, place the published files in one directory and run the task; it reads nothing else,
 never downloads and refuses a file whose BLAKE3 digest differs:
@@ -1968,7 +1975,34 @@ current, and `tests/schema_tables.rs` requires the tables. Without it these test
 
 ### Schema-aware access and conformance
 
-Access by name, over the tables of the file's schema (`IfcFile::tables`):
+Where the file's own tables are absent, an IFC4 or IFC2X3 file is read through the IFC4X3 tables
+(ADR-0018), which extend IFC4. `IfcFile::tables` returns the tables the file is read through and
+`IfcFile::tables_source` says where they come from (`TablesSource::{Absent, Own, Ifc4x3Fallback}`);
+`SchemaTables::of` still returns only the tables of that schema. With the file's own tables nothing
+changes. `IfcFile::set_ifc4x3_fallback(true)` makes a file use the IFC4X3 tables even where its own are
+present, to test or reproduce what a distributed build does. The mapping is not exact, so a record is
+read through it only when it has the layout IFC4X3 declares for its entity; every other record is kept
+as a generic instance (the views do not read it, the checks do not evaluate it) and each place where
+the mapping is not exact is a `FallbackMismatch` (`IfcFile::fallback_mismatches`, bounded to 1000
+distinct entries with exact counts), reported by the typed views as a loss item:
+
+| Code | Cause | Record |
+|---|---|---|
+| `io.ifc.fallback_entity_unmapped` | IFC4X3 does not declare the entity (in IFC4 for example `IfcBuildingElement`, which IFC4X3 renames, `IfcDoorStyle`, `IfcWindowStyle`, `IfcProxy` and the `...StandardCase` entities other than the wall's; in IFC2X3 more than a hundred) | not mapped |
+| `io.ifc.fallback_attribute_count` | the record has a different number of values than the IFC4X3 entity has attributes (the usual case of IFC2X3 elements, which lack `PredefinedType`) | not mapped |
+| `io.ifc.fallback_attribute_appended` | an IFC4 record lacks optional attributes IFC4X3 appended at the end (for example the `TagList` of a point list) | mapped; the attributes read as omitted |
+| `io.ifc.fallback_value_shape` | a value is not of the kind IFC4X3 declares at its position: another kind, `*` where it is not derived, or an enumeration item IFC4X3 does not list; a renamed or moved attribute of the same count shows itself this way | not mapped |
+
+The views also report `io.ifc.schema_fallback` once for such a file. The check is by count and by the
+kind of each value, because the IFC4 and IFC2X3 tables that would give the exact layout are not there;
+an IFC2X3 record whose attributes differ in meaning but not in count or kind is read as IFC4X3
+declares it. `IfcFile::conformance` also runs through the fallback: `Conformance::source` is
+`Ifc4x3Fallback`, the checks hold for the declarations and `WHERE` rules of IFC4X3, which may differ
+from those of the file's schema, and an instance the mapping does not cover is not evaluated
+(`Conformance::mismatches` lists it) instead of failing. A pass is not a statement of conformance to
+IFC4 or IFC2X3. The writer and its self-check use the tables of the output schema only.
+
+Access by name, over the tables the file is read through (`IfcFile::tables`):
 
 - `SchemaTables::attribute_position(entity, name)` gives the record position of an explicit attribute
   over the supertype chain and the attribute; names ignore ASCII case. `underlying` follows defined
@@ -1979,7 +2013,8 @@ Access by name, over the tables of the file's schema (`IfcFile::tables`):
 - `IfcFile::attribute(record, name)` and `typed_attribute(record, name)` read an attribute of a simple
   instance at the position the tables give; `instance_attribute(instance, name)` also reads a part of a
   complex instance, whose record holds only the attributes its entity declares. All return `None` without
-  tables or for an entity or attribute the schema does not declare.
+  tables, for an entity or attribute the schema does not declare, and, through the fallback, for a
+  record that is not mapped.
 - The typed views and the geometry evaluation read each attribute they use by name in the same way.
   Without tables, or for an entity the schema does not declare, they use the attribute's position in
   IFC2X3, IFC4 and IFC4X3; a test checks every such position against the tables of the three schemas.
