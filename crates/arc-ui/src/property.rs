@@ -377,6 +377,7 @@ impl PropertyGrid {
                     let field = numeric_field(row, context);
                     let input = self.numbers.entry(key).or_default();
                     input.label.clone_from(&name_for_errors);
+                    input.unset = row.shown == Shown::Absent;
                     let value = number_of(&row.shown, field.dimension);
                     // The field and its error line stack beside the label, so the error shows
                     // under the field and is never clipped at the right edge.
@@ -518,6 +519,16 @@ mod tests {
             .find(|r| r.name == "owner")
             .unwrap();
         assert!(owner.read_only, "no editor for opaque values");
+        let kind = one
+            .categories
+            .iter()
+            .flat_map(|c| &c.rows)
+            .find(|r| r.name == "kind");
+        assert_eq!(
+            kind.map(|r| &r.shown),
+            Some(&Shown::Absent),
+            "unset on one object"
+        );
         let intent = model.edit(
             "core.object.set_field",
             rows[0],

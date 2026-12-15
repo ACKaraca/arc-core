@@ -313,7 +313,8 @@ Objects are listed as hyphenated identifier texts.
 - A `PropertyObject` gives an object's field declarations, values and the names of its read-only
   and overridden fields. The model has the fields every selected object has with the same type,
   in the first object's order, grouped by aspect in order of first appearance. A row shows the
-  common value (compared bit for bit), the mixed state, or nothing when no object has a value; it
+  common value (compared bit for bit), the mixed state (only when the selected objects differ), or an empty field when no object has a
+  value (an unset optional value on a single object included; `QuantityInput::unset`); it
   is read-only when any object marks it so or its type has no editor, and shows an override marker
   when any object marks it overridden. Objects times fields are limited to 1,000,000.
 - Editors: a check box (indeterminate when mixed) for truth values, a choice for enums, a text
