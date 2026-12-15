@@ -53,7 +53,9 @@ app-document-no-path = The document has not been saved yet. Choose a file to sav
 
 app-banner-locked = { $user } on { $host } is editing this file with { $application }. It is open read-only.
 app-banner-locked-unknown = Another application is editing this file. It is open read-only.
+app-banner-locked-anonymous = Another user on { $host } is editing this file with { $application }. It is open read-only.
 app-banner-stale-lock = This file was left locked by { $user } on { $host } with { $application }, which is no longer running. It is open read-only until you take over the lock.
+app-banner-stale-lock-anonymous = This file was left locked on { $host } by { $application }, which is no longer running. It is open read-only until you take over the lock.
 app-banner-newer-format = This file was saved in format { $version }, which is newer than this application supports. It is open read-only.
 app-banner-recovered-copy = The file changed after these changes were made. They were recovered onto the earlier version as a new document.
 app-banner-take-over = Take over the lock

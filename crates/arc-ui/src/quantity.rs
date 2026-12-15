@@ -123,6 +123,9 @@ pub struct QuantityInput {
     pub error: Option<Error>,
     /// The readable name of the field, which the error line names; empty for none.
     pub label: String,
+    /// Whether a `None` value is an unset value and shows an empty field; otherwise `None` is the
+    /// mixed state of several differing objects.
+    pub unset: bool,
 }
 
 /// The localized text of an error.
@@ -172,7 +175,7 @@ impl QuantityInput {
         resolve(localize, id, &args)
     }
 
-    /// Draws the scrub handle and the field for `value` (`None` shows the mixed-value text) and
+    /// Draws the scrub handle and the field for `value` (`None` shows the mixed-value text, or an empty field when [`Self::unset`] is set) and
     /// returns a new value when the user commits a valid, changed text (Enter or leaving the
     /// field) or ends a scrub. Escape restores the shown value. `label` names the field for
     /// assistive technology.
@@ -187,6 +190,7 @@ impl QuantityInput {
     ) -> Option<Quantity> {
         let shown = match (self.scrubbed, value) {
             (Some(q), _) | (None, Some(q)) => field.display(q),
+            (None, None) if self.unset => String::new(),
             (None, None) => messages::PROPERTY_MIXED.text(localize),
         };
         if !self.editing {
@@ -280,6 +284,32 @@ mod tests {
     fn mm() -> QuantityField {
         let unit = *Unit::by_symbol("mm").unwrap();
         QuantityField::new(Dimension::LENGTH, Some(DisplayFormat::new(unit)))
+    }
+
+    struct Mixed;
+
+    impl Localize for Mixed {
+        fn message(&self, _: &str, _: &[(&str, Value)]) -> Option<String> {
+            Some("(mixed)".into())
+        }
+    }
+
+    #[test]
+    fn a_missing_value_shows_mixed_unless_it_is_unset() {
+        let ctx = egui::Context::default();
+        let shown = |unset: bool| {
+            let mut input = QuantityInput {
+                unset,
+                ..QuantityInput::default()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                input.show(ui, Id::NULL.with("q"), &mm(), None, &Mixed, None);
+            });
+            out.textures_delta.clear();
+            input.text
+        };
+        assert_eq!(shown(false), "(mixed)");
+        assert_eq!(shown(true), "");
     }
 
     #[test]

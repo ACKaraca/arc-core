@@ -26,6 +26,7 @@ pub mod settings_file;
 #[cfg(feature = "window")]
 pub mod shell;
 pub mod single_instance;
+pub mod user;
 pub mod window_state;
 
 pub use error::codes;

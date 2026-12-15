@@ -53,7 +53,9 @@ app-document-no-path = Belge henüz kaydedilmedi. Kaydedileceği bir dosya seçi
 
 app-banner-locked = { $user }, { $host } üzerinde bu dosyayı { $application } ile düzenliyor. Dosya salt okunur açıldı.
 app-banner-locked-unknown = Başka bir uygulama bu dosyayı düzenliyor. Dosya salt okunur açıldı.
+app-banner-locked-anonymous = Başka bir kullanıcı, { $host } üzerinde bu dosyayı { $application } ile düzenliyor. Dosya salt okunur açıldı.
 app-banner-stale-lock = Bu dosya, artık çalışmayan { $application } ile { $host } üzerinde { $user } tarafından kilitli bırakılmış. Kilidi devralana kadar salt okunur açık.
+app-banner-stale-lock-anonymous = Bu dosya, artık çalışmayan { $application } ile { $host } üzerinde kilitli bırakılmış. Kilidi devralana kadar salt okunur açık.
 app-banner-newer-format = Bu dosya, bu uygulamanın desteklediğinden daha yeni olan { $version } biçiminde kaydedilmiş. Dosya salt okunur açıldı.
 app-banner-recovered-copy = Bu değişiklikler yapıldıktan sonra dosya değişti. Değişiklikler, önceki sürüm üzerine yeni bir belge olarak kurtarıldı.
 

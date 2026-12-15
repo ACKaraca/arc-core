@@ -36,6 +36,12 @@ pub const MAX_FRAME_POINTS: usize = 200_000;
 /// Points of all rings of one `Fill` (the outer ring and its holes); a fill with more is not drawn.
 /// Ear clipping is quadratic in this.
 pub const MAX_FILL_POINTS: usize = 512;
+/// The text size of a label, in logical points, unless it says otherwise.
+const LABEL_POINTS: f32 = 12.0;
+/// The smallest text size, in logical points, that is drawn.
+pub const MIN_LABEL_POINTS: f32 = 3.0;
+/// The largest text size, in logical points, that is drawn.
+pub const MAX_LABEL_POINTS: f32 = 256.0;
 /// The most steps down a label takes to clear the earlier ones.
 const MAX_LABEL_STEPS: usize = 64;
 /// The alpha of a fill in a named color.
@@ -207,6 +213,49 @@ impl OverlayColor {
     }
 }
 
+/// The horizontal point of a label's text that sits on its anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HAlign {
+    /// The start of the text: the text extends to the right of the anchor.
+    #[default]
+    Left,
+    /// The middle of the text.
+    Center,
+    /// The end of the text: the text extends to the left of the anchor.
+    Right,
+}
+
+/// The vertical point of a label's text that sits on its anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VAlign {
+    /// The top of the text: the text hangs below the anchor.
+    Top,
+    /// The middle of the text's height.
+    #[default]
+    Middle,
+    /// The baseline of the first line.
+    Baseline,
+    /// The bottom of the text: the text stands above the anchor.
+    Bottom,
+}
+
+/// The size of a label's text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LabelSize {
+    /// A fixed size in logical points, whatever the zoom.
+    Points(f32),
+    /// A text height in model units; the view scales it to the screen at the scale of the plane
+    /// through the camera target ([`ViewProjection::pixels_per_unit`]). Text below
+    /// [`MIN_LABEL_POINTS`] is not drawn and text above [`MAX_LABEL_POINTS`] is drawn at that size.
+    World(f64),
+}
+
+impl Default for LabelSize {
+    fn default() -> Self {
+        Self::Points(LABEL_POINTS)
+    }
+}
+
 /// A primitive a product draws over the scene, in model coordinates. The widget projects each
 /// point through the current camera; a point that the camera cannot project is skipped.
 #[derive(Debug, Clone, PartialEq)]
@@ -248,6 +297,26 @@ pub enum ProductOverlay {
         at: Point3,
         /// The text.
         text: String,
+    },
+    /// A text label placed exactly: the text's alignment point sits on the projected anchor, with
+    /// no offset and no nudging. Use it for dimension text and tags that belong to a drawing.
+    AnchoredLabel {
+        /// The anchor point.
+        at: Point3,
+        /// The text, shown as given (the product localizes it).
+        text: String,
+        /// Which horizontal point of the text sits on the anchor.
+        horizontal: HAlign,
+        /// Which vertical point of the text sits on the anchor.
+        vertical: VAlign,
+        /// The angle of the text's baseline in the model's XY plane, counterclockwise from +X, in
+        /// radians. The text is drawn at the angle of the projected direction; where the camera
+        /// cannot project it, `rotation` is used as a screen angle.
+        rotation: f64,
+        /// The size of the text.
+        size: LabelSize,
+        /// Whether a translucent plate is drawn behind the text.
+        plate: bool,
     },
     /// A filled polygon: the first ring is the outline and every other ring a hole, each a list
     /// of points (a closing point equal to the first is dropped; the direction of a ring is free).
@@ -303,6 +372,7 @@ fn screen(projection: &ViewProjection, rect: Rect, ppp: f64, p: &Point3) -> Opti
 /// each. At most [`MAX_OVERLAYS`] primitives, [`MAX_LABELS`] labels, [`MAX_POINTS`] points per
 /// path and [`MAX_FRAME_POINTS`] projected points in all are drawn; the rest is skipped. All fills
 /// are painted first as one batch of triangles, then the other primitives in order.
+#[allow(clippy::too_many_lines, reason = "one arm for each kind of overlay")]
 pub fn paint_overlays(
     ui: &Ui,
     localize: &dyn Localize,
@@ -395,9 +465,138 @@ pub fn paint_overlays(
                     paint_label(&painter, color, position, text, &mut placed);
                 }
             }
+            ProductOverlay::AnchoredLabel {
+                at: p,
+                text,
+                horizontal,
+                vertical,
+                rotation,
+                size,
+                plate,
+            } => {
+                if labels < MAX_LABELS
+                    && let Some(position) = at(p)
+                {
+                    labels += 1;
+                    let color =
+                        color.map_or(colors.viewport_selection, |c| c.resolve(colors, false));
+                    let points = match *size {
+                        LabelSize::Points(v) => v,
+                        LabelSize::World(v) => label_world_points(projection, ppp, v),
+                    };
+                    let angle = label_screen_angle(projection, p, *rotation);
+                    paint_anchored_label(
+                        &painter,
+                        color,
+                        (position, angle),
+                        text,
+                        (*horizontal, *vertical),
+                        points,
+                        *plate,
+                    );
+                }
+            }
             ProductOverlay::Fill { .. } | ProductOverlay::Styled { .. } => {}
         }
     }
+}
+
+/// The text size of a world-sized label, in logical points (0 when the view has no scale).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a size in logical points, far inside the range of f32"
+)]
+fn label_world_points(projection: &ViewProjection, ppp: f64, world: f64) -> f32 {
+    projection
+        .pixels_per_unit()
+        .map_or(0.0, |scale| (world * scale / ppp) as f32)
+}
+
+/// The screen angle (clockwise, radians) of a baseline at model angle `rotation` through `p`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "an angle, far inside the range of f32"
+)]
+fn label_screen_angle(projection: &ViewProjection, p: &Point3, rotation: f64) -> f32 {
+    let (sin, cos) = rotation.sin_cos();
+    let tip = Point3::new(p.x + cos, p.y + sin, p.z);
+    let angle = projection
+        .model_to_pixel(p)
+        .zip(projection.model_to_pixel(&tip))
+        .map(|(a, b)| (b[1] - a[1]).atan2(b[0] - a[0]))
+        .filter(|a| a.is_finite());
+    angle.unwrap_or(-rotation) as f32
+}
+
+/// The top-left corner of a text of `size` (the first line's `baseline` below its top), which
+/// puts the `horizontal` and `vertical` points of the text on `anchor` once the text is rotated
+/// by `angle` radians clockwise about that corner. The corner is the pivot of a rotated text.
+#[must_use]
+pub fn label_origin(
+    anchor: Pos2,
+    size: egui::Vec2,
+    baseline: f32,
+    (horizontal, vertical): (HAlign, VAlign),
+    angle: f32,
+) -> Pos2 {
+    let x = match horizontal {
+        HAlign::Left => 0.0,
+        HAlign::Center => size.x / 2.0,
+        HAlign::Right => size.x,
+    };
+    let y = match vertical {
+        VAlign::Top => 0.0,
+        VAlign::Middle => size.y / 2.0,
+        VAlign::Baseline => baseline,
+        VAlign::Bottom => size.y,
+    };
+    anchor - egui::emath::Rot2::from_angle(angle) * egui::vec2(x, y)
+}
+
+/// Paints a text at the screen `(anchor, angle)` with the alignment, at `points` text size, on an
+/// optional plate. Nothing is drawn when the size is not in `MIN_LABEL_POINTS..=MAX_LABEL_POINTS`
+/// (a size above the range is drawn at the maximum).
+fn paint_anchored_label(
+    painter: &egui::Painter,
+    color: Color32,
+    (anchor, angle): (Pos2, f32),
+    text: &str,
+    align: (HAlign, VAlign),
+    points: f32,
+    plate: bool,
+) {
+    if !points.is_finite() || points < MIN_LABEL_POINTS {
+        return;
+    }
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(points.min(MAX_LABEL_POINTS)),
+        color,
+    );
+    let size = galley.size();
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|r| r.row.glyphs.first())
+        .map_or(size.y * 0.8, |g| g.font_ascent.min(size.y));
+    let origin = label_origin(anchor, size, baseline, align, angle);
+    if plate {
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let pad = 2.0;
+        let corners = [
+            (-pad, -pad),
+            (size.x + pad, -pad),
+            (size.x + pad, size.y + pad),
+            (-pad, size.y + pad),
+        ]
+        .map(|(x, y)| origin + rot * egui::vec2(x, y));
+        painter.add(egui::Shape::convex_polygon(
+            corners.to_vec(),
+            Color32::from_black_alpha(LABEL_PLATE_ALPHA),
+            Stroke::NONE,
+        ));
+    }
+    painter.add(egui::epaint::TextShape::new(origin, galley, color).with_angle(angle));
 }
 
 /// Paints a band: the faint fill and a solid (window) or dashed (crossing) outline.
@@ -1018,6 +1217,78 @@ mod tests {
         let mut widget = ViewportWidget::new();
         let (_, bare) = frame_with(&ctx, Vec::new(), &mut widget, &mut picker, None, &[], None);
         assert_eq!(colored(&bare).3, 0);
+    }
+
+    #[test]
+    fn label_origin_puts_the_alignment_point_on_the_anchor() {
+        let (anchor, size) = (Pos2::new(100.0, 100.0), vec2(40.0, 10.0));
+        let at = |h, v, angle| label_origin(anchor, size, 8.0, (h, v), angle);
+        assert_eq!(at(HAlign::Left, VAlign::Top, 0.0), anchor);
+        assert_eq!(
+            at(HAlign::Center, VAlign::Middle, 0.0),
+            Pos2::new(80.0, 95.0)
+        );
+        assert_eq!(
+            at(HAlign::Right, VAlign::Bottom, 0.0),
+            Pos2::new(60.0, 90.0)
+        );
+        assert_eq!(
+            at(HAlign::Left, VAlign::Baseline, 0.0),
+            Pos2::new(100.0, 92.0)
+        );
+        // Turned a quarter clockwise about the corner, the text is still centered on the anchor.
+        let turned = at(HAlign::Center, VAlign::Middle, std::f32::consts::FRAC_PI_2);
+        assert!((turned.x - 105.0).abs() < 1e-4 && (turned.y - 80.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn anchored_labels_follow_the_projected_angle_and_world_size() {
+        let frame = top();
+        let projection = ViewProjection::new(frame, 100, 100);
+        let p = arc_base::math::Point3::new(0.0, 0.0, 0.0);
+        // Plan view: model y points up the screen, so a counterclockwise quarter turn reads up.
+        let up = label_screen_angle(&projection, &p, std::f64::consts::FRAC_PI_2);
+        assert!((up + std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{up}");
+        let scale = projection.pixels_per_unit().unwrap_or(0.0);
+        let points = label_world_points(&projection, 2.0, 3.0);
+        assert!(((f64::from(points)) - 3.0 * scale / 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_anchored_label_is_painted_without_offset() {
+        let ctx = egui::Context::default();
+        let mut widget = ViewportWidget::new();
+        let mut picker = Fake::new(&[]);
+        let overlays = [ProductOverlay::AnchoredLabel {
+            at: arc_base::math::Point3::new(0.0, 0.0, 0.0),
+            text: "5".into(),
+            horizontal: HAlign::Center,
+            vertical: VAlign::Middle,
+            rotation: 0.0,
+            size: LabelSize::Points(12.0),
+            plate: false,
+        }];
+        let (_, shapes) = frame_with(
+            &ctx,
+            Vec::new(),
+            &mut widget,
+            &mut picker,
+            None,
+            &overlays,
+            None,
+        );
+        let centers: Vec<Pos2> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.angle == 0.0 => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .collect();
+        let near = |c: &Pos2| (c.x - 50.0).abs() < 6.0 && (c.y - 50.0).abs() < 8.0;
+        assert!(
+            centers.iter().any(near),
+            "text centered on the anchor: {centers:?}"
+        );
     }
 
     #[test]

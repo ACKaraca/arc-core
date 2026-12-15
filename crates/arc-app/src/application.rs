@@ -46,9 +46,14 @@ impl Banner {
     /// The banner of a read-only cause; `None` for [`ReadOnlyCause::Requested`].
     fn of_cause(cause: &ReadOnlyCause) -> Option<Self> {
         let empty = BTreeMap::new;
-        let holder = |banner: Self, h: &arc_doc::package::LockHolder| {
+        // A holder without a user name gets the `anonymous` banner, which names none.
+        let holder = |named: Self, anonymous: Self, h: &arc_doc::package::LockHolder| {
+            let banner = if h.user.is_empty() {
+                anonymous
+            } else {
+                named.with("user", h.user.as_str())
+            };
             banner
-                .with("user", h.user.as_str())
                 .with("host", h.host.as_str())
                 .with("application", h.application.as_str())
         };
@@ -57,6 +62,10 @@ impl Banner {
             ReadOnlyCause::Locked(Some(h)) => holder(
                 Self {
                     message_id: "app-banner-locked",
+                    arguments: empty(),
+                },
+                Self {
+                    message_id: "app-banner-locked-anonymous",
                     arguments: empty(),
                 },
                 h,
@@ -68,6 +77,10 @@ impl Banner {
             ReadOnlyCause::StaleLock(h) => holder(
                 Self {
                     message_id: "app-banner-stale-lock",
+                    arguments: empty(),
+                },
+                Self {
+                    message_id: "app-banner-stale-lock-anonymous",
                     arguments: empty(),
                 },
                 h,
