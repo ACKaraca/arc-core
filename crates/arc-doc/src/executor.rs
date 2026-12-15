@@ -234,6 +234,7 @@ pub(crate) struct Core {
     pub(crate) shared: Arc<Shared>,
     pub(crate) ids: IdGenerator,
     pub(crate) session: SessionId,
+    pub(crate) time: Option<crate::document::TimeSource>,
     pub(crate) last: Option<TransactionId>,
     pub(crate) txn_limits: TxnLimits,
     pub(crate) limits: Limits,
@@ -315,6 +316,10 @@ impl Core {
         let base = self.shared.cell.load();
         let mut meta = TxnMeta::new(self.ids.generate(), self.session);
         meta.parent = self.last;
+        meta.time_unix_millis = self
+            .time
+            .as_ref()
+            .map_or(0, crate::document::TimeSource::now);
         let hooks = self
             .shared
             .hooks
@@ -658,6 +663,7 @@ mod tests {
             shared,
             ids: IdGenerator::seeded(1),
             session: SessionId::from_u128(1),
+            time: None,
             last: None,
             txn_limits: TxnLimits::default(),
             limits: Limits::DEFAULT,

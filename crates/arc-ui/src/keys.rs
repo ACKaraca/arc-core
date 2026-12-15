@@ -65,6 +65,17 @@ impl KeyCombo {
         }
     }
 
+    /// True for a stroke a focused text field edits with: one without Ctrl, Alt or Command, or
+    /// undo, redo, cut, copy, paste and select all.
+    fn belongs_to_text_field(&self) -> bool {
+        !(self.ctrl || self.alt || self.meta)
+            || (!self.alt
+                && matches!(
+                    self.key,
+                    Key::Z | Key::Y | Key::X | Key::C | Key::V | Key::A
+                ))
+    }
+
     fn parse(text: &str) -> Option<Self> {
         let mut combo = Self {
             ctrl: false,
@@ -317,8 +328,10 @@ impl ChordResolver {
     /// removes from `events` every press a binding took (a completed binding or a stroke of a
     /// pending chord), so that no widget handles a key a binding already handled: when a
     /// binding and a widget's own handling name the same key, the binding wins and the key runs
-    /// once. While `typing` (a text field has the focus) strokes without Ctrl, Alt or Command
-    /// belong to the field: they are neither matched nor removed.
+    /// once. While `typing` (a text field has the focus) strokes without Ctrl, Alt or Command, and
+    /// the field's own editing chords (Ctrl or Command with Z, Y, X, C, V or A, with or without
+    /// Shift), belong to the field: they are neither matched nor removed; other chords, such as
+    /// Ctrl+S, still run their bindings.
     pub fn take_events(
         &mut self,
         keymap: &Keymap,
@@ -331,7 +344,7 @@ impl ChordResolver {
             let Some(combo) = KeyCombo::from_event(event) else {
                 return true;
             };
-            if typing && !(combo.ctrl || combo.alt || combo.meta) {
+            if typing && combo.belongs_to_text_field() {
                 return true;
             }
             match self.press(keymap, combo, now_millis) {
@@ -379,6 +392,42 @@ mod tests {
 
     fn combo(text: &str) -> KeyCombo {
         KeyCombo::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_focused_text_field_keeps_its_editing_chords_but_not_save() {
+        let registry = registry();
+        let (map, _) = Keymap::build(
+            &[
+                b("Ctrl+Z", "demo.edit.undo"),
+                b("Shift+Ctrl+Z", "demo.edit.undo"),
+                b("Ctrl+S", "demo.file.save"),
+            ],
+            &registry,
+        );
+        let press = |key, shift| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                shift,
+                ..egui::Modifiers::NONE
+            },
+        };
+        let mut chords = ChordResolver::default();
+        let mut events = vec![
+            press(Key::Z, false),
+            press(Key::Z, true),
+            press(Key::S, false),
+        ];
+        let intents = chords.take_events(&map, &mut events, 0, true);
+        assert_eq!(intents.len(), 1, "only Ctrl+S runs while typing");
+        assert_eq!(events.len(), 2, "both undo strokes stay for the field");
+        let mut events = vec![press(Key::Z, false)];
+        assert_eq!(chords.take_events(&map, &mut events, 1000, false).len(), 1);
+        assert!(events.is_empty());
     }
 
     #[test]

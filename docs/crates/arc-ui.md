@@ -147,7 +147,9 @@ return an `Intent` naming a command and never run one. Fallible functions return
 - `ChordResolver::take_events` feeds the key presses of a frame and removes the ones a binding
   took (a completed sequence or a stroke of a pending chord) from the events, so no widget
   handles a key a binding handled: the binding wins and the key runs once. While a text field
-  has the focus, strokes without Ctrl, Alt or Command are not matched and stay in the events.
+  has the focus, strokes without Ctrl, Alt or Command, and the field's editing chords (Ctrl or Command with Z, Y,
+  X, C, V or A, with or without Shift), are not matched and stay in the events; other chords
+  such as Ctrl+S still run their bindings.
 - `ChordResolver` takes strokes with a time from the caller's clock. A completed sequence yields
   its intent; a proper prefix keeps the chord pending; anything else drops the chord and reports
   the stroke unbound. A pending chord expires when the next stroke comes more than 1,500 ms

@@ -63,7 +63,7 @@ pub use compare::{ChangeKind, Comparison, FieldChange, ObjectChange, compare, co
 pub use descriptor::descriptor;
 pub use diagnostic::{CollectingSink, Diagnostic, DiagnosticSink, Origin};
 pub use diagnostics::{DiagnosticsList, DiagnosticsSnapshot};
-pub use document::{Document, DocumentConfig, MAX_RESTORE_SCAN, StepSummary};
+pub use document::{Document, DocumentConfig, MAX_RESTORE_SCAN, StepSummary, TimeSource};
 pub use events::{Event, EventBus, EventKind, Subscription};
 pub use executor::{Completed, DryRun, Pending, SubmitOptions};
 pub use graph::{

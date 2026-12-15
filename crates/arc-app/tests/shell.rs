@@ -1767,3 +1767,18 @@ fn product_icons_are_checked_with_the_starter_set() {
     let many: Vec<(String, String)> = (0..300).map(|i| icon(&format!("i{i}"), svg)).collect();
     assert_eq!(code(&many), "ui.icon.too_many");
 }
+
+#[test]
+fn an_error_with_no_document_open_is_posted_as_a_notification() {
+    let dir = TempDir::new("no-tab-report");
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    let open = Intent::new(commands::FILE_OPEN).with("path", "notes.unsupported");
+    frame(&mut shell, &mut app, &ctx, Vec::new(), vec![open], false);
+    assert!(app.tabs().is_empty());
+    assert_eq!(shell.errors().len(), 1);
+    let posted: Vec<_> = shell.notifications().active().collect();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].severity, arc_ui::Severity::Error);
+}

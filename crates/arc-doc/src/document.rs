@@ -41,6 +41,28 @@ use crate::undo::prepare;
 use crate::undo::{UndoLimits, UndoManager};
 use crate::validate::DocumentValidator;
 
+/// The wall clock a [`Document`] stamps on the transactions it builds itself (undo, redo and the
+/// other history operations; a command invocation stamps its own).
+#[derive(Clone)]
+pub struct TimeSource(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl TimeSource {
+    /// A source reading `now`, in milliseconds since the Unix epoch.
+    pub fn new(now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
+    pub(crate) fn now(&self) -> u64 {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for TimeSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TimeSource")
+    }
+}
+
 /// The settings of a [`Document`].
 #[derive(Debug)]
 pub struct DocumentConfig {
@@ -61,6 +83,9 @@ pub struct DocumentConfig {
     pub diagnostics_capacity: usize,
     /// The bounds of the undo stack.
     pub undo_limits: UndoLimits,
+    /// The clock that times transactions built by the document itself; with none they carry
+    /// time 0.
+    pub time: Option<TimeSource>,
 }
 
 impl Default for DocumentConfig {
@@ -77,6 +102,7 @@ impl Default for DocumentConfig {
             workers: default_workers(),
             diagnostics_capacity: DEFAULT_DIAGNOSTICS_CAPACITY,
             undo_limits: UndoLimits::default(),
+            time: None,
         }
     }
 }
@@ -264,6 +290,7 @@ impl Document {
             shared: Arc::clone(&shared),
             ids: config.ids,
             session: config.session,
+            time: config.time,
             last,
             txn_limits: config.txn_limits,
             limits: config.limits,

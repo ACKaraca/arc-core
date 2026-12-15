@@ -700,3 +700,80 @@ fn an_edit_undone_back_to_the_saved_state_is_not_dirty_and_a_redo_is() {
     );
     assert!(app.tab(tab).unwrap().is_dirty());
 }
+
+#[test]
+fn recovery_offers_discard_a_new_document_that_holds_only_its_starting_record() {
+    let dir = TempDir::new("recovery-start");
+    let data = dir.join("data");
+    let config = |seed: u64| {
+        let next = AtomicU64::new(seed << 32);
+        AppConfig {
+            data_dir: data.clone(),
+            limits: Limits::DEFAULT,
+            id_generators: Box::new(move || {
+                IdGenerator::seeded(next.fetch_add(1, Ordering::Relaxed))
+            }),
+            recent: RecentFiles::new(20),
+        }
+    };
+    let mut crashed = Application::new(product_with_start(), config(1));
+    let untouched = crashed.new_document().unwrap();
+    assert!(!crashed.tab(untouched).unwrap().is_dirty());
+    // A kill keeps the journals; a clean drop would delete them.
+    let kept = dir.join("kept");
+    copy_tree(&data.join("recovery"), &kept);
+    drop(crashed);
+    copy_tree(&kept, &data.join("recovery"));
+
+    let app = Application::new(product_with_start(), config(2));
+    let before = app.recoverable().unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].records, 1);
+    assert!(before[0].starting_only);
+    assert!(app.recovery_offers().unwrap().is_empty());
+    assert!(app.recoverable().unwrap().is_empty());
+}
+
+#[test]
+fn undo_and_redo_journal_records_carry_the_product_clock_time() {
+    let dir = TempDir::new("undo-time");
+    let mut builder = ProductBuilder::new("arc-shell", "0.1.0")
+        .with_types(arc_shell_sample::types().unwrap())
+        .with_commands(arc_shell_sample::registry().unwrap());
+    builder
+        .file_type(FileType {
+            extension: "arc".into(),
+            message_id: "shell-file-arc".into(),
+            open: true,
+            save: true,
+        })
+        .unwrap();
+    let product = builder
+        .build(Arc::new(FixedClock(4242)), owner("a"))
+        .unwrap();
+    let next = AtomicU64::new(1 << 32);
+    let config = AppConfig {
+        data_dir: dir.join("data"),
+        limits: Limits::DEFAULT,
+        id_generators: Box::new(move || IdGenerator::seeded(next.fetch_add(1, Ordering::Relaxed))),
+        recent: RecentFiles::new(20),
+    };
+    let mut app = Application::new(product, config);
+    let tab = app.new_document().unwrap();
+    add_point(&app, tab, 1.0).unwrap();
+    assert!(app.undo(tab).unwrap());
+    assert!(app.redo(tab).unwrap());
+    let times: Vec<(String, u64)> = app.tab(tab).unwrap().document().with_journal(|j| {
+        j.iter()
+            .map(|e| {
+                (
+                    format!("{:?}", e.record().kind),
+                    e.record().time_unix_millis,
+                )
+            })
+            .collect()
+    });
+    assert_eq!(times.len(), 3, "{times:?}");
+    assert!(times[1].0.starts_with("UndoOf") && times[2].0.starts_with("RedoOf"));
+    assert!(times.iter().skip(1).all(|(_, t)| *t == 4242), "{times:?}");
+}

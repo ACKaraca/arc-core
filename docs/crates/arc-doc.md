@@ -959,7 +959,10 @@ occurred when the thread was descheduled.
   its commit. `undo`, `redo` and `fail_group` run as jobs: the manager prepares the transaction
   on the job's base snapshot, it commits like any other (kind `undo_of` or `redo_of`), and the
   stacks change only after the commit succeeded (a rollback that fails to commit leaves the group
-  open). `begin_group`, `end_group`, `begin_gesture` and `end_gesture` run in submission order as
+  open). Transactions the document builds itself (undo, redo and the other history operations)
+  carry the time of `DocumentConfig::time` (a `TimeSource`, which the application sets to the
+  product's clock), or 0 when none is set; a command invocation stamps its own time.
+  `begin_group`, `end_group`, `begin_gesture` and `end_gesture` run in submission order as
   jobs that commit nothing. `can_undo`, `can_redo`, `undo_label` and `redo_label` serve the user
   interface; `undo_position` returns an opaque `UndoPosition` (the first transaction of the top
   undo step and of an open group, the trimmed steps and the count of `merge` and `migration`
