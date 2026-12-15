@@ -972,6 +972,16 @@ source, lineweight, linetype, transparency, plot style name) to a pen:
   (white) visible on white paper. The rule does not apply when the matching style of the plot
   style table sets the color explicitly, and masks, which have no pen, are not affected.
   `resolve_pen` itself does not apply the rule.
+- **Ink mapping.** Display colors are chosen for a dark screen. `PlotOptions::ink` (an
+  `InkMapping`, default `Identity`) maps them to paper ink; it is an option of the plot, not a
+  stored field of a plot style table, so no package format changes. `InvertLightness` converts the
+  linear color to Oklab, replaces the lightness `L` by `1 − L`, keeps the chromatic components and
+  the alpha, and, when the result is outside the sRGB gamut, reduces the chroma at the new
+  lightness until it fits. White becomes black, black white, grays stay gray and a hue keeps its
+  hue. `plot_style::ink_color` is the function; `resolve_pen_on_paper_inked` applies it to the
+  object's color before screening and before the paper rule, and the plot pipeline calls it with
+  `PlotOptions::ink`. A color that the matching style sets explicitly is not mapped. Fills are
+  mapped like lines; a product that wants lighter fills sets that in the style's screening.
 
 ### Plot streams (CORE-DRAFT-031)
 
@@ -1709,6 +1719,44 @@ previous point and UCS, which may change on each call.
 - Isometric snap style and the polar snap distance option; isometric planes.
 - Linked drawings (external references) as snap sources.
 - Tangent points where the function touches zero without changing sign.
+
+## Proposal: a text display primitive (not implemented)
+
+Status: proposal for ACKaraca/arc-core#146. Nothing in this section exists yet.
+
+Problem. A display list carries text only as laid-out glyph runs (`Shape::Glyphs`) or stroke
+curves, both of which need the fonts at the moment the list is built. A product that draws
+annotations, sheet text or schedule cells outside the text entities (for example texts computed
+from its own model) cannot put them in a view's list or a sheet's stream the way it puts lines,
+and carries them beside the primitives.
+
+Proposed shape. A variant `Shape::Text { text, height, h_align, v_align, rotation, width_factor,
+font }` with a position in the list's coordinates:
+
+- `text` is one line or paragraph of plain text (at most `string_bytes`); `height` is the text
+  height in the list's units; `h_align` and `v_align` use the alignments of `text_layout`;
+  `rotation` is in radians, counterclockwise; `width_factor` is 1 by default; `font` names a
+  family or `None` for the document's substitution default.
+- The primitive keeps no glyphs. `transform_shape` maps position, rotation and height (a
+  similarity; a mirror is refused for text, as for the text entities), so a view's primitives
+  move to a sheet like any others.
+- Layout happens at the consumer, once, from the same `text_layout::layout` the text entities
+  use: the renderer lays it out at draw time with the fonts it has, and the plot pipeline lays it
+  out when it builds the stream and emits a `Glyphs` or stroke item, so PDF, SVG and raster output
+  need no new text path.
+- Plot stream: either the stream keeps the primitive as a new item kind (a stream tag 6; the
+  stream version rises and fixtures are added, which needs a decision on the stream format) or it
+  lays out before the stream is written (no format change, text is fixed to the fonts of the
+  plot). The second option is proposed first.
+- Compatibility: `Shape` is not `#[non_exhaustive]`, so a new variant breaks exhaustive matches
+  in products; it ships with a release note and `Shape` becomes `#[non_exhaustive]` in the same
+  release.
+- Bounds: a list holds at most `max_primitives` primitives as before; a text longer than
+  `string_bytes` or a non-finite height, position or rotation is `draft.field.invalid`.
+
+Open questions: whether rich text (runs, colors) belongs in the first version (proposed: no,
+plain text with the primitive's color); and whether the glyph layout of the renderer and the
+plot must be byte-identical (proposed: both call the same function with the same fonts).
 
 ## Error codes
 

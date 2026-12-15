@@ -265,6 +265,88 @@ pub struct Pen {
     pub linetype_overridden: bool,
 }
 
+/// How display colors, chosen for a dark screen, become ink on paper. An option of the plot, not a
+/// stored field of a plot style table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum InkMapping {
+    /// The color is plotted as it is.
+    #[default]
+    Identity,
+    /// The lightness is reversed and the hue and chroma are kept (see [`ink_color`]): near-white
+    /// becomes near-black and near-black near-white.
+    InvertLightness,
+}
+
+/// The ink of the display color `color` under `mapping`; the alpha is kept.
+///
+/// [`InkMapping::InvertLightness`] works in Oklab: lightness `L` becomes `1 − L` and the
+/// chromatic components `a` and `b` stay. A result outside the sRGB gamut loses chroma at the
+/// new lightness until it fits, so the hue stays and only the saturation of an extreme tone
+/// gives way. Grays map to grays.
+#[must_use]
+pub fn ink_color(color: Color, mapping: InkMapping) -> Color {
+    match mapping {
+        InkMapping::Identity => color,
+        InkMapping::InvertLightness => {
+            let (l, a, b) = to_oklab(color);
+            let l = (1.0 - l).clamp(0.0, 1.0);
+            // Bisect the chroma scale in [0, 1] for the largest that fits the gamut.
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            if in_gamut(from_oklab(l, a, b)) {
+                lo = 1.0;
+            } else {
+                for _ in 0..24 {
+                    let mid = 0.5 * (lo + hi);
+                    if in_gamut(from_oklab(l, a * mid, b * mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+            let [r, g, bl] = from_oklab(l, a * lo, b * lo);
+            Color::new(
+                r.clamp(0.0, 1.0),
+                g.clamp(0.0, 1.0),
+                bl.clamp(0.0, 1.0),
+                color.a,
+            )
+        }
+    }
+}
+
+fn in_gamut([r, g, b]: [f32; 3]) -> bool {
+    const EPS: f32 = 1e-5;
+    [r, g, b].iter().all(|c| (-EPS..=1.0 + EPS).contains(c))
+}
+
+/// Oklab of a linear color.
+fn to_oklab(c: Color) -> (f32, f32, f32) {
+    let l = 0.412_221_47 * c.r + 0.536_332_55 * c.g + 0.051_445_995 * c.b;
+    let m = 0.211_903_5 * c.r + 0.680_699_5 * c.g + 0.107_396_96 * c.b;
+    let s = 0.088_302_46 * c.r + 0.281_718_85 * c.g + 0.629_978_7 * c.b;
+    let (l, m, s) = (l.cbrt(), m.cbrt(), s.cbrt());
+    (
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    )
+}
+
+/// The linear RGB of an Oklab color, not clamped.
+fn from_oklab(l: f32, a: f32, b: f32) -> [f32; 3] {
+    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
+    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
+    let (l, m, s) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    [
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    ]
+}
+
 /// The pen of `appearance` under `table` (`None`: plot styles off, or no table).
 ///
 /// 1. The style is looked up as described in the [module documentation](self); without one
@@ -277,7 +359,7 @@ pub struct Pen {
 ///    multiplied by `1 − transparency`.
 #[must_use]
 pub fn resolve_pen(table: Option<&PlotStyleTable>, appearance: &Appearance<'_>) -> Pen {
-    resolve(table, appearance).0
+    resolve(table, appearance, InkMapping::Identity).0
 }
 
 /// How far, per linear channel, a pen color may differ from the paper color and still count as
@@ -295,7 +377,20 @@ pub fn resolve_pen_on_paper(
     appearance: &Appearance<'_>,
     paper: Color,
 ) -> Pen {
-    let (mut pen, explicit) = resolve(table, appearance);
+    resolve_pen_on_paper_inked(table, appearance, paper, InkMapping::Identity)
+}
+
+/// [`resolve_pen_on_paper`] with an ink mapping: the object's color goes through
+/// [`ink_color`] before screening, and the paper rule then applies to the result. A color the
+/// style table sets explicitly is a choice of ink and is not mapped.
+#[must_use]
+pub fn resolve_pen_on_paper_inked(
+    table: Option<&PlotStyleTable>,
+    appearance: &Appearance<'_>,
+    paper: Color,
+    ink: InkMapping,
+) -> Pen {
+    let (mut pen, explicit) = resolve(table, appearance, ink);
     let c = pen.color;
     let same = |a: f32, b: f32| (a - b).abs() <= PAPER_TOLERANCE;
     if !explicit && same(c.r, paper.r) && same(c.g, paper.g) && same(c.b, paper.b) {
@@ -306,7 +401,11 @@ pub fn resolve_pen_on_paper(
     pen
 }
 
-fn resolve(table: Option<&PlotStyleTable>, appearance: &Appearance<'_>) -> (Pen, bool) {
+fn resolve(
+    table: Option<&PlotStyleTable>,
+    appearance: &Appearance<'_>,
+    mapping: InkMapping,
+) -> (Pen, bool) {
     let index = match &appearance.color.source {
         Some(ColorSource::Indexed(i)) => Some(*i),
         _ => None,
@@ -314,7 +413,9 @@ fn resolve(table: Option<&PlotStyleTable>, appearance: &Appearance<'_>) -> (Pen,
     let style = table.and_then(|t| t.style_for(index, appearance.style_name));
     let default = PlotStyle::default();
     let style_ref = style.unwrap_or(&default);
-    let base = style_ref.color.unwrap_or(appearance.color.rgba);
+    let base = style_ref
+        .color
+        .unwrap_or_else(|| ink_color(appearance.color.rgba, mapping));
     let ink = (style_ref.screening / 100.0).clamp(0.0, 1.0);
     let mix = |c: f32| {
         #[expect(clippy::cast_possible_truncation, reason = "colors are stored as f32")]
