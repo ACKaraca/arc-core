@@ -1000,8 +1000,12 @@ impl Shell {
     }
 
     /// Records the error of an action on the active tab: in [`Shell::errors`] and in the command
-    /// panel's history, after the lines that exist now.
+    /// panel's history, after the lines that exist now. With no active tab there is no history to
+    /// show it in, so it is also posted as a notification.
     fn report(&mut self, app: &Application, error: Error) {
+        if app.active().is_none() {
+            self.notify(Severity::Error, &error);
+        }
         self.push_result(app, ConsoleError::of(&error));
         self.error(error);
     }
