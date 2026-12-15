@@ -372,6 +372,7 @@ fn screen(projection: &ViewProjection, rect: Rect, ppp: f64, p: &Point3) -> Opti
 /// each. At most [`MAX_OVERLAYS`] primitives, [`MAX_LABELS`] labels, [`MAX_POINTS`] points per
 /// path and [`MAX_FRAME_POINTS`] projected points in all are drawn; the rest is skipped. All fills
 /// are painted first as one batch of triangles, then the other primitives in order.
+#[allow(clippy::too_many_lines, reason = "one arm for each kind of overlay")]
 pub fn paint_overlays(
     ui: &Ui,
     localize: &dyn Localize,

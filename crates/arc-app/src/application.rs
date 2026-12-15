@@ -46,35 +46,43 @@ impl Banner {
     /// The banner of a read-only cause; `None` for [`ReadOnlyCause::Requested`].
     fn of_cause(cause: &ReadOnlyCause) -> Option<Self> {
         let empty = BTreeMap::new;
-        // A holder without a user name gets the message that names none.
-        let holder =
-            |id: &'static str, anonymous: &'static str, h: &arc_doc::package::LockHolder| {
-                let named = !h.user.is_empty();
-                let banner = Self {
-                    message_id: if named { id } else { anonymous },
-                    arguments: empty(),
-                };
-                let banner = if named {
-                    banner.with("user", h.user.as_str())
-                } else {
-                    banner
-                };
-                banner
-                    .with("host", h.host.as_str())
-                    .with("application", h.application.as_str())
+        // A holder without a user name gets the `anonymous` banner, which names none.
+        let holder = |named: Self, anonymous: Self, h: &arc_doc::package::LockHolder| {
+            let banner = if h.user.is_empty() {
+                anonymous
+            } else {
+                named.with("user", h.user.as_str())
             };
+            banner
+                .with("host", h.host.as_str())
+                .with("application", h.application.as_str())
+        };
         Some(match cause {
             ReadOnlyCause::Requested => return None,
-            ReadOnlyCause::Locked(Some(h)) => {
-                holder("app-banner-locked", "app-banner-locked-anonymous", h)
-            }
+            ReadOnlyCause::Locked(Some(h)) => holder(
+                Self {
+                    message_id: "app-banner-locked",
+                    arguments: empty(),
+                },
+                Self {
+                    message_id: "app-banner-locked-anonymous",
+                    arguments: empty(),
+                },
+                h,
+            ),
             ReadOnlyCause::Locked(None) => Self {
                 message_id: "app-banner-locked-unknown",
                 arguments: empty(),
             },
             ReadOnlyCause::StaleLock(h) => holder(
-                "app-banner-stale-lock",
-                "app-banner-stale-lock-anonymous",
+                Self {
+                    message_id: "app-banner-stale-lock",
+                    arguments: empty(),
+                },
+                Self {
+                    message_id: "app-banner-stale-lock-anonymous",
+                    arguments: empty(),
+                },
                 h,
             ),
             ReadOnlyCause::NewerFormat(v) => Self {

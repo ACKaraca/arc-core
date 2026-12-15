@@ -303,7 +303,7 @@ mod tests {
                 ..QuantityInput::default()
             };
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                input.show(ui, Id::new("q"), &mm(), None, &Mixed, None);
+                input.show(ui, Id::NULL.with("q"), &mm(), None, &Mixed, None);
             });
             out.textures_delta.clear();
             input.text
