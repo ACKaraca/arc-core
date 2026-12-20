@@ -1785,3 +1785,43 @@ fn an_error_with_no_document_open_is_posted_as_a_notification() {
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert_eq!(posted[0].severity, arc_ui::Severity::Error);
 }
+
+#[test]
+fn the_command_line_stays_with_no_document_and_runs_the_application_commands() {
+    let dir = TempDir::new("idle-line");
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert!(app.tabs().is_empty());
+    text_input(&run.nodes);
+    // A document command reports that no document is open and is echoed in the history.
+    submit(&mut shell, &mut app, &ctx, "test.file.export path=a.txt");
+    let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert!(shows(&run.nodes, "Command: test.file.export path=a.txt"));
+    assert_eq!(shell.errors().len(), 1);
+    assert_eq!(shell.errors()[0].code(), "app.document.unknown");
+    // An application command runs from the same line.
+    submit(&mut shell, &mut app, &ctx, "app.file.new");
+    assert_eq!(app.tabs().len(), 1);
+}
+
+#[test]
+fn an_application_command_typed_with_no_document_takes_its_inline_path() {
+    let dir = TempDir::new("idle-open");
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    submit(
+        &mut shell,
+        &mut app,
+        &ctx,
+        "app.file.open path=notes.unsupported",
+    );
+    // The path reached the open command (it is not a dialog request) and failed on its type.
+    assert!(app.tabs().is_empty());
+    assert_eq!(shell.errors().len(), 1, "{:?}", shell.errors());
+    assert_ne!(shell.errors()[0].code(), "app.document.unknown");
+}

@@ -852,6 +852,8 @@ const QUICK_SIZE: f32 = 24.0;
 const ROW_H: f32 = 72.0;
 const SMALL_H: f32 = 22.0;
 const GROUP_LABEL_H: f32 = 14.0;
+/// The height of a group: its row, the gap and its label.
+const GROUP_H: f32 = ROW_H + 2.0 + GROUP_LABEL_H;
 const PAD: f32 = 6.0;
 /// Horizontal padding of a command tab label, and the height of the tab row.
 const TAB_PAD: f32 = 12.0;
@@ -1275,15 +1277,28 @@ pub fn show_commands(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>) -> Opti
         return reply;
     }
     ui.add_space(2.0);
-    // A solid bar shows whenever the tools overflow the width; the floating bar only shows
-    // while the pointer is over it, so the tools past the edge could not be seen to exist.
+    show_ribbon(ui, bar, look, &mut reply);
+    reply
+}
+
+/// The groups of the current command tab in a horizontal scroll area.
+fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut Option<ToolReply>) {
+    let colors = look.colors;
+    // A thin bar shows whenever the tools overflow the width; the floating bar only shows while
+    // the pointer is over it, so the tools past the edge could not be seen to exist.
     ui.scope(|ui| {
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-        egui::ScrollArea::horizontal()
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
+        // The vertical wheel over the bar scrolls it sideways; the setting is local to this scope,
+        // so the viewport and vertical scroll areas keep their wheel.
+        ui.style_mut().always_scroll_the_only_direction = true;
+        let track = ui.spacing().scroll.allocated_width();
+        let shown = egui::ScrollArea::horizontal()
             .id_salt("arc-command-panel")
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    // The same height for every tab: a group is a row, its label and the gap.
+                    ui.set_min_height(GROUP_H);
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for (n, group) in bar.groups.iter().enumerate() {
                         if n > 0 {
@@ -1297,12 +1312,22 @@ pub fn show_commands(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>) -> Opti
                                 egui::Stroke::new(1.0, colors.border),
                             );
                         }
-                        show_group(ui, group, look, &mut reply);
+                        show_group(ui, group, look, reply);
                     }
                 });
             });
+        // The bar takes its height only while the tools overflow, and the scroll area decides
+        // that from the frame before: the space is kept the same way when they do not, so the
+        // content below does not move when the tab changes.
+        let flag = bar.state_id.with("overflow");
+        let overflowed: bool = ui.data(|d| d.get_temp(flag)).unwrap_or(false);
+        if !overflowed {
+            // The gap that follows the scroll area counts toward the track.
+            ui.add_space((track - ui.spacing().item_spacing.y).max(0.0));
+        }
+        let now = shown.content_size.x > shown.inner_rect.width();
+        ui.data_mut(|d| d.insert_temp(flag, now));
     });
-    reply
 }
 
 /// One group: the items (consecutive small buttons in columns of three), then the label.
@@ -1459,6 +1484,124 @@ pub fn show_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ribbon_bar() -> CommandBarView {
+        CommandBarView {
+            state_id: egui::Id::unique("ribbon-test"),
+            heads: vec![TabHead {
+                index: 0,
+                label: "Home".to_owned(),
+                contextual: false,
+            }],
+            current: 0,
+            collapsed: false,
+            groups: vec![GroupView {
+                label: "Tools".to_owned(),
+                items: (0..30)
+                    .map(|n| ToolView::Button {
+                        label: format!("Tool {n}"),
+                        hint: None,
+                        line: format!("tool.{n}"),
+                    })
+                    .collect(),
+            }],
+        }
+    }
+
+    /// The left edge of the last tool of the ribbon after the frames with `events` each.
+    fn last_tool_x(ctx: &egui::Context, frames: Vec<Vec<egui::Event>>) -> f64 {
+        let colors = arc_ui::Appearance::default().tokens().colors;
+        let look = Look {
+            icons: None,
+            colors: &colors,
+        };
+        let bar = ribbon_bar();
+        let mut x = 0.0;
+        for events in frames {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show_commands(ui, &bar, &look);
+                },
+            );
+            out.textures_delta.clear();
+            x = out
+                .platform_output
+                .accesskit_update
+                .and_then(|u| {
+                    u.nodes
+                        .into_iter()
+                        .filter(|(_, n)| n.label() == Some("Tool 29"))
+                        .find_map(|(_, n)| n.bounds())
+                })
+                .map_or(x, |b| b.x0);
+        }
+        x
+    }
+
+    /// The height the ribbon takes for a bar of `tools` buttons after a few frames.
+    fn ribbon_height(tools: usize) -> f32 {
+        let ctx = egui::Context::default();
+        let colors = arc_ui::Appearance::default().tokens().colors;
+        let look = Look {
+            icons: None,
+            colors: &colors,
+        };
+        let mut bar = ribbon_bar();
+        bar.groups[0].items.truncate(tools);
+        let mut height = 0.0;
+        for n in 0..30 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    // Time moves, so the scroll bar's fade ends.
+                    time: Some(f64::from(n) * 0.2),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 300.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_commands(ui, &bar, &look);
+                    height = ui.min_rect().height();
+                },
+            );
+            out.textures_delta.clear();
+        }
+        height
+    }
+
+    #[test]
+    fn the_ribbon_keeps_its_height_whether_or_not_its_tools_overflow() {
+        let (few, many) = (ribbon_height(2), ribbon_height(30));
+        assert!((few - many).abs() < 0.5, "{few} vs {many}");
+    }
+
+    #[test]
+    fn the_vertical_wheel_over_the_ribbon_scrolls_it_sideways() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let over = egui::pos2(100.0, 60.0);
+        let wheel = |dy: f32| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let before = last_tool_x(&ctx, vec![vec![egui::Event::PointerMoved(over)], vec![]]);
+        let mut frames = vec![vec![wheel(-80.0)]];
+        frames.extend((0..10).map(|_| vec![]));
+        let after = last_tool_x(&ctx, frames);
+        assert!(after < before - 20.0, "{before} -> {after}");
+    }
 
     fn text(t: &str) -> egui::Event {
         egui::Event::Text(t.to_owned())
@@ -1627,62 +1770,6 @@ mod tests {
         };
         assert_eq!(toggled("Home"), Some(egui::accesskit::Toggled::False));
         assert_eq!(toggled("Draw"), Some(egui::accesskit::Toggled::True));
-    }
-
-    #[test]
-    fn overflowing_tools_show_a_scroll_bar() {
-        let ctx = egui::Context::default();
-        let colors = arc_ui::ThemeId::Dark.theme().colors;
-        let look = Look {
-            icons: None,
-            colors: &colors,
-        };
-        let groups = || {
-            (0..12)
-                .map(|n| GroupView {
-                    label: format!("Group {n}"),
-                    items: vec![ToolView::Button {
-                        label: format!("Tool {n}"),
-                        hint: None,
-                        line: String::new(),
-                    }],
-                })
-                .collect::<Vec<_>>()
-        };
-        let height = |width: f32, tag: &str| {
-            let bar = CommandBarView {
-                state_id: egui::Id::NULL.with(tag),
-                heads: vec![TabHead {
-                    index: 0,
-                    label: "Home".into(),
-                    contextual: false,
-                }],
-                current: 0,
-                collapsed: false,
-                groups: groups(),
-            };
-            let mut used = 0.0;
-            for _ in 0..3 {
-                let raw = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 400.0),
-                    )),
-                    ..egui::RawInput::default()
-                };
-                let mut out = ctx.run_ui(raw, |ui| {
-                    show_commands(ui, &bar, &look);
-                    used = ui.min_rect().height();
-                });
-                out.textures_delta.clear();
-            }
-            used
-        };
-        let (narrow, wide) = (height(300.0, "narrow"), height(5000.0, "wide"));
-        assert!(
-            narrow >= wide + 4.0,
-            "the bar takes room: {narrow} against {wide}"
-        );
     }
 
     #[test]

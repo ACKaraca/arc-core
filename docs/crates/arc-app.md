@@ -752,7 +752,9 @@ identifier and arguments.
   an unchanged base the tab belongs to the base file and takes its edit lock (or opens read-only
   with a lock banner); with a changed base (banner `app-banner-recovered-copy`) or no base the
   tab has no path and is saved with `save_as`. A replay that stopped early adds the banner of its
-  `doc.recovery.truncated` error. On an error the orphan is kept.
+  `doc.recovery.truncated` error. On an error the orphan is kept. A clean tab of the base file
+  (the file opened at start-up while the killed session still held its lock) is closed before the
+  recovered tab takes the file, so the file is never open twice; a dirty tab of it is kept.
 - `discard_recovery(orphan)` deletes the database after the user chose to discard it
   (`doc.recovery.locked` when a running session holds it).
 
@@ -996,8 +998,12 @@ needs no window:
   hover, outlined while focused, the current one reported as selected to assistive technology)
   sits under the menu bar: the current tab has an accent underline, a double click on it folds the panel away or back (kept per window), and
   picking another tab while folded expands it. Below the row a fixed-height panel lays the
-  current tab's groups out left to right in a horizontal scroll area, without wrapping, with a solid
-  scroll bar that shows whenever the groups are wider than the window (the wheel scrolls it too): each
+  current tab's groups out left to right in a horizontal scroll area, without wrapping, with a thin
+  scroll bar that shows whenever the groups are wider than the window. The vertical wheel over the
+  panel scrolls it sideways (the setting is local to the panel, so the viewport and vertical scroll
+  areas keep the wheel). The panel is as high as one group (72 points of items, a gap and the label)
+  plus the bar's track, which is kept when the bar is not shown, so the content below does not move
+  when the tab changes or the window is resized across the width of the groups: each
   group draws its items, its label centered underneath in the muted text color, and a thin
   separator divides groups. `ToolItem::IconButton` is large (a 32 point icon above a label of up
   to two lines, 64 points wide) or small (a 16 point icon beside the label; consecutive small
@@ -1081,8 +1087,12 @@ needs no window:
   `invocations()` lists the commands that did. Each command-line step takes the next seed of a
   sequence from `ShellConfig::seed`, so commands generate new identifiers also in a reopened
   document whose revisions repeat earlier ones; the reference shell seeds it from the clock and
-  the process. Errors are kept in `errors()` (at most 64). An error of an action with no document open has no
-  command history to appear in, so it is also posted as a notification.
+  the process. Errors are kept in `errors()` (at most 64). An error of an action with no document open is
+  also posted as a notification.
+- With no document open the command panel keeps a command line of its own (`IdleLine`, passed to
+  panels as `PanelContext::idle`) with its own history. Typing starts it as it does on a tab's line. It
+  runs the application commands with their inline parameters (`app.file.open path=<file>`,
+  `app.file.new`); any other command reports `app.document.unknown`.
 - `FrameInput::language` and `PanelContext::language` carry the active language tag (the
   localizer's language, for example `tr`). The diagnostics panel's `language` and the outliner's
   filter (`arc_ui::text::matches_filter`) fold case by it, so in Turkish `İ` matches `i` and `I`

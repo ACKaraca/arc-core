@@ -454,6 +454,29 @@ fn recovery_lists_recovers_and_discards_sessions_of_a_dropped_application() {
     assert!(reopened.recoverable().unwrap().is_empty());
 }
 
+#[test]
+fn recovering_a_file_that_is_open_replaces_its_clean_tab() {
+    let dir = TempDir::new("recovery-open");
+    let data = dir.join("data");
+    let path = dir.join("doc.arc");
+    new_package(&path);
+    let mut crashed = app_in(&data, "a", 8);
+    let tab = crashed.open(&path).unwrap();
+    add_point(&crashed, tab, 1.0).unwrap();
+    drop(crashed);
+
+    let mut app = app_in(&data, "a", 9);
+    let opened = app.open(&path).unwrap();
+    let orphans = app.recoverable().unwrap();
+    let recovered = app.recover(&orphans[0]).unwrap();
+    assert_ne!(recovered, opened);
+    assert_eq!(app.tabs().len(), 1);
+    assert_eq!(app.active(), Some(recovered));
+    let tab = app.tab(recovered).unwrap();
+    assert!(tab.is_dirty() && !tab.is_read_only());
+    assert_eq!(tab.path(), Some(path.as_path()));
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

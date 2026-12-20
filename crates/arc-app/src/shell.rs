@@ -107,6 +107,8 @@ pub struct PanelContext<'a> {
     pub tab: Option<TabId>,
     /// The active tab's view state.
     pub view: Option<&'a mut View>,
+    /// The command line shown while no document is open.
+    pub idle: &'a mut IdleLine,
     /// The message source.
     pub localize: &'a dyn Localize,
     /// The active language tag, which selects the case-folding rule of filters.
@@ -434,6 +436,16 @@ pub struct View {
     display: over_viewport::DisplayState,
 }
 
+/// The command line of a window with no document: the application commands (`app.file.open`,
+/// `app.file.new`, ...) run from it, a document command reports that no document is open.
+#[derive(Default)]
+pub struct IdleLine {
+    line: CommandLine,
+    line_view: CommandLineView,
+    /// The history, kept like [`View`]'s with no controller lines before it.
+    console: Vec<(u64, ConsoleEntry)>,
+}
+
 /// The document the window asks about, and whether the application ends once it is closed.
 #[derive(Debug, Clone, Copy)]
 struct PendingClose {
@@ -568,6 +580,8 @@ pub struct Shell {
     extractors: ExtractorRegistry,
     gpu: Option<Gpu>,
     views: BTreeMap<TabId, View>,
+    /// The command line of the window while no document is open.
+    idle: IdleLine,
     /// The session of the user-interface commands. Settings are per session: the user-interface
     /// and command-line sessions do not share the settings a command writes, only the `last` hook.
     ui_session: Session,
@@ -751,6 +765,7 @@ impl Shell {
             extractors,
             gpu,
             views: BTreeMap::new(),
+            idle: IdleLine::default(),
             ui_session: session(app, Surface::Ui),
             line_session: session(app, Surface::CommandLine),
             errors,
@@ -1039,6 +1054,8 @@ impl Shell {
                     .saturating_add(u64::try_from(out.history.len()).unwrap_or(u64::MAX))
             });
             push_bounded(&mut view.console, at, entry);
+        } else if app.active().is_none() {
+            push_bounded(&mut self.idle.console, 0, entry);
         }
     }
 
@@ -1061,6 +1078,10 @@ impl Shell {
         // also while a prompt is active (the command then cancels it).
         if app.product().headless().registry.get(text).is_some() {
             self.push_entry(app, ConsoleEntry::Started(text.to_owned()));
+            return;
+        }
+        if app.active().is_none() {
+            self.push_entry(app, ConsoleEntry::Typed(text.to_owned()));
             return;
         }
         let Some(view) = app.active().and_then(|t| self.views.get_mut(&t)) else {
@@ -1494,6 +1515,14 @@ impl Shell {
                 view.line_view.take_focus = true;
             }
         }
+        // With no document the idle command line takes the typing the same way.
+        if main && active.is_none() {
+            self.idle.line_view.defer_keys = ctx.text_edit_focused();
+            let other = ctx.memory(|m| m.focused()).is_some();
+            if chrome::wants_command_line(&input.raw.events, ctx.text_edit_focused(), other) {
+                self.idle.line_view.take_focus = true;
+            }
+        }
         let chrome_frame = chrome::ChromeFrame {
             tabs: &tab_views,
             entries: &entries,
@@ -1522,6 +1551,7 @@ impl Shell {
             let recovery = &self.recovery;
             let closing = self.closing;
             let log_ring = self.log_ring.as_ref();
+            let idle = &mut self.idle;
             let mut view = active.and_then(|t| self.views.get_mut(&t));
             if let (Some(v), Some(gpu)) = (view.as_deref_mut(), gpu.as_ref())
                 && v.viewport.is_none()
@@ -1566,6 +1596,7 @@ impl Shell {
                         app: app_ref,
                         tab: active,
                         view: view.as_deref_mut(),
+                        idle,
                         localize: input.localize,
                         language: input.language,
                         colors: &colors,
@@ -1587,6 +1618,7 @@ impl Shell {
         if let Some(view) = active.and_then(|t| self.views.get_mut(&t)) {
             view.line_view.take_focus = false;
         }
+        self.idle.line_view.take_focus = false;
         self.finish(app, full, choices, actions)
     }
 
@@ -1972,12 +2004,10 @@ impl Shell {
             Action::Line(line) if self.controlled(app) => self.controlled_line(app, line, requests),
             Action::Line(line) => match line {
                 LineAction::ClearInput => Ok(()),
-                // With no document open there is no command line, but a file command (a toolbar
-                // button's New or Open) must still work.
-                LineAction::Submit(text)
-                    if app.active().is_none() && commands::is_shell_command(text.trim()) =>
-                {
-                    self.shell_command(app, text.trim(), Map::new(), requests)
+                // With no document open the idle line runs the application commands (a toolbar
+                // button's New or Open, or a typed `app.file.open path=<file>`).
+                LineAction::Submit(text) if app.active().is_none() => {
+                    self.idle_submit(app, &text, requests)
                 }
                 LineAction::Submit(text) => self.line_step(app, LineStep::Submit(&text), requests),
                 LineAction::Repeat => self.line_step(app, LineStep::Repeat, requests),
@@ -1997,6 +2027,25 @@ impl Shell {
             self.report(app, e);
         }
         self.note_prompt(app);
+    }
+
+    /// Runs the text typed on the idle line, with no document open: an application command with
+    /// its inline parameters; any other command needs a document.
+    fn idle_submit(
+        &mut self,
+        app: &mut Application,
+        text: &str,
+        requests: &mut Vec<Request>,
+    ) -> Result<()> {
+        let registry = &app.product().headless().registry;
+        let Some(parsed) = arc_command::line::parse_line(registry, &BTreeMap::new(), text)? else {
+            return Ok(());
+        };
+        if commands::is_shell_command(&parsed.command) {
+            self.shell_command(app, &parsed.command, parsed.params, requests)
+        } else {
+            Err(Error::new(crate::codes::DOCUMENT_UNKNOWN))
+        }
     }
 
     /// Carries out a panel or camera action of the View menu or the toolbar.
@@ -3643,13 +3692,40 @@ impl Panel for CommandLinePanel {
         reason = "the controlled line, then the shell's own"
     )]
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        let registry = &cx.app.product().headless().registry;
+        let commands = LineCommands {
+            undo: commands::EDIT_UNDO.into(),
+            redo: commands::EDIT_REDO.into(),
+            clear_selection: commands::SELECT_CLEAR.into(),
+        };
         let (Some(view), Some(tab_id)) = (cx.view.as_deref_mut(), cx.tab) else {
+            let lines: Vec<ConsoleLine> = cx
+                .idle
+                .console
+                .iter()
+                .map(|(_, e)| ConsoleLine::of(e, cx.localize, registry))
+                .collect();
+            let context = LineContext {
+                localize: cx.localize,
+                has_selection: false,
+                commands: &commands,
+            };
+            let completion = arc_command::line::Completion::default();
+            let IdleLine {
+                line, line_view, ..
+            } = &mut *cx.idle;
+            let actions = &mut *cx.actions;
+            command_panel(ui, cx.colors, &lines, |ui| {
+                if let Some(action) = line_view.show(ui, line, &completion, &context) {
+                    actions.push(Action::Line(action));
+                }
+                actions.extend(line_view.take_queued().into_iter().map(Action::Line));
+            });
             return;
         };
         let Ok(tab) = cx.app.tab(tab_id) else {
             return;
         };
-        let registry = &cx.app.product().headless().registry;
         let session = session(cx.app, Surface::CommandLine);
         let commands = LineCommands {
             undo: commands::EDIT_UNDO.into(),
