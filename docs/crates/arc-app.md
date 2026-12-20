@@ -998,8 +998,12 @@ needs no window:
   hover, outlined while focused, the current one reported as selected to assistive technology)
   sits under the menu bar: the current tab has an accent underline, a double click on it folds the panel away or back (kept per window), and
   picking another tab while folded expands it. Below the row a fixed-height panel lays the
-  current tab's groups out left to right in a horizontal scroll area, without wrapping, with a solid
-  scroll bar that shows whenever the groups are wider than the window (the wheel scrolls it too): each
+  current tab's groups out left to right in a horizontal scroll area, without wrapping, with a thin
+  scroll bar that shows whenever the groups are wider than the window. The vertical wheel over the
+  panel scrolls it sideways (the setting is local to the panel, so the viewport and vertical scroll
+  areas keep the wheel). The panel is as high as one group (72 points of items, a gap and the label)
+  plus the bar's track, which is kept when the bar is not shown, so the content below does not move
+  when the tab changes or the window is resized across the width of the groups: each
   group draws its items, its label centered underneath in the muted text color, and a thin
   separator divides groups. `ToolItem::IconButton` is large (a 32 point icon above a label of up
   to two lines, 64 points wide) or small (a 16 point icon beside the label; consecutive small
