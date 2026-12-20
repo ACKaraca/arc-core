@@ -1081,8 +1081,12 @@ needs no window:
   `invocations()` lists the commands that did. Each command-line step takes the next seed of a
   sequence from `ShellConfig::seed`, so commands generate new identifiers also in a reopened
   document whose revisions repeat earlier ones; the reference shell seeds it from the clock and
-  the process. Errors are kept in `errors()` (at most 64). An error of an action with no document open has no
-  command history to appear in, so it is also posted as a notification.
+  the process. Errors are kept in `errors()` (at most 64). An error of an action with no document open is
+  also posted as a notification.
+- With no document open the command panel keeps a command line of its own (`IdleLine`, passed to
+  panels as `PanelContext::idle`) with its own history. Typing starts it as it does on a tab's line. It
+  runs the application commands with their inline parameters (`app.file.open path=<file>`,
+  `app.file.new`); any other command reports `app.document.unknown`.
 - `FrameInput::language` and `PanelContext::language` carry the active language tag (the
   localizer's language, for example `tr`). The diagnostics panel's `language` and the outliner's
   filter (`arc_ui::text::matches_filter`) fold case by it, so in Turkish `İ` matches `i` and `I`
