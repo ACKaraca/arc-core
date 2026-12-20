@@ -1049,7 +1049,8 @@ impl Application {
     /// banner); when it changed, or for a document never saved, the tab has no path and is
     /// saved with [`Application::save_as`], with the banner `app-banner-recovered-copy` when
     /// the base changed. A replay that stopped early adds a banner of its
-    /// `doc.recovery.truncated` error. The orphan is deleted by the recovery.
+    /// `doc.recovery.truncated` error. The orphan is deleted by the recovery. A clean tab of the
+    /// base file is closed first, so the file is not open twice.
     ///
     /// # Errors
     /// The errors of [`recovery::recover`]; the orphan is kept on an error.
@@ -1069,6 +1070,22 @@ impl Application {
         if let Some(stopped) = &recovered.stopped {
             banners.push(Banner::from(stopped));
         }
+        // A clean tab of the base file (opened read-only at start-up, as the killed session
+        // still holds the lock) gives way to the recovered one, which takes the lock.
+        if let Some(base) = orphan.base.as_ref().filter(|_| !recovered.base_changed)
+            && let Some(open) = self
+                .tabs
+                .iter()
+                .find(|t| {
+                    !t.is_dirty()
+                        && t.path
+                            .as_deref()
+                            .is_some_and(|p| same_file(p, Path::new(&base.path)))
+                })
+                .map(|t| t.id)
+        {
+            self.close(open, |_| CloseAnswer::Cancel)?;
+        }
         let mut package = None;
         if recovered.base_changed {
             banners.push(Banner {
@@ -1077,7 +1094,11 @@ impl Application {
             });
         } else if let Some(base) = &orphan.base {
             let path = Path::new(&base.path);
-            match Package::open(path, Mode::Edit(&core.owner), &self.limits) {
+            match Package::open(
+                path,
+                Mode::Edit(&self.product.headless().owner),
+                &self.limits,
+            ) {
                 Ok(p) => {
                     if let Access::ReadOnly(cause) = p.access() {
                         banners.extend(Banner::of_cause(cause));

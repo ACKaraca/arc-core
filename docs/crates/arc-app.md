@@ -752,7 +752,9 @@ identifier and arguments.
   an unchanged base the tab belongs to the base file and takes its edit lock (or opens read-only
   with a lock banner); with a changed base (banner `app-banner-recovered-copy`) or no base the
   tab has no path and is saved with `save_as`. A replay that stopped early adds the banner of its
-  `doc.recovery.truncated` error. On an error the orphan is kept.
+  `doc.recovery.truncated` error. On an error the orphan is kept. A clean tab of the base file
+  (the file opened at start-up while the killed session still held its lock) is closed before the
+  recovered tab takes the file, so the file is never open twice; a dirty tab of it is kept.
 - `discard_recovery(orphan)` deletes the database after the user chose to discard it
   (`doc.recovery.locked` when a running session holds it).
 
