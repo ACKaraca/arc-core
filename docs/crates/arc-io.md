@@ -2555,6 +2555,29 @@ through an `IfcMappedItem` whose `MappingTarget` is the placement's transform (a
 `IfcCartesianTransformationOperator3D`: the x and z axes made orthogonal, the scale one); the element
 has no body of its own, and its type must have a representation.
 
+### Structure, building services and site
+
+`ElementKind` also has the kinds footing, pile, reinforcing bar, reinforcing mesh, element assembly,
+building element part, duct segment, duct fitting, pipe fitting, air terminal, valve, damper, cable
+carrier segment, cable carrier fitting, cable segment, outlet, switching device, sensor, alarm,
+electric distribution board, fire suppression terminal, pump, boiler and geographic element, each
+with its IFC4 entity, type entity and predefined values. Any of them may name a host, which
+aggregates it; an element assembly also aggregates members and plates. A reinforcing bar takes
+`BarDimensions` (nominal diameter, cross-section area, length). Under IFC2X3 an entity that schema
+does not declare is not written and is reported.
+
+- `ElementType::profile`: a named cross section (rectangle, hollow rectangle, circle, hollow circle,
+  I shape or a free outline) of one material, written as an `IfcMaterialProfileSet` of the type; a
+  type with layers has none.
+- `Element::ports`: `IfcDistributionPort`s nested in the element (`IfcRelNests`).
+  `WriteModel::connections` pairs ports (`IfcRelConnectsPorts`); a port is in at most one pair.
+- `Group::kind`: a plain group, an `IfcZone` (members must be spaces) or an
+  `IfcDistributionSystem` with its predefined type, which serves the building
+  (`IfcRelServicesBuildings`).
+- `Element::classifications`: one `IfcClassification` per system name, one
+  `IfcClassificationReference` per code and its `IfcRelAssociatesClassification`.
+- `Spatial::body` of the site is its representation; on the project or building it is reported.
+
 ### What is written
 
 - Header: `FILE_DESCRIPTION` with `ViewDefinition [<view>]` (`WriteOptions::view_definition`, by default
