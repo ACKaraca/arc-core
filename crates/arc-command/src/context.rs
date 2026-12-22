@@ -457,9 +457,20 @@ impl<'a> Context<'a> {
     }
 
     /// The next identifier of the invocation's generator, seeded from the invocation's seed and
-    /// the revision of the snapshot the command runs on.
+    /// the revision of the snapshot the command runs on, skipping identifiers of live objects: a
+    /// document opened again starts at revision 0, so its stream repeats the one that made them.
+    /// The same document, parameters and seed still give the same identifiers.
     pub fn new_id<I: Identifier>(&mut self) -> I {
-        self.ids.generate()
+        loop {
+            let id: I = self.ids.generate();
+            if self
+                .snapshot()
+                .resolve(ObjectId::from_u128(id.as_u128()))
+                .is_err()
+            {
+                return id;
+            }
+        }
     }
 
     /// The next 64 random bits of the invocation's stream, seeded like the identifiers.
