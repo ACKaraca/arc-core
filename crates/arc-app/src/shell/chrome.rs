@@ -1332,14 +1332,10 @@ fn ribbon_arrow(ui: &mut Ui, look: &Look<'_>, right: bool, enabled: bool) -> boo
 /// while they overflow the width.
 fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut Option<ToolReply>) {
     let colors = look.colors;
-    // A thin bar shows whenever the tools overflow the width; the floating bar only shows while
-    // the pointer is over it, so the tools past the edge could not be seen to exist.
     ui.scope(|ui| {
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
         // The vertical wheel over the bar scrolls it sideways; the setting is local to this scope,
         // so the viewport and vertical scroll areas keep their wheel.
         ui.style_mut().always_scroll_the_only_direction = true;
-        let track = ui.spacing().scroll.allocated_width();
         let flag = bar.state_id.with("overflow");
         let overflowed: bool = ui.data(|d| d.get_temp(flag)).unwrap_or(false);
         // Each tab keeps its own place: the offset of one says nothing about another.
@@ -1358,6 +1354,9 @@ fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut O
             let mut area = egui::ScrollArea::horizontal()
                 .id_salt(("arc-command-panel", bar.current))
                 .max_width(room)
+                // The arrows show that there is more; a bar would lie on the lowest tools and take
+                // their clicks.
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, true]);
             if let Some(to) = ui.data_mut(|d| d.remove_temp::<f32>(flag.with("go"))) {
                 area = area.horizontal_scroll_offset(to);
@@ -1400,13 +1399,6 @@ fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut O
             shown
         });
         let shown = shown.inner;
-        // The bar takes its height only while the tools overflow, and the scroll area decides
-        // that from the frame before: the space is kept the same way when they do not, so the
-        // content below does not move when the tab changes.
-        if !overflowed {
-            // The gap that follows the scroll area counts toward the track.
-            ui.add_space((track - ui.spacing().item_spacing.y).max(0.0));
-        }
         // The arrows take their width from the groups, so they count as room for them.
         let arrows = if overflowed { 2.0 * ARROW_W } else { 0.0 };
         let now = shown.content_size.x > shown.inner_rect.width() + arrows + 0.5;
@@ -1703,6 +1695,32 @@ mod tests {
             );
         }
         assert!(x < 400.0, "{before} {x}");
+    }
+
+    #[test]
+    fn a_click_low_on_an_overflowing_ribbon_does_not_scroll_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let before = last_tool_x(&ctx, vec![Vec::new(); 6]);
+        let mut y = TAB_H + 4.0;
+        while y < TAB_H + GROUP_H + 24.0 {
+            let pos = egui::pos2(330.0, y);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let frames = vec![
+                vec![egui::Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+                Vec::new(),
+            ];
+            let after = last_tool_x(&ctx, frames);
+            assert!((after - before).abs() < 0.5, "at {y}: {before} {after}");
+            y += 2.0;
+        }
     }
 
     #[test]
