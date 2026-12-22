@@ -259,7 +259,7 @@ impl Exporter<'_> {
             arc_draft::text::TEXT => Some(self.text(r, z)),
             arc_draft::text::RICH_TEXT => Some(self.rich_text(r, z)),
             arc_draft::dimension::DIMENSION => self.dimension(r, z),
-            arc_draft::hatch::HATCH => self.hatch(r, z)?,
+            arc_draft::hatch::HATCH => self.hatch(r, z, object)?,
             types::LINE
             | types::RAY
             | types::CONSTRUCTION_LINE
@@ -606,9 +606,27 @@ impl Exporter<'_> {
         Some(EntityKind::Dimension(d))
     }
 
-    fn hatch(&mut self, r: &Reader<'_>, z: f64) -> Result<Option<EntityKind>> {
+    fn hatch(&mut self, r: &Reader<'_>, z: f64, id: ObjectId) -> Result<Option<EntityKind>> {
+        if matches!(r.get("boundary_objects"), Some(Value::List(l)) if !l.is_empty()) {
+            note_what(
+                &mut self.rep,
+                reasons::EXPORT_APPROXIMATED,
+                arc_draft::hatch::HATCH,
+                "hatch_association",
+            );
+        }
+        // The stored loops of an associated hatch are the ones of its creation: the file takes the
+        // boundary its objects give now, or the stored one when they enclose nothing.
+        let options = DisplayOptions::default();
+        let now = arc_draft::hatch::resolve(self.snapshot, id, &options)
+            .ok()
+            .filter(|resolution| resolution.associated)
+            .and_then(|resolution| {
+                arc_draft::hatch::loops_of_region(&resolution.region, &options.tolerance).ok()
+            })
+            .map(Value::List);
         let mut loops = Vec::new();
-        if let Some(Value::List(items)) = r.get("loops") {
+        if let Some(Value::List(items)) = now.as_ref().or(r.get("loops")) {
             for (i, item) in items.iter().enumerate() {
                 let Value::Geometry(b) = item else { continue };
                 let curve = Curve2::decode(&b.0, &Limits::DEFAULT)

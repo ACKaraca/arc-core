@@ -22,7 +22,7 @@ use arc_draft::types::ENTITIES;
 use arc_draft_dxf::fields::Reader;
 use arc_geom::encoding::GeomCodec;
 use arc_geom::{Curve2, Nurbs2};
-use arc_io_dxf::model::{Arc, Ellipse, LwPolyline, LwVertex, Text};
+use arc_io_dxf::model::{Arc, Ellipse, HatchBoundary, LwPolyline, LwVertex, Text};
 use arc_io_dxf::{Entity, EntityKind};
 use proptest::prelude::*;
 use serde_json::{Value as Json, json};
@@ -736,4 +736,50 @@ fn an_associated_dimension_is_written_where_its_geometry_is_now() {
         })
         .collect();
     assert_eq!(points, [(Some([0.0, 0.0, 0.0]), Some([25.0, 0.0, 0.0]))]);
+}
+
+#[test]
+fn an_associated_hatch_is_written_with_the_boundary_it_has_now() {
+    let mut env = Env::new();
+    let space = env.space("model", "millimeter");
+    let square = |side: f64, closed: bool| {
+        let vertices = [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]]
+            .map(|[x, y]| arc_geom::PolylineVertex::new(Point2::new(x, y), 0.0));
+        curve_json(&Curve2::Polyline(
+            arc_geom::Polyline2::new(vertices.to_vec(), closed).unwrap(),
+        ))
+    };
+    let id = env.create(
+        "core.draft.entity.create",
+        json!({"owner": space.to_string(), "geometry": square(10.0, true)}),
+    );
+    env.create(
+        "core.draft.hatch.create",
+        json!({"owner": space.to_string(), "kind": "solid", "objects": [id.to_string()]}),
+    );
+    // The boundary that is open at the end encloses nothing: the stored one is written.
+    for (side, closed, expected) in [(25.0, true, 25.0), (40.0, false, 10.0)] {
+        env.run(
+            "core.draft.entity.modify",
+            json!({"objects": [id.to_string()], "field": "geometry",
+                   "value": square(side, closed)}),
+        );
+        let drawing = env.exported(space);
+        let sides: Vec<f64> = drawing
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Hatch(h) => Some(&h.loops),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|l| match &l.boundary {
+                HatchBoundary::Polyline { vertices, .. } => {
+                    vertices.iter().map(|v| v.location[0]).reduce(f64::max)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sides, [expected]);
+    }
 }
