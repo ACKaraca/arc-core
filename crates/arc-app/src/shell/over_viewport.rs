@@ -151,25 +151,33 @@ fn command_key(key: egui::Key) -> KeyInput {
     input
 }
 
-/// Paints the banner of a temporary display state: a frame around the viewport and a label at
-/// its top left corner.
+/// Paints the banner of a temporary display state: a thin frame around the viewport in the warning
+/// color and a badge at its top left corner that says what is not as usual.
 pub(super) fn paint_banner(ui: &Ui, rect: egui::Rect, text: &str, colors: &Colors) {
+    let t = arc_ui::theme::tokens(ui);
+    let m = &t.metrics;
     let painter = ui.painter_at(rect);
-    let color = colors.warning;
-    painter.rect_stroke(
-        rect.shrink(1.5),
-        0.0,
-        egui::Stroke::new(3.0, color),
+    let line = egui::Stroke::new(m.indicator, colors.warning);
+    painter.rect_stroke(rect, 0.0, line, egui::StrokeKind::Inside);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = rect.width() - 2.0 * m.margin;
+    let galley = arc_ui::controls::elided(&painter, text, font, colors.text, width);
+    let pad = egui::vec2(m.padding_x, m.padding_y);
+    let badge = egui::Rect::from_min_size(
+        rect.min + egui::Vec2::splat(m.margin),
+        galley.size() + pad * 2.0 + egui::vec2(m.icon, 0.0),
+    );
+    painter.rect(
+        badge,
+        m.radius_control,
+        colors.surface_raised,
+        arc_ui::controls::hairline(&t),
         egui::StrokeKind::Inside,
     );
-    let font = egui::FontId::proportional(13.0);
-    let galley = painter.layout_no_wrap(text.to_owned(), font, colors.on_accent);
-    let label = egui::Rect::from_min_size(
-        rect.min + egui::vec2(3.0, 3.0),
-        galley.size() + egui::vec2(14.0, 6.0),
-    );
-    painter.rect_filled(label, 2.0, color);
-    painter.galley(label.min + egui::vec2(7.0, 3.0), galley, colors.on_accent);
+    let mark = badge.left_center() + egui::vec2(m.padding_x + m.icon * 0.25, 0.0);
+    painter.circle_filled(mark, m.icon * 0.2, colors.warning);
+    let at = badge.min + pad + egui::vec2(m.icon, 0.0);
+    painter.galley(at, galley, colors.text);
 }
 
 /// Shows the context menu of `response` when it is open, with the entries `entries` returns now

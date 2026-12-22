@@ -16,7 +16,9 @@
 
 use arc_base::display::Notation;
 use arc_base::{Dimension, DisplayFormat, Quantity};
-use egui::{Area, Context, Frame, Id, Key, Modifiers, Order, Pos2, Rect, Role, Vec2, WidgetInfo};
+use egui::{
+    Area, Context, Frame, Id, Key, Modifiers, Order, Pos2, Rect, Role, TextStyle, Vec2, WidgetInfo,
+};
 
 use crate::text::{Localize, messages, resolve};
 
@@ -147,11 +149,14 @@ impl DynamicInput {
             .order(Order::Foreground)
             .fixed_pos(position)
             .show(ctx, |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(resolve(localize, prompt, &[]));
+                panel(ui).show(ui, |ui| {
+                    let field_width = ui.spacing().interact_size.x * 2.0;
+                    ui.weak(resolve(localize, prompt, &[]));
                     let texts = derived
                         .map(|d| shown(self.distance_format, d.distance, d.angle.to_degrees()));
                     let labels = [messages::DYNAMIC_DISTANCE, messages::DYNAMIC_ANGLE];
+                    let names = labels.map(|m| m.text(localize));
+                    let label_width = widest(ui, names.iter());
                     for (index, field) in self.fields.iter_mut().enumerate() {
                         let Some(label_message) = labels.get(index) else {
                             continue;
@@ -163,12 +168,14 @@ impl DynamicInput {
                         }
                         let id = ids.get(index).copied().unwrap_or(focused_id);
                         ui.horizontal(|ui| {
-                            let label = ui.label(label_message.text(localize));
+                            let label = name_in(ui, &label_message.text(localize), label_width);
                             let edit = ui
                                 .add(
                                     egui::TextEdit::singleline(&mut field.text)
                                         .id(id)
-                                        .desired_width(90.0),
+                                        .font(TextStyle::Monospace)
+                                        .align(egui::Align2::LEFT_CENTER)
+                                        .desired_width(field_width),
                                 )
                                 .labelled_by(label.id);
                             if edit.has_focus() {
@@ -342,18 +349,28 @@ pub fn show_fields(
         .order(Order::Foreground)
         .fixed_pos(position)
         .show(ctx, |ui| {
-            Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(resolve(localize, prompt, &[]));
+            panel(ui).show(ui, |ui| {
+                let field_width = ui.spacing().interact_size.x * 2.0;
+                ui.weak(resolve(localize, prompt, &[]));
+                let names: Vec<String> = fields
+                    .iter()
+                    .map(|f| resolve(localize, &f.label, &[]))
+                    .collect();
+                let label_width = widest(ui, names.iter());
                 for (index, field) in fields.iter().enumerate() {
                     let mut text = field.text.clone();
-                    let label_text = resolve(localize, &field.label, &[]);
+                    let Some(name) = names.get(index) else {
+                        continue;
+                    };
                     ui.horizontal(|ui| {
-                        let label = ui.label(label_text);
+                        let label = name_in(ui, name, label_width);
                         let edit = ui
                             .add(
                                 egui::TextEdit::singleline(&mut text)
                                     .id(field_id(index))
-                                    .desired_width(90.0),
+                                    .font(TextStyle::Monospace)
+                                    .align(egui::Align2::LEFT_CENTER)
+                                    .desired_width(field_width),
                             )
                             .labelled_by(label.id);
                         if field.focused && !edit.has_focus() {
@@ -392,6 +409,31 @@ pub fn show_fields(
     response.widget_info(|| WidgetInfo::labeled(Role::Group, true, name.as_str()));
     keys.extend(events);
     keys
+}
+
+/// The width of the widest of `names`: the column that puts the fields under one another.
+fn widest<'a>(ui: &egui::Ui, names: impl Iterator<Item = &'a String>) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let color = egui::Color32::PLACEHOLDER;
+    names
+        .map(|n| ui.painter().layout_no_wrap(n.clone(), font.clone(), color))
+        .fold(0.0, |w, galley| galley.size().x.max(w))
+}
+
+/// The raised panel of the fields.
+fn panel(ui: &egui::Ui) -> Frame {
+    Frame::popup(ui.style()).inner_margin(ui.spacing().window_margin)
+}
+
+/// The name of a field in a column `width` wide.
+fn name_in(ui: &mut egui::Ui, name: &str, width: f32) -> egui::Response {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_width(width);
+        ui.label(name)
+    })
+    .inner
 }
 
 fn field_id(index: usize) -> Id {

@@ -26,13 +26,40 @@ pub const MAX_NAME_BYTES: usize = 64;
 /// The starter set shipped with this crate: name and SVG source.
 pub const STARTER: &[(&str, &str)] = &[
     ("check", include_str!("../icons/check.svg")),
+    ("chevron-down", include_str!("../icons/chevron-down.svg")),
+    ("chevron-left", include_str!("../icons/chevron-left.svg")),
     ("chevron-right", include_str!("../icons/chevron-right.svg")),
+    ("chevron-up", include_str!("../icons/chevron-up.svg")),
     ("close", include_str!("../icons/close.svg")),
+    ("collapse", include_str!("../icons/collapse.svg")),
+    ("document", include_str!("../icons/document.svg")),
+    ("drag", include_str!("../icons/drag.svg")),
     ("error", include_str!("../icons/error.svg")),
+    ("expand", include_str!("../icons/expand.svg")),
+    ("external-link", include_str!("../icons/external-link.svg")),
+    ("eye", include_str!("../icons/eye.svg")),
+    ("eye-off", include_str!("../icons/eye-off.svg")),
+    ("filter", include_str!("../icons/filter.svg")),
+    ("folder", include_str!("../icons/folder.svg")),
+    ("home", include_str!("../icons/home.svg")),
     ("info", include_str!("../icons/info.svg")),
+    ("lock", include_str!("../icons/lock.svg")),
+    ("minus", include_str!("../icons/minus.svg")),
+    ("more", include_str!("../icons/more.svg")),
+    ("panel-bottom", include_str!("../icons/panel-bottom.svg")),
+    ("panel-left", include_str!("../icons/panel-left.svg")),
+    ("panel-right", include_str!("../icons/panel-right.svg")),
     ("plus", include_str!("../icons/plus.svg")),
+    ("refresh", include_str!("../icons/refresh.svg")),
     ("search", include_str!("../icons/search.svg")),
+    ("send", include_str!("../icons/send.svg")),
+    ("sort", include_str!("../icons/sort.svg")),
+    ("stop", include_str!("../icons/stop.svg")),
+    ("success", include_str!("../icons/success.svg")),
+    ("trash", include_str!("../icons/trash.svg")),
+    ("unlock", include_str!("../icons/unlock.svg")),
     ("warning", include_str!("../icons/warning.svg")),
+    ("window-frame", include_str!("../icons/window-frame.svg")),
 ];
 
 /// One pixel of padding around each cell keeps linear filtering from bleeding between icons.
@@ -281,7 +308,7 @@ mod tests {
             for (name, _) in STARTER {
                 let uv = atlas.uv(name).unwrap();
                 assert!(uv.min.x >= 0.0 && uv.max.y <= 1.0);
-                // Each icon covers some texels, all of them white with alpha.
+                // Each icon covers some texels (a snapped minus is one row), all white with alpha.
                 let [w, h] = atlas.image().size;
                 let (x0, y0) = (
                     (uv.min.x * w as f32).round() as usize,
@@ -291,7 +318,7 @@ mod tests {
                 let covered = (0..e * e)
                     .filter(|i| atlas.image().pixels[(y0 + i / e) * w + x0 + i % e].a() > 0)
                     .count();
-                assert!(covered > e, "{name} at {edge}");
+                assert!(covered > e / 2, "{name} at {edge}");
             }
             assert!(
                 atlas

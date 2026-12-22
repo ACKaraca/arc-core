@@ -152,7 +152,7 @@ impl OptionBar {
         localize: &dyn Localize,
     ) -> Option<String> {
         let name = resolve(localize, &parameter.label, &[]);
-        let label = ui.label(name);
+        let label = ui.weak(name);
         if !parameter.editable {
             ui.label(parameter.value.as_str());
             return None;
@@ -173,7 +173,7 @@ impl OptionBar {
             .add(
                 TextEdit::singleline(&mut draft.text)
                     .id(id)
-                    .desired_width(120.0),
+                    .desired_width(ui.spacing().interact_size.x * 2.0),
             )
             .labelled_by(label.id);
         let mut input = enter.then(|| draft.text.trim().to_owned());

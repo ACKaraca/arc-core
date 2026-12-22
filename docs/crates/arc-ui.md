@@ -65,18 +65,25 @@ return an `Intent` naming a command and never run one. Fallible functions return
 
 ### Theme tokens and contrast (CORE-UI-021, CORE-UI-028)
 
-- A theme is `Colors` (surfaces, field, control and hover fills, selection, viewport, text,
-  muted and disabled text, border, accent and text on accent, focus, the four severities,
-  viewport selection and pre-selection) and `Metrics` (spacing, padding, row height, indent,
-  margin, corner radii, stroke and focus widths, four type sizes, icon size). The four shipped
-  themes are light, dark, high-contrast light and high-contrast dark; they are Rust constants.
+- A theme is `Colors` and `Metrics`. Colors: three surface levels (`chrome` for the application
+  frame, `surface` for panels, `surface_raised` for menus, popups and windows), field, control
+  fills (rest, hover, pressed), the `hover` fill of things without a fill at rest, text selection,
+  viewport, text, muted and disabled text, `border` for controls, `separator` for hairlines
+  between regions, shadow, accent with its hover and subtle fill and the text on it, focus, the
+  four severities, and in viewports selection, pre-selection, minor and major grid lines and the
+  three axes. Metrics: spacing, padding, heights of rows, tabs and headers, indent, margin, corner
+  radii, stroke, focus and indicator widths, shadow blur, four type sizes, two icon sizes. The
+  shades of a theme's accent are one constant. The four shipped themes are light, dark,
+  high-contrast light and high-contrast dark; they are Rust constants.
 - `Appearance` (theme, density, scale, reduced motion) maps the tokens onto an `egui::Style`.
   `apply` installs that style in the light and the dark slot of a context, so the platform's
   light or dark preference does not replace the chosen theme; it takes effect on the next pass.
+  `theme::tokens` returns the installed tokens to widgets that paint more than a style describes.
 - `Colors::pairs` lists every foreground and background token pair the style mapping and these
-  widgets draw together. Text pairs need 4.5 : 1: text on every surface, field, control, hover
-  and selection fill; muted text on surfaces and fields; the severities and the accent on
-  surfaces; text on accent. Control pairs need 3 : 1: border and accent on surfaces and fields,
+  widgets draw together. Text pairs need 4.5 : 1: text on every surface and fill and on the
+  viewport; muted text on surfaces, fields, control and hover fills and the viewport; the
+  severities and the accent on surfaces; text on accent. Control pairs need 3 : 1: border on
+  surfaces and fields, accent on those and on the hover and subtle accent fills,
   focus on surfaces, fields and controls, viewport selection and pre-selection on the viewport.
   Disabled text is not checked, as inactive components are exempt. Ratios use the WCAG 2.x
   relative luminance of sRGB colors.
@@ -84,19 +91,46 @@ return an `Intent` naming a command and never run one. Fallible functions return
   animation time to zero, turns off scroll animation and cursor blinking, and stops the
   indeterminate progress animation.
 
+### Fonts
+
+- `arc-ui` compiles in a sans family in Regular and SemiBold (*IBM Plex Sans*) and a monospaced
+  companion (*IBM Plex Mono*) from `crates/arc-ui/fonts`, under the SIL Open Font License 1.1; the
+  notice is in `THIRD_PARTY_NOTICES.md`. They cover Latin with Turkish and Cyrillic, and all their
+  figures have one width.
+- `fonts::install` sets them up in a context with a system font behind them for the characters
+  they lack. `fonts::semibold` is the family of the semibold weight and `fonts::title` a text in
+  it; the heading style uses it too. Hierarchy comes from weight and muted color, not from size.
+
+### Controls
+
+- `controls` holds the style of buttons, fields, check boxes and separators, which
+  `Appearance::apply` registers in the context through egui's style providers (feature
+  `experimental` of `egui`). Buttons have a fill and no outline; a selected one has the subtle
+  accent fill and an accent outline; a focused one the focus ring; fields and check boxes keep the
+  outline that meets 3 : 1. In the high-contrast themes, where fills do not differ from surfaces,
+  buttons have the outline too. A state never moves the contents of a control.
+- Pieces several widgets share: `primary_button`, `quiet_button` (no fill at rest), `segmented`,
+  `section_header`, `empty_state`, `search_field`, `close_button`, `list_row` and `row_fill`
+  (hovered and selected rows), `elided` and `text_at_start`, `combo_mark`, `tab_indicator`,
+  `line_below`, `chevron`, `cross` and `focus_ring`.
+
 ### Density and scale (CORE-UI-022)
 
-- Density multiplies spacing, padding, indent, margins and row height: compact 0.8, standard
-  1.0, comfortable 1.25. Type sizes, radii, strokes and icons do not change with density.
+- Density multiplies spacing, padding, indent, margins and the heights of rows, tabs and headers:
+  compact 0.8, standard 1.0, comfortable 1.25. Type sizes, radii, strokes and icons do not change with density.
 - `UiScale` is an integer percent from 75 to 300 (`ui.scale.out_of_range` otherwise, also when
   deserialized). It multiplies every metric after density and applies on top of the platform's
   pixels-per-point factor.
 
 ### Vector icons (CORE-UI-023)
 
-- The starter set in `crates/arc-ui/icons/` (check, chevron-right, close, error, info, plus,
-  search, warning) is original work drawn for this repository and licensed under the
-  repository license. Icons are single-color on a 16 × 16 view box.
+- The starter set in `crates/arc-ui/icons/` (chevrons, close, search, plus, minus, check, more,
+  states, eye, lock, files, panels and the like; `icons::STARTER` is the list) is original work
+  drawn for this repository and licensed under the repository license.
+- Icons are single-color on a 24 × 24 view box: stroke 1.5 with round caps and joins, solid fill
+  only for small details, geometry at least 2 units inside the box. Context that is not the subject
+  is drawn at half opacity. Straight strokes lie on 0.75 + 1.5 n, so that they fall on whole pixels
+  at 16 and 32 pixels.
 - `IconAtlas::build` rasterizes up to 256 icons, each source at most 16 KiB, at an edge of 1 to
   128 pixels into square cells with one pixel of padding, at most 16 per row. Names are 1 to 64
   lowercase letters, digits and `-`. Only coverage is kept: every texel is white with the icon's
@@ -186,7 +220,7 @@ return an `Intent` naming a command and never run one. Fallible functions return
 ### Accessibility (CORE-UI-026, CORE-UI-027, in part)
 
 - Menu items, toolbar buttons, palette results and the palette's search field expose a role and
-  a name through egui's AccessKit tree; the search field is labelled by a visible label, and
+  a name through egui's AccessKit tree; the search field shows its name as a hint, and
   disabled items are marked disabled. A headless test inspects the tree for a menu, a toolbar
   and the palette. Keyboard traversal tests and image snapshots come with `egui_kittest`.
 
@@ -261,9 +295,13 @@ Objects are listed as hyphenated identifier texts.
   right, orders the tabs of a group from the right and reverses the separator's drag and arrow
   keys; the split fraction stays the first part's share. Vertical splits do not change.
 - `DockArea` draws the main tree: a tab bar per group with a close button per tab (`flat_tab`:
-  the close mark shows while its tab is active, hovered or focused, and a focused tab or close
-  control has a focus outline), the active panel's content, and separators that pointer drag or, when focused, the arrow keys along the
-  split (5 % per press) move. A tab dragged onto a group's outer quarter on a side splits the
+  the active tab has a semibold label over an accent line; the close mark shows while its tab is
+  active, hovered or focused, and a focused tab or close control has a focus outline), the active
+  panel's content over its whole body (a panel adds its own margin), and separators, drawn as
+  hairlines, that pointer drag or, when focused, the arrow keys along the split (5 % per press)
+  move. While a tab is dragged, its title follows the pointer and the zone it would take is
+  marked. A strip without room for all its tabs keeps the active one and those that fit from the
+  start, and a chevron at its end lists the rest. A tab dragged onto a group's outer quarter on a side splits the
   group on that side; onto its center it joins the group. Separators have the role splitter.
 
 ### Workspaces (CORE-UI-002)
@@ -281,7 +319,8 @@ Objects are listed as hyphenated identifier texts.
 
 - `CommandLineView` draws the state of `arc_command::CommandLine` without calling it: the active
   prompt's localized message (or the command-line label when idle), its keyword options as
-  buttons (a click submits the option), the input field labelled by the prompt, and up to 10
+  buttons (a click submits the option), the input field labelled by the prompt (cut at 60 % of
+  the width, with the whole text in a tooltip), and up to 10
   completion candidates the caller computed with `CommandLine::complete`. It returns a
   `LineAction`: submit a text, repeat, back, cancel, invoke an intent, or cancel and then invoke.
 - Escape clears typed text, else steps back one answer, else cancels a command at its first
@@ -316,7 +355,8 @@ Objects are listed as hyphenated identifier texts.
   common value (compared bit for bit), the mixed state (only when the selected objects differ), or an empty field when no object has a
   value (an unset optional value on a single object included; `QuantityInput::unset`); it
   is read-only when any object marks it so or its type has no editor, and shows an override marker
-  when any object marks it overridden. Objects times fields are limited to 1,000,000.
+  when any object marks it overridden. Names and values stand in two columns; a category folds and
+  unfolds by its header, for as long as the grid lives. Objects times fields are limited to 1,000,000.
 - Editors: a check box (indeterminate when mixed) for truth values, a choice for enums, a text
   field for text, numeric fields for integers, reals and quantities, and three stacked length
   fields (x, y, z, in the display unit of lengths) for a point in space; committing one axis
@@ -354,7 +394,8 @@ Objects are listed as hyphenated identifier texts.
   expanded nodes against the source, following a node to its new index or forgetting it.
 - Intents: select (`objects`, `mode` `replace` or `toggle`; Shift selects the range from the
   anchor row, at most 10,000 rows; Ctrl or Cmd toggles), rename (`object`, `name`; F2 or a double
-  click starts it, Enter commits, Escape cancels), visibility and lock toggles (`objects` and the
+  click starts it, Enter commits, Escape cancels), visibility and lock toggles at the end of the row, drawn
+  while the row is hovered or the state is hidden or locked (`objects` and the
   new state) and moving a dragged row under the drop row (`objects`, `parent`). Right and Left
   expand and collapse a focused row; Space selects it.
 

@@ -9,8 +9,9 @@
 
 use arc_base::error::Value;
 use arc_base::{Dimension, DisplayFormat, Error, Quantity, Result};
-use egui::{Button, Id, Key, Modifiers, Role, Sense, TextEdit, Ui, WidgetInfo};
+use egui::{CursorIcon, Id, Key, Modifiers, Role, Sense, TextEdit, Ui, WidgetInfo};
 
+use crate::controls;
 use crate::error::codes;
 use crate::text::{Localize, messages, resolve};
 
@@ -198,40 +199,12 @@ impl QuantityInput {
         }
         let mut result = None;
         ui.horizontal(|ui| {
-            let scrub_name = messages::QUANTITY_SCRUB.text(localize);
-            let handle = ui.add(Button::new("↔").sense(Sense::click_and_drag()));
-            handle.widget_info(|| WidgetInfo::labeled(Role::SpinButton, true, scrub_name.as_str()));
-            if let Some(base) = self.scrubbed.or(value) {
-                let factor = ui.input(|i| {
-                    if i.modifiers.shift {
-                        0.1
-                    } else if i.modifiers.command {
-                        10.0
-                    } else {
-                        1.0
-                    }
-                });
-                if handle.dragged() {
-                    let dx = f64::from(handle.drag_delta().x);
-                    self.scrubbed = field.scrub(base, dx * factor).or(self.scrubbed);
-                }
-                if handle.has_focus() {
-                    let (up, down) = ui.input_mut(|i| {
-                        (
-                            i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                        )
-                    });
-                    let steps = f64::from(u8::from(up)) - f64::from(u8::from(down));
-                    if steps != 0.0 {
-                        result = field.scrub(base, steps);
-                    }
-                }
-            }
-            if handle.drag_stopped() {
-                result = self.scrubbed.take();
-            }
-            let mut edit = ui.add(TextEdit::singleline(&mut self.text).id(id));
+            // The scrub handle stands at the end, so the fields of a column begin on one line.
+            let side = ui.spacing().interact_size.y;
+            let free = ui.available_width() - side - ui.spacing().item_spacing.x;
+            let width = free.clamp(side * 2.0, ui.spacing().text_edit_width.max(side * 2.0));
+            let field_edit = TextEdit::singleline(&mut self.text).id(id);
+            let mut edit = ui.add_sized([width, side], field_edit);
             if let Some(label) = label {
                 edit = edit.labelled_by(label);
             }
@@ -265,6 +238,42 @@ impl QuantityInput {
                         }
                     }
                 }
+            }
+            let scrub_name = messages::QUANTITY_SCRUB.text(localize);
+            let (rect, handle) =
+                ui.allocate_exact_size(egui::vec2(side, side), Sense::click_and_drag());
+            controls::scrub_mark(ui, rect, &handle);
+            let handle = handle.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            handle.widget_info(|| WidgetInfo::labeled(Role::SpinButton, true, scrub_name.as_str()));
+            if let Some(base) = self.scrubbed.or(value) {
+                let factor = ui.input(|i| {
+                    if i.modifiers.shift {
+                        0.1
+                    } else if i.modifiers.command {
+                        10.0
+                    } else {
+                        1.0
+                    }
+                });
+                if handle.dragged() {
+                    let dx = f64::from(handle.drag_delta().x);
+                    self.scrubbed = field.scrub(base, dx * factor).or(self.scrubbed);
+                }
+                if handle.has_focus() {
+                    let (up, down) = ui.input_mut(|i| {
+                        (
+                            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                        )
+                    });
+                    let steps = f64::from(u8::from(up)) - f64::from(u8::from(down));
+                    if steps != 0.0 {
+                        result = field.scrub(base, steps);
+                    }
+                }
+            }
+            if handle.drag_stopped() {
+                result = self.scrubbed.take();
             }
         });
         if let Some(error) = &self.error {

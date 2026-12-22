@@ -77,6 +77,9 @@ pub const DRAFT_FILL: u32 = 4;
 /// Mesh instance flag: a glyph of outline text. Its depth is moved toward the eye by the edge
 /// allowance, so it wins over the fills it is drawn on.
 pub const DRAFT_TEXT: u32 = 8;
+/// Mesh instance flag: ground that other faces lie on. Its depth is moved back by the allowance of
+/// masks, so a pavement or a floor in the same plane shows whole.
+pub const GROUND: u32 = 32;
 /// The color of the printable-area outline on sheets.
 pub const MARGIN_COLOR: Color = Color::new(0.5, 0.5, 0.5, 1.0);
 

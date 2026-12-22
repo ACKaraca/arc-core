@@ -235,7 +235,9 @@ Meshes are drawn as indexed, instanced triangles with a base vertex. Normals tra
 cofactor matrix of each instance's linear part; a mesh without normals is shaded with its face
 normal. The phase-0 lighting model is a headlight: the color is the base color times
 `ambient + (1 − ambient) · |n · l|`, where `l` points toward the eye along the view direction and
-`ambient` is a render setting (0.25 by default). Lighting is two-sided; back faces (clockwise in
+`ambient` is a render setting (0.25 by default). `RenderSettings::lighting` set to `Soft` replaces
+it by a soft light: sky from above, a key light over the viewer's left shoulder and a little light
+from the eye, so the faces of a building stay apart and none falls below about half its color. Lighting is two-sided; back faces (clockwise in
 the image) are culled when `cull_back_faces` is set. Items whose instances all have a positive
 determinant are culled by the rasterizer. An item with a mirrored instance (a negative determinant
 reverses the winding on the screen) is drawn with a variant that does not cull in the rasterizer
@@ -297,9 +299,12 @@ view state of overrides, sections and manipulators is described in
 | `ConsistentColors` | unlit base color, depth-written | none |
 | `XRay` | headlight-lit at `xray_opacity` (0.3 by default), blended in item order without depth test or writes | instance color |
 
+Edges are moved toward the eye by a small relative allowance and by one and a half pixels, so a
+face at a slant does not cut its own edge into dots.
+
 Edges are the feature edges of each geometry, extracted once when it is added: boundary edges
 (one face), non-manifold edges (more than two faces) and edges whose two faces meet at more than
-`FEATURE_EDGE_ANGLE` (30 degrees). Vertices at exactly equal positions are welded first, so meshes
+`FEATURE_EDGE_ANGLE` (30 degrees). Seams between touching bodies of one geometry are left out. Vertices at exactly equal positions are welded first, so meshes
 with split normals give the same edges; faces whose normal is zero or not finite are skipped.
 Edges are drawn for every instance from the mesh's own vertex and instance data, as one-pixel
 lines. Silhouette edges are described in [Edge display](#edge-display-core-gpu-017). Feature
@@ -654,6 +659,8 @@ indirect is not implemented; every frame and pick uses the CPU path below.
   a caller injects is read by the thread instead. The viewport's tests inject a clock they advance
   by hand and wake the thread after each advance, and set the settle time to a value no test
   reaches where no settle frame is wanted; no test depends on the elapsed real time.
+- **Software adapters.** On a rasterizer that runs on the CPU a viewport never multisamples, and
+  while the camera moves it draws `ShadedWithEdges` as `Shaded`.
 - **Rest.** A frame drawn at rest is the same before and after a navigation episode (test in
   `tests/adaptive_quality.rs`).
 
@@ -793,6 +800,12 @@ by clips and wipeouts.
   and lines are not ordered on the GPU. Masks and the paper are faces, so the `Wireframe` and
   `HiddenLine` modes do not paint them; drawings are drawn in the `Shaded` or
   `ConsistentColors` mode.
+- **Ink.** Drawings are authored light on dark. `RenderSettings::ink` adapts every line, and the
+  fills and texts of drawings, in the shader: `OnDark` lets the middle tones of lines step back,
+  `OnLight` turns the lightness over and keeps the hue. Faces of the model, masks, the paper and
+  the overlay keep their colors. Switching the theme needs no re-extraction.
+- **Ground.** An instance with the flag `draft::GROUND` has its depth moved back like a mask, so a
+  pavement or a floor in the plane of a terrain shows whole.
 - **Source and sub-object.** Items are keyed by the primitive's source object;
   `DraftExtraction::sub_objects` gives the source, nested path and part of every path of every
   item, and `Scene::path_of` the path of a picked segment, so picking and highlights resolve the

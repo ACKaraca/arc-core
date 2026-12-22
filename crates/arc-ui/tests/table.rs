@@ -851,14 +851,15 @@ fn cell_text_starts_at_the_logical_start_of_its_cell() {
         };
         let bounds = cell(&pass, "r0c1").unwrap().bounds().unwrap();
         let (start, end) = painted_text_span(&full, "r0c1");
+        let pad = f64::from(arc_ui::theme::tokens(&ctx).metrics.padding_x);
         if rtl {
             assert!(
-                (f64::from(end) - (bounds.x1 - 6.0)).abs() < 0.5,
+                (f64::from(end) - (bounds.x1 - pad)).abs() < 0.5,
                 "right to left: the text ends at the cell's right edge"
             );
         } else {
             assert!(
-                (f64::from(start) - (bounds.x0 + 6.0)).abs() < 0.5,
+                (f64::from(start) - (bounds.x0 + pad)).abs() < 0.5,
                 "left to right: the text starts at the cell's left edge"
             );
         }

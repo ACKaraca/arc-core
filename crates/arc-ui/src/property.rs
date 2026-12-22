@@ -14,12 +14,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arc_base::{Dimension, DisplayUnits, Error, ObjectId, Quantity, Result};
 use arc_doc::schema::{Bound, FieldDecl, FieldPath, Value, ValueType};
-use egui::{Checkbox, ComboBox, TextEdit, Ui};
+use egui::{Checkbox, ComboBox, Role, Sense, TextEdit, TextStyle, Ui, WidgetInfo};
 
 use crate::command::{Intent, object_list};
+use crate::controls;
 use crate::error::codes;
 use crate::quantity::{QuantityField, QuantityInput};
 use crate::text::{Localize, messages};
+use crate::theme::tokens;
 
 /// The most objects times fields one model compares.
 pub const MAX_COMPARISONS: usize = 1_000_000;
@@ -207,6 +209,8 @@ pub struct GridContext<'a> {
 pub struct PropertyGrid {
     numbers: BTreeMap<String, QuantityInput>,
     texts: BTreeMap<String, (String, bool)>,
+    /// The categories the user folded away, by aspect.
+    closed: BTreeSet<String>,
 }
 
 fn numeric_field(row: &PropertyRow, context: &GridContext<'_>) -> QuantityField {
@@ -264,6 +268,53 @@ fn read_only_text(row: &PropertyRow, context: &GridContext<'_>) -> String {
     }
 }
 
+/// The share of the width the names take; the values of all rows begin after it, on one line.
+const NAME_SHARE: f32 = 0.4;
+
+/// The name of a row in the column of names, elided with the whole name in a tooltip. An
+/// overridden one is in the accent color, besides the words that say so.
+fn name_cell(ui: &mut Ui, name: &str, overridden: bool) -> egui::Response {
+    let t = tokens(ui);
+    let color = if overridden {
+        t.colors.accent
+    } else {
+        t.colors.text_muted
+    };
+    let size = egui::vec2(ui.available_width() * NAME_SHARE, t.metrics.row_height);
+    let rtl = ui.layout().prefer_right_to_left();
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let start = rect.shrink2(egui::vec2(t.metrics.padding_x, 0.0));
+    let font = TextStyle::Body.resolve(ui.style());
+    let galley = controls::elided(ui.painter(), name, font, color, start.width());
+    let elided = galley.elided;
+    controls::text_at_start(ui.painter(), start, galley, rtl);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+    if elided {
+        response.on_hover_text(name)
+    } else {
+        response
+    }
+}
+
+/// A value the user cannot change here: text on the panel, without a field around it.
+fn value_label(ui: &mut Ui, text: &str) -> egui::Response {
+    let t = tokens(ui);
+    let size = egui::vec2(ui.available_width(), t.metrics.row_height);
+    let rtl = ui.layout().prefer_right_to_left();
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let start = rect.shrink2(egui::vec2(t.metrics.padding_x, 0.0));
+    let font = TextStyle::Body.resolve(ui.style());
+    let galley = controls::elided(ui.painter(), text, font, t.colors.text, start.width());
+    let elided = galley.elided;
+    controls::text_at_start(ui.painter(), start, galley, rtl);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    if elided {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
+}
+
 impl PropertyGrid {
     /// Draws `model` by category and returns the intent of a committed edit. Text and numbers
     /// commit on Enter or when the field loses focus with a changed, valid text; a check box or
@@ -285,7 +336,18 @@ impl PropertyGrid {
         self.texts.retain(|k, _| keys.contains(k));
         let mut intent = None;
         for category in &model.categories {
-            ui.strong((context.label)(&category.aspect));
+            let mut open = !self.closed.contains(&category.aspect);
+            let title = (context.label)(&category.aspect);
+            if controls::section_header(ui, &title, Some(&mut open)).clicked() {
+                if open {
+                    self.closed.remove(&category.aspect);
+                } else {
+                    self.closed.insert(category.aspect.clone());
+                }
+            }
+            if !open {
+                continue;
+            }
             for row in &category.rows {
                 if let Some(value) = self.row(ui, row, context) {
                     intent = Some(model.edit(context.edit_command, row, &value));
@@ -295,6 +357,7 @@ impl PropertyGrid {
         intent
     }
 
+    #[allow(clippy::too_many_lines, reason = "one editor per value type")]
     fn row(&mut self, ui: &mut Ui, row: &PropertyRow, context: &GridContext<'_>) -> Option<Value> {
         let key = row.path.to_string();
         let id = ui.make_persistent_id(("arc-property", &key));
@@ -307,11 +370,11 @@ impl PropertyGrid {
             );
         }
         ui.horizontal(|ui| {
-            let label = ui.label(name.as_str());
+            let label = name_cell(ui, &name, row.overridden);
+            ui.spacing_mut().text_edit_width = ui.available_width();
             if row.read_only {
                 let text = read_only_text(row, context);
-                ui.add_enabled(false, TextEdit::singleline(&mut text.as_str()))
-                    .labelled_by(label.id);
+                value_label(ui, &text).labelled_by(label.id);
                 return None;
             }
             match &row.value_type {
@@ -333,6 +396,9 @@ impl PropertyGrid {
                     };
                     let mut chosen = None;
                     let combo = ComboBox::from_id_salt(id)
+                        .width(ui.available_width())
+                        .truncate()
+                        .icon(controls::combo_mark)
                         .selected_text(current.unwrap_or_default())
                         .show_ui(ui, |ui| {
                             for variant in variants {
@@ -414,8 +480,7 @@ impl PropertyGrid {
     ) -> Option<Value> {
         let Shown::Value(Value::Point3(at)) = &row.shown else {
             let text = shown_text(&row.shown, context.localize);
-            ui.add_enabled(false, TextEdit::singleline(&mut text.as_str()))
-                .labelled_by(label);
+            value_label(ui, &text).labelled_by(label);
             return None;
         };
         let mut field = QuantityField::new(

@@ -9,6 +9,7 @@ struct View {
     edge_color: vec4<f32>,
     highlight: vec4<f32>,
     codes: vec4<u32>,
+    background: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -35,5 +36,7 @@ fn vs_main(in: FillIn) -> FillOut {
 
 @fragment
 fn fs_main(in: FillOut) -> @location(0) vec4<f32> {
-    return in.color;
+    // As for lines: over a transparent background the color is made for display values.
+    let dim = select(1.0, pow(in.color.a, 1.2), view.background.a < 0.5);
+    return vec4<f32>(in.color.rgb * dim, in.color.a);
 }

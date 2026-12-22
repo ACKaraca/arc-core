@@ -124,6 +124,32 @@ impl ShadingMode {
     }
 }
 
+/// How lit faces are lit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Lighting {
+    /// One light at the eye over the ambient term [`RenderSettings::ambient`].
+    #[default]
+    Headlight,
+    /// A soft light from the sky, a key light over the viewer's left shoulder and a little light
+    /// from the eye: the faces of a building stay apart in every view, and none is dark.
+    Soft,
+}
+
+/// What the colors of drawings are adapted to: every line, and the fills and texts of drawings
+/// ([`crate::draft::DRAFT_FILL`], [`crate::draft::DRAFT_TEXT`]). They are authored light on
+/// dark. The faces of the model and the overlay keep their colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Ink {
+    /// Colors as authored.
+    #[default]
+    Authored,
+    /// A dark background: the middle tones of lines step back behind the light ones.
+    OnDark,
+    /// A light background: the lightness is turned over and the hue kept, so what is light on
+    /// dark is dark on light.
+    OnLight,
+}
+
 /// The settings of one rendering.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
@@ -134,9 +160,14 @@ pub struct RenderSettings {
     pub cull_back_faces: bool,
     /// Whether line edges are antialiased by coverage.
     pub line_smoothing: bool,
-    /// The background color.
+    /// The background color, also of what masks out in a drawing. With an alpha below 1 the
+    /// image is premultiplied: a transparent background adds nothing to what is under the image.
     pub background: Color,
-    /// The ambient term of the headlight model, in [0, 1].
+    /// How lit faces are lit.
+    pub lighting: Lighting,
+    /// What the colors of drawings are adapted to.
+    pub ink: Ink,
+    /// The ambient term of [`Lighting::Headlight`], in [0, 1].
     pub ambient: f32,
     /// Model units per paper millimetre, for paper widths; positive.
     pub plot_scale: f64,
@@ -187,6 +218,8 @@ impl RenderSettings {
         cull_back_faces: false,
         line_smoothing: true,
         background: Color::BLACK,
+        lighting: Lighting::Headlight,
+        ink: Ink::Authored,
         ambient: 0.25,
         plot_scale: 1.0,
         mode: ShadingMode::Shaded,
@@ -407,7 +440,8 @@ struct ViewUniform {
     codes: [u32; 4],
     background: [f32; 4],
     paper: [f32; 4],
-    /// x: lineweight display; y: pixels per item unit at clip w = 1; z: perspective.
+    /// x: lineweight display; y: pixels per item unit at clip w = 1; z: perspective;
+    /// w: the ink.
     draft: [f32; 4],
     section: SectionUniform,
     /// x: two-pass transparency; y: identifier pass; z: the object style is in use.
@@ -659,10 +693,10 @@ impl Renderer {
             ],
             viewport: [viewport.0 as f32, viewport.1 as f32, paper, smoothing],
             shading: [
-                if mode == ShadingMode::ConsistentColors {
-                    0.0
-                } else {
-                    1.0
+                match (mode, settings.lighting) {
+                    (ShadingMode::ConsistentColors, _) => 0.0,
+                    (_, Lighting::Headlight) => 1.0,
+                    (_, Lighting::Soft) => 2.0,
                 },
                 if mode == ShadingMode::XRay {
                     settings.xray_opacity
@@ -688,7 +722,11 @@ impl Renderer {
                     frame.projection(),
                     Projection::Perspective { .. }
                 ))),
-                0.0,
+                match settings.ink {
+                    Ink::Authored => 0.0,
+                    Ink::OnDark => 1.0,
+                    Ink::OnLight => 2.0,
+                },
             ],
             section: SectionUniform::NONE,
             over: [0.0; 4],
@@ -981,9 +1019,9 @@ impl Renderer {
                     view,
                     resolve_target,
                     wgpu::Color {
-                        r: f64::from(b.r),
-                        g: f64::from(b.g),
-                        b: f64::from(b.b),
+                        r: f64::from(b.r * b.a),
+                        g: f64::from(b.g * b.a),
+                        b: f64::from(b.b * b.a),
                         a: f64::from(b.a),
                     },
                 ))],

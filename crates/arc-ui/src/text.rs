@@ -245,6 +245,10 @@ pub mod messages {
     pub const DOCK_CLOSE: Message = Message {
         message_id: "ui-dock-close",
     };
+    /// The control that lists the tabs a strip has no room for.
+    pub const DOCK_MORE: Message = Message {
+        message_id: "ui-dock-more",
+    };
     /// The command line's label while no command is active.
     pub const COMMAND_LINE: Message = Message {
         message_id: "ui-command-line",
@@ -348,6 +352,10 @@ pub mod messages {
     /// The name of a view cube corner, with the face names `first`, `second` and `third`.
     pub const VIEW_CORNER: Message = Message {
         message_id: "ui-view-cube-corner",
+    };
+    /// The control beside the view cube that shows the whole model again.
+    pub const VIEW_HOME: Message = Message {
+        message_id: "ui-view-cube-home",
     };
     /// The accessible name of a table.
     pub const TABLE: Message = Message {
@@ -618,6 +626,7 @@ pub(crate) mod tests {
             messages::PROGRESS_CANCEL,
             messages::DOCK_SEPARATOR,
             messages::DOCK_CLOSE,
+            messages::DOCK_MORE,
             messages::COMMAND_LINE,
             messages::PROPERTY_MIXED,
             messages::PROPERTY_OVERRIDDEN,
@@ -644,6 +653,7 @@ pub(crate) mod tests {
             messages::VIEW_RIGHT,
             messages::VIEW_EDGE,
             messages::VIEW_CORNER,
+            messages::VIEW_HOME,
             messages::TABLE,
             messages::TABLE_SORTED,
             messages::TABLE_SORTED_KEY,

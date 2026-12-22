@@ -4,8 +4,10 @@
 
 use arc_base::error::Value;
 use arc_doc::package::recovery::Orphan;
+use arc_ui::controls::{self, hairline};
 use arc_ui::egui::{self, Ui};
-use arc_ui::{Localize, Message, resolve};
+use arc_ui::theme::tokens;
+use arc_ui::{Icons, Localize, Message, fonts, resolve};
 
 use crate::application::{Banner, Comparison, Tab, TabId};
 
@@ -117,6 +119,7 @@ fn name(orphan: &Orphan, localize: &dyn Localize) -> String {
 }
 
 fn comparison(ui: &mut Ui, c: &Comparison, localize: &dyn Localize) {
+    ui.visuals_mut().override_text_color = Some(tokens(ui).colors.text_muted);
     match &c.base {
         Some(path) => {
             let path = path.display().to_string();
@@ -156,10 +159,12 @@ pub fn recovery(
     if entries.is_empty() {
         return;
     }
-    egui::Modal::new(egui::Id::unique("arc-app-recovery")).show(ui.ctx(), |ui| {
+    let t = tokens(ui);
+    dialog(ui, "arc-app-recovery").show(ui.ctx(), |ui| {
+        ui.set_width(t.metrics.row_height * 20.0);
         ui.heading(TITLE.text(localize));
         egui::ScrollArea::vertical()
-            .max_height(400.0)
+            .max_height(t.metrics.row_height * 16.0)
             .show(ui, |ui| {
                 for (at, entry) in entries.iter().enumerate() {
                     ui.separator();
@@ -172,12 +177,13 @@ pub fn recovery(
                             ("records", count(o.records)),
                         ],
                     );
-                    ui.label(text);
+                    ui.label(fonts::title(text));
                     ui.horizontal(|ui| {
                         if o.problem.is_some() {
                             ui.label(UNREADABLE.text(localize));
                         } else {
-                            if ui.button(RECOVER.text(localize)).clicked() {
+                            let recover = controls::primary_button(RECOVER.text(localize));
+                            if ui.add(recover).clicked() {
                                 choices.push(Choice::Recover(at));
                             }
                             if ui.button(COMPARE.text(localize)).clicked() {
@@ -189,15 +195,34 @@ pub fn recovery(
                         }
                     });
                     if let Some(c) = &entry.comparison {
-                        comparison(ui, c, localize);
+                        ui.scope(|ui| comparison(ui, c, localize));
                     }
                 }
             });
         ui.separator();
-        if ui.button(LATER.text(localize)).clicked() {
-            choices.push(Choice::Later);
-        }
+        ends_row(ui, |ui| {
+            if ui.button(LATER.text(localize)).clicked() {
+                choices.push(Choice::Later);
+            }
+        });
     });
+}
+
+/// A dialog of the shell, with more room around its text than a menu or a panel has.
+fn dialog(ui: &Ui, name: &str) -> egui::Modal {
+    let margin = egui::Margin::from(tokens(ui).metrics.margin * 2.0);
+    egui::Modal::new(egui::Id::unique(name))
+        .frame(egui::Frame::popup(ui.style()).inner_margin(margin))
+}
+
+/// The answers of a dialog in a row at its logical end; the first one added stands last.
+fn ends_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let height = tokens(ui).metrics.row_height;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add,
+    );
 }
 
 fn banner_text(banner: &Banner, localize: &dyn Localize) -> String {
@@ -209,40 +234,84 @@ fn banner_text(banner: &Banner, localize: &dyn Localize) -> String {
     resolve(localize, banner.message_id, &args)
 }
 
-/// Draws the banners of `tab` in a strip at the top of the frame; nothing without banners.
-pub fn banners(ui: &mut Ui, tab: &Tab, localize: &dyn Localize, choices: &mut Vec<Choice>) {
+/// Draws the banners of `tab` in quiet strips at the top of the frame, each with an icon and at most
+/// one action at its end; nothing without banners.
+pub fn banners(
+    ui: &mut Ui,
+    tab: &Tab,
+    icons: Option<&Icons>,
+    localize: &dyn Localize,
+    choices: &mut Vec<Choice>,
+) {
     if tab.banners().is_empty() {
         return;
     }
-    egui::Panel::top("arc-app-banners").show(ui, |ui| {
+    let t = tokens(ui);
+    let m = &t.metrics;
+    let frame = egui::Frame::new()
+        .fill(t.colors.surface)
+        .inner_margin(egui::vec2(m.margin, m.spacing));
+    let strip = egui::Panel::top("arc-app-banners")
+        .frame(frame)
+        .show_separator_line(false);
+    let shown = strip.show(ui, |ui| {
         for banner in tab.banners() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(banner_text(banner, localize));
-                if matches!(banner.message_id, STALE_LOCK | STALE_LOCK_ANONYMOUS)
-                    && ui.button(TAKE_OVER.text(localize)).clicked()
+            // An edit lock is a state the user works around; the rest needs attention.
+            let (icon, color) = if banner.message_id.contains("lock") {
+                ("lock", t.colors.text_muted)
+            } else {
+                ("warning", t.colors.warning)
+            };
+            let take_over = matches!(banner.message_id, STALE_LOCK | STALE_LOCK_ANONYMOUS);
+            ui.horizontal(|ui| {
+                ui.set_min_height(m.row_height);
+                if let Some(image) =
+                    icons.and_then(|i| i.image(icon, egui::Vec2::splat(m.icon), color))
                 {
-                    choices.push(Choice::TakeOver(tab.id()));
+                    ui.add(image);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if take_over && ui.button(TAKE_OVER.text(localize)).clicked() {
+                        choices.push(Choice::TakeOver(tab.id()));
+                    }
+                    let text = banner_text(banner, localize);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                });
             });
         }
     });
+    let rect = shown.response.rect;
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - m.stroke * 0.5, hairline(&t));
 }
 
 /// Draws the question about closing the document `name` with unsaved changes as a modal: Save,
 /// Discard or Cancel (Escape cancels). The shell asks it when the platform has no native dialog.
 pub fn close_question(ui: &Ui, name: &str, localize: &dyn Localize, choices: &mut Vec<Choice>) {
     use crate::application::CloseAnswer;
-    let modal = egui::Modal::new(egui::Id::unique("arc-app-close")).show(ui.ctx(), |ui| {
+    let modal = dialog(ui, "arc-app-close").show(ui.ctx(), |ui| {
+        let m = tokens(ui).metrics;
+        ui.set_width(m.row_height * 16.0);
         ui.heading(name);
+        ui.add_space(m.spacing);
         ui.label(UNSAVED.text(localize));
-        ui.separator();
-        ui.horizontal(|ui| {
-            for (message, answer) in [
-                (CLOSE_SAVE, CloseAnswer::Save),
-                (CLOSE_DISCARD, CloseAnswer::Discard),
-                (CLOSE_CANCEL, CloseAnswer::Cancel),
+        ui.add_space(m.margin);
+        ends_row(ui, |ui| {
+            let save = controls::primary_button(CLOSE_SAVE.text(localize));
+            for (button, answer) in [
+                (save, CloseAnswer::Save),
+                (
+                    egui::Button::new(CLOSE_DISCARD.text(localize)),
+                    CloseAnswer::Discard,
+                ),
+                (
+                    egui::Button::new(CLOSE_CANCEL.text(localize)),
+                    CloseAnswer::Cancel,
+                ),
             ] {
-                if ui.button(message.text(localize)).clicked() {
+                if ui.add(button).clicked() {
                     choices.push(Choice::Close(answer));
                 }
             }

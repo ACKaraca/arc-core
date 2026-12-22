@@ -16,15 +16,17 @@
 //! the given weight.
 
 use egui::{
-    Button, Color32, Key, Modifiers, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
+    Button, Color32, Key, Modifiers, Role, ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2,
     WidgetInfo, pos2, vec2,
 };
 
 use arc_base::error::Value;
 use arc_base::{Error, Result};
 
+use crate::controls;
 use crate::error::codes;
 use crate::text::{Direction, Localize, Message, matches_filter, messages, resolve};
+use crate::theme::{Theme, tokens};
 
 /// The most entries a picker offers; a longer list is checked with [`StylePicker::check`].
 pub const MAX_ENTRIES: usize = 4_096;
@@ -265,6 +267,7 @@ impl StylePicker {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one popup with its keys and rows")]
     fn dropdown(
         &mut self,
         ui: &mut Ui,
@@ -298,10 +301,7 @@ impl StylePicker {
         let direction = Direction::of_language(&self.language);
         let mut changed = false;
         direction.row(ui, false, |ui| {
-            let label = ui.label(filter_label);
-            let edit = ui
-                .add(TextEdit::singleline(&mut self.filter))
-                .labelled_by(label.id);
+            let edit = controls::search_field(ui, &mut self.filter, &filter_label);
             if self.focus_filter {
                 edit.request_focus();
                 self.focus_filter = false;
@@ -325,30 +325,60 @@ impl StylePicker {
         {
             chosen = Some(row_id(row, entries));
         }
+        let t = tokens(ui);
+        let rtl = direction.is_right_to_left();
         let height = ui.spacing().interact_size.y;
+        let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
         ScrollArea::vertical()
-            .max_height(240.0)
+            .max_height(height * 10.0)
             .auto_shrink([false, true])
             .show_rows(ui, height, rows.len(), |ui, range| {
+                let body = TextStyle::Body.resolve(ui.style());
                 for index in range {
                     let Some(row) = rows.get(index) else { continue };
                     if let Row::Heading(text) = row {
-                        direction.row(ui, false, |ui| {
-                            ui.weak(text.as_str());
-                        });
+                        let (rect, head) = controls::list_row(ui, false, Sense::hover());
+                        head.widget_info(|| WidgetInfo::labeled(Role::Label, true, text.as_str()));
+                        let font = TextStyle::Small.resolve(ui.style());
+                        let color = t.colors.text_muted;
+                        let galley =
+                            controls::elided(ui.painter(), text, font, color, rect.width());
+                        controls::text_at_start(ui.painter(), rect, galley, rtl);
                         continue;
                     }
                     let (name, preview) = row_text(row, entries, localize);
                     let highlighted = choices.get(self.highlight) == Some(&index);
-                    direction.row(ui, false, |ui| {
-                        draw_preview(ui, &preview);
-                        let response = ui.selectable_label(highlighted, name);
-                        if response.clicked() {
-                            chosen = Some(row_id(row, entries));
-                        }
+                    let (rect, response) = controls::list_row(ui, highlighted, Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::selected(Role::Button, true, highlighted, name.as_str())
                     });
+                    let mut text = rect;
+                    if !matches!(preview, Preview::None) {
+                        let size = preview_size(&t);
+                        let left = if rtl {
+                            text.max.x -= size.x + t.metrics.margin;
+                            rect.right() - size.x
+                        } else {
+                            text.min.x += size.x + t.metrics.margin;
+                            rect.left()
+                        };
+                        let at = pos2(left, rect.center().y - size.y * 0.5);
+                        paint_preview(ui, egui::Rect::from_min_size(at, size), &preview);
+                    }
+                    let galley = controls::elided(
+                        ui.painter(),
+                        name.as_str(),
+                        body.clone(),
+                        t.colors.text,
+                        text.width(),
+                    );
+                    controls::text_at_start(ui.painter(), text, galley, rtl);
+                    if response.clicked() {
+                        chosen = Some(row_id(row, entries));
+                    }
                 }
             });
+        ui.spacing_mut().item_spacing.y = gap;
         if chosen.is_some() {
             self.filter.clear();
         }
@@ -460,14 +490,28 @@ pub fn stroke_width(millimeters: f32) -> f32 {
 }
 
 fn draw_preview(ui: &mut Ui, preview: &Preview) {
-    let size: Vec2 = vec2(48.0, 14.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !matches!(preview, Preview::None) {
+        let (rect, _) = ui.allocate_exact_size(preview_size(&tokens(ui)), Sense::hover());
+        paint_preview(ui, rect, preview);
+    }
+}
+
+/// The size of a preview: wide enough for a dash pattern, lower than a row.
+fn preview_size(t: &Theme) -> Vec2 {
+    vec2(t.metrics.icon * 2.5, t.metrics.icon * 0.75)
+}
+
+fn paint_preview(ui: &Ui, rect: egui::Rect, preview: &Preview) {
     let ink = ui.visuals().text_color();
     let painter = ui.painter();
     match preview {
         Preview::None => {}
         Preview::Color(color) => {
-            painter.rect_filled(rect, 2.0, *color);
+            let t = tokens(ui);
+            // The outline keeps a swatch in the color of the panel visible.
+            let line = Stroke::new(t.metrics.stroke, t.colors.border);
+            let radius = t.metrics.radius_small;
+            painter.rect(rect, radius, *color, line, egui::StrokeKind::Inside);
         }
         Preview::Dash(pattern) => {
             let y = rect.center().y;

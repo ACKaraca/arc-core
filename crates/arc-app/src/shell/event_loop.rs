@@ -35,6 +35,8 @@ use crate::single_instance::SingleInstance;
 
 /// How often a running instance looks for the files other starts forward.
 const FORWARD_POLL: Duration = Duration::from_millis(250);
+/// The longest wait for a redraw that no input asks for.
+const MAX_WAKE: Duration = Duration::from_secs(60);
 use crate::window_state::{Monitor, Placement, WindowStates, rescale};
 
 /// The identifier of the main window in the window-state file.
@@ -58,6 +60,9 @@ pub struct Startup {
     pub files: Option<UserFiles>,
     /// The operating system's locale list, for `ui.language` = `system`.
     pub os_locales: Vec<String>,
+    /// What went wrong before the window opened, such as a file named on the command line that did
+    /// not open; the window tells it.
+    pub problems: Vec<Error>,
     /// The log directory: the subscriber is installed from the log settings once the user
     /// settings are loaded. `None` installs none.
     pub log_dir: Option<PathBuf>,
@@ -93,6 +98,9 @@ pub fn run(startup: Startup) -> Result<()> {
     let mut app = startup.app;
     let mut shell = Shell::new(&app, startup.config, Some(startup.gpu.clone()));
     shell.start(&mut app, startup.files);
+    for problem in startup.problems {
+        shell.report(&app, problem);
+    }
     if let Some(dir) = startup.log_dir {
         match super::install_logging(&app, dir) {
             Ok(ring) => shell.set_log_ring(ring),
@@ -145,6 +153,8 @@ struct Open {
     textures: BTreeMap<TabId, Registered>,
     /// The scale factor before the latest change.
     scale: f64,
+    /// When the window draws again without any input: a tooltip that is due, a blinking caret.
+    wake: Option<Instant>,
 }
 
 struct Handler {
@@ -258,9 +268,7 @@ impl Handler {
         config.format = format;
         surface.configure(self.gpu.device(), &config);
         let ctx = egui::Context::default();
-        if let Some((_, font)) = platform::system_font() {
-            platform::install_font(&ctx, font);
-        }
+        platform::install_fonts(&ctx);
         #[allow(clippy::cast_possible_truncation, reason = "a scale factor")]
         let scale = window.scale_factor() as f32;
         let max_side = usize::try_from(self.gpu.device().limits().max_texture_dimension_2d).ok();
@@ -291,6 +299,7 @@ impl Handler {
             renderer,
             textures: BTreeMap::new(),
             scale,
+            wake: None,
         })
     }
 
@@ -514,14 +523,14 @@ impl Handler {
         }
         // Every delta was applied above; dropping applied deltas uncleared is a fault in egui.
         full.textures_delta.clear();
-        if out.busy
-            || full
-                .viewport_output
-                .values()
-                .any(|v| v.repaint_delay.is_zero())
-        {
+        let delay = full.viewport_output.values().map(|v| v.repaint_delay).min();
+        if out.busy || delay.is_some_and(|d| d.is_zero()) {
             w.window.request_redraw();
         }
+        // An endless delay, which no point in time reaches, wakes nothing.
+        w.wake = delay
+            .filter(|d| *d <= MAX_WAKE)
+            .and_then(|d| Instant::now().checked_add(d));
         self.after_frame(event_loop, out.settings_changed, &out.requests);
     }
 
@@ -687,11 +696,23 @@ impl ApplicationHandler for Handler {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.receive_forwarded();
         self.apply_automation();
+        let now = Instant::now();
+        let mut next = self.instance.as_ref().map(|_| now + FORWARD_POLL);
+        for w in self.window.iter_mut().chain(&mut self.floating) {
+            match w.wake {
+                Some(at) if at <= now => {
+                    w.wake = None;
+                    w.window.request_redraw();
+                }
+                Some(at) => next = Some(next.map_or(at, |n| n.min(at))),
+                None => {}
+            }
+        }
         if self.shell.busy() {
             self.request_redraw_all();
             event_loop.set_control_flow(ControlFlow::Poll);
-        } else if self.instance.is_some() {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FORWARD_POLL));
+        } else if let Some(at) = next {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(at));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }

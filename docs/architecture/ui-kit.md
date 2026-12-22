@@ -49,8 +49,19 @@ upstream crates are used unmodified, and any fork carries a patch ledger with re
 ## Theming and density
 
 - Themes are **token sets**: colors (surfaces, text, accents, states, viewport backgrounds, selection
-  and pre-selection), spacing, corner radii, font sizes and icon sizes, defined in data files.
-  Widgets use tokens only, never literal colors.
+  and pre-selection), spacing, corner radii, font sizes and icon sizes. Widgets use tokens only,
+  never literal colors.
+- **Three surface levels** and the viewport: `chrome` for the application frame (title and menu row,
+  ribbon tabs, status bar), `surface` for panels and the ribbon body, `surface_raised` with a soft
+  shadow for what floats (menus, popups, windows, notifications). Regions are divided by
+  `separator` hairlines, never boxed; `border` outlines controls only.
+- **One accent**, used for the active tab's line, the primary action, selection, focus and progress.
+  Everything else is neutral. Its shades are one constant per theme.
+- **States**: every control shows rest, hover, pressed, selected (`accent_subtle` fill with an accent
+  mark), disabled and keyboard focus (a ring in `focus`).
+- **Type**: one bundled family in two weights and a monospaced companion. Hierarchy comes from
+  weight and muted color; sizes are caption 11, body 13 and heading 15. No case transforms.
+- Spacing follows a 4-point grid; rows and controls are 24 points high, tabs and headers 28.
 - Shipped themes: light, dark, and high-contrast light and dark. Every theme passes the contrast
   checks below.
 - **Density** settings (compact, standard, comfortable) scale spacing and row heights; **UI scale**

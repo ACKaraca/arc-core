@@ -3,10 +3,14 @@
 //! sends typing outside a text field to the command line. The decisions are pure functions so
 //! tests run them without a window; the drawing is thin.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arc_base::error::Value;
+use arc_ui::controls::{self, hairline};
 use arc_ui::egui::{self, Ui};
+use arc_ui::fonts;
+use arc_ui::theme::tokens;
 use arc_ui::{
     Axis, Colors, Dock, DockLayout, Icons, Intent, LineAction, Localize, Message, Side, Target,
     resolve,
@@ -17,7 +21,7 @@ use super::Action;
 use crate::application::{Application, TabId};
 
 /// A shell-side action of a toolbar item or of the View menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ShellAction {
     /// Frames the camera on everything drawn.
     ZoomExtents,
@@ -31,6 +35,26 @@ pub enum ShellAction {
     ActivateTab(TabId),
     /// Closes a document tab, asking about unsaved changes.
     CloseTab(TabId),
+    /// Creates a document and carries out the intent on it once it is shown.
+    NewWith(Intent),
+    /// Pins a file of the recent list (`true`) or lets it go again.
+    PinRecent(PathBuf, bool),
+    /// Takes a file off the recent list; the file stays.
+    ForgetRecent(PathBuf),
+}
+
+/// A command of the product on the start screen, beside New and Open: it creates a document and
+/// carries out `intent` on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartItem {
+    /// The label's message identifier.
+    pub label: String,
+    /// The message identifier of what it does.
+    pub description: String,
+    /// The icon name.
+    pub icon: String,
+    /// What the new document starts with.
+    pub intent: Intent,
 }
 
 /// The options of a choice list of the toolbar and the entry shown as current.
@@ -132,9 +156,9 @@ impl std::fmt::Debug for ToolItem {
 /// How an icon button is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// A 32 point icon above a centered label (two lines at most), 64 points wide.
+    /// The large icon above a centered label (two lines at most).
     Large,
-    /// A 16 point icon left of the label; consecutive small buttons stack three to a column.
+    /// The small icon left of the label; consecutive small buttons stack three to a column.
     Small,
 }
 
@@ -160,12 +184,53 @@ impl std::fmt::Debug for ContextProbe {
     }
 }
 
+/// A text of the status bar. With `choices` it is a control that opens them as a list.
+#[derive(Clone)]
+pub struct StatusItem {
+    /// The text.
+    pub text: String,
+    /// What the control does, as the tooltip.
+    pub hint: Option<String>,
+    /// Reads the entries of the list when it opens.
+    pub choices: Option<Arc<ChoicesFn>>,
+}
+
+/// The function that reads the entries of a [`StatusItem`].
+pub type ChoicesFn = dyn Fn() -> Vec<StatusChoice> + Send + Sync;
+
+/// An entry of the list a [`StatusItem`] opens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusChoice {
+    /// The label.
+    pub label: String,
+    /// It is the one in effect.
+    pub current: bool,
+    /// What choosing it does.
+    pub intent: Intent,
+}
+
+impl From<String> for StatusItem {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            hint: None,
+            choices: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for StatusItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StatusItem({})", self.text)
+    }
+}
+
 /// Reads status texts of the active tab, drawn right-aligned in the status bar.
 #[derive(Clone)]
 pub struct StatusProbe(pub Arc<StatusFn>);
 
 /// The function of a [`StatusProbe`].
-pub type StatusFn = dyn Fn(&Application, TabId, &dyn Localize) -> Vec<String> + Send + Sync;
+pub type StatusFn = dyn Fn(&Application, TabId, &dyn Localize) -> Vec<StatusItem> + Send + Sync;
 
 impl std::fmt::Debug for StatusProbe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -351,6 +416,10 @@ pub fn wants_command_line(
     })
 }
 
+/// The share of the window a panel gets that the default layout does not place: enough to work in
+/// beside a view that stays usable.
+const UNPLACED_SHARE: f32 = 0.3;
+
 /// Where a closed panel comes back: with a group-mate that is shown, else beside the shown
 /// part of the product's default layout it was next to, else on the right. Returns the target and
 /// the share the panel's side of the new split gets, taken from the default layout.
@@ -362,7 +431,7 @@ pub fn reopen_target(
 ) -> (Target, Option<f32>) {
     match locate(default.root(), panel, present, true) {
         Some((Some(found), share)) => (found, share),
-        _ => (Target::Root { side: Side::Right }, None),
+        _ => (Target::Root { side: Side::Right }, Some(UNPLACED_SHARE)),
     }
 }
 
@@ -520,6 +589,15 @@ const STATUS_CURSOR: Message = Message {
 const STATUS_NO_CURSOR: Message = Message {
     message_id: "app-status-no-cursor",
 };
+const STATUS_WORKING: Message = Message {
+    message_id: "app-status-working",
+};
+const RIBBON_FOLD: Message = Message {
+    message_id: "app-ribbon-fold",
+};
+const RIBBON_UNFOLD: Message = Message {
+    message_id: "app-ribbon-unfold",
+};
 
 /// Draws the View menu into the menu bar `ui`: a check mark per panel (clicking toggles it),
 /// zoom to the extents and the layout reset. Returns what the user chose.
@@ -611,8 +689,14 @@ pub struct ChromeFrame<'a> {
     pub toggles: &'a [ToggleView],
     /// The cursor text of the status bar.
     pub cursor: &'a str,
+    /// The pointer is over a drawing, so `cursor` holds coordinates and no placeholder.
+    pub pointing: bool,
     /// The status texts of the product, right-aligned in the status bar.
-    pub status_text: &'a [String],
+    pub status_text: &'a [StatusItem],
+    /// The running command and its keys, shown in the middle of the status bar.
+    pub hint: Option<&'a str>,
+    /// Work goes on in the background: the status bar says so.
+    pub working: bool,
     /// The command tabs; they replace the flat toolbar strip when present.
     pub commands: Option<&'a CommandBarView>,
     /// The quick access items, drawn in the menu bar row.
@@ -623,50 +707,95 @@ pub struct ChromeFrame<'a> {
     pub localize: &'a dyn Localize,
 }
 
-/// Draws the menu bar (with the View menu), the toolbar strip and the status bar around the
-/// dock; what the user chose becomes actions.
+/// The frame of a strip of the window chrome: the chrome level with a margin at both ends.
+fn strip(ui: &Ui) -> egui::Frame {
+    let t = tokens(ui);
+    egui::Frame::new()
+        .fill(t.colors.chrome)
+        .inner_margin(egui::vec2(t.metrics.margin, 0.0))
+}
+
+/// Draws the title row (menus, quick access and document tabs), the command tabs or the toolbar
+/// strip, and the status bar around the dock; what the user chose becomes actions.
 pub fn show_frame(ui: &mut Ui, frame: &ChromeFrame<'_>, actions: &mut Vec<Action>) {
-    egui::Panel::top("arc-app-menu").show(ui, |ui| {
-        let (intent, (chosen, quick)) = arc_ui::menu::show_menu_bar_with(ui, frame.entries, |ui| {
-            let chosen = view_menu(ui, frame.rows, frame.localize);
-            let mut quick = None;
-            for view in frame.quick {
-                draw_view(ui, view, &frame.look, true, &mut quick);
-            }
-            (chosen, quick)
+    let t = tokens(ui);
+    let title = strip(ui).inner_margin(egui::vec2(t.metrics.margin, t.metrics.spacing));
+    egui::Panel::top("arc-app-menu")
+        .frame(title)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            let (intent, (chosen, quick, tab)) =
+                arc_ui::menu::show_menu_bar_with(ui, frame.entries, |ui| {
+                    let chosen = view_menu(ui, frame.rows, frame.localize);
+                    let mut quick = None;
+                    if !frame.quick.is_empty() {
+                        gap_line(ui);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for view in frame.quick {
+                            draw_view(ui, view, &frame.look, true, &mut quick);
+                        }
+                    }
+                    let mut tab = None;
+                    if !frame.tabs.is_empty() {
+                        gap_line(ui);
+                        tab = show_tabs(ui, frame.tabs, frame.localize);
+                    }
+                    (chosen, quick, tab)
+                });
+            actions.extend(intent.map(Action::Start));
+            actions.extend(chosen.map(Action::Shell));
+            actions.extend(tab.map(Action::Shell));
+            push_reply(quick, actions);
         });
-        actions.extend(intent.map(Action::Start));
-        actions.extend(chosen.map(Action::Shell));
-        push_reply(quick, actions);
-    });
     if let Some(bar) = frame.commands {
-        let fill = frame.look.colors.surface_raised;
         egui::Panel::top("arc-app-commands")
-            .frame(
-                egui::Frame::new()
-                    .fill(fill)
-                    .inner_margin(egui::Margin::symmetric(8, 4)),
-            )
+            .frame(egui::Frame::new().fill(t.colors.surface))
+            .show_separator_line(false)
             .show(ui, |ui| {
-                push_reply(show_commands(ui, bar, &frame.look), actions)
+                push_reply(show_commands(ui, bar, &frame.look, frame.localize), actions);
+                bottom_line(ui);
             });
     } else if !frame.tools.is_empty() {
-        egui::Panel::top("arc-app-tools").show(ui, |ui| {
-            push_reply(show_tools(ui, frame.tools, &frame.look), actions);
-        });
+        egui::Panel::top("arc-app-tools")
+            .frame(
+                egui::Frame::new()
+                    .fill(t.colors.surface)
+                    .inner_margin(egui::Margin::from(t.metrics.spacing)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                push_reply(show_tools(ui, frame.tools, &frame.look), actions);
+            });
     }
-    if !frame.tabs.is_empty() {
-        egui::Panel::top("arc-app-tabs").show(ui, |ui| {
-            if let Some(action) = show_tabs(ui, frame.tabs, frame.localize) {
-                actions.push(Action::Shell(action));
+    let status = strip(ui);
+    egui::Panel::bottom("arc-app-status")
+        .frame(status)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            let line = ui.max_rect().expand2(egui::vec2(t.metrics.margin, 0.0));
+            ui.painter()
+                .with_clip_rect(line)
+                .hline(line.x_range(), line.top(), hairline(&t));
+            if let Some(intent) = show_status(ui, frame) {
+                actions.push(Action::Line(LineAction::Invoke(intent)));
             }
         });
-    }
-    egui::Panel::bottom("arc-app-status").show(ui, |ui| {
-        if let Some(intent) = show_status(ui, frame.cursor, frame.toggles, frame.status_text) {
-            actions.push(Action::Line(LineAction::Invoke(intent)));
-        }
-    });
+}
+
+/// A hairline along the bottom of what `ui` drew.
+fn bottom_line(ui: &Ui) {
+    controls::line_below(ui.painter(), ui.min_rect(), &tokens(ui));
+}
+
+/// A short vertical hairline between two sets of items of a strip, with room around it.
+fn gap_line(ui: &mut Ui) {
+    let t = tokens(ui);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(t.metrics.margin * 2.0, t.metrics.icon),
+        egui::Sense::hover(),
+    );
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), hairline(&t));
 }
 
 fn push_reply(reply: Option<ToolReply>, actions: &mut Vec<Action>) {
@@ -680,8 +809,8 @@ fn push_reply(reply: Option<ToolReply>, actions: &mut Vec<Action>) {
     }
 }
 
-/// The modified mark of a document, shown after its name in the tab strip.
-pub const MODIFIED_MARK: &str = "*";
+/// The modified mark of a document, shown after its name in the document tabs.
+pub const MODIFIED_MARK: &str = " \u{2022}";
 
 /// The label of a tab: the name, then the modified mark.
 #[must_use]
@@ -693,30 +822,115 @@ pub fn tab_label(tab: &TabView) -> String {
     }
 }
 
-/// Draws one tab per open document: its name with the modified mark (a click activates it) and
-/// a close button. Returns what the user chose.
+/// Draws one tab per open document: its name with the modified mark (a click activates it) and a
+/// close control. The row scrolls sideways when the tabs do not fit. Returns what the user chose.
 pub fn show_tabs(ui: &mut Ui, tabs: &[TabView], localize: &dyn Localize) -> Option<ShellAction> {
     let mut chosen = None;
     let close_name = TAB_CLOSE.text(localize);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for tab in tabs {
-            let (tabr, x) = arc_ui::flat_tab(
-                ui,
-                &tab_label(tab),
-                &tab.title,
-                tab.active,
-                &close_name,
-                true,
-            );
-            if x.clicked() {
-                chosen = Some(ShellAction::CloseTab(tab.id));
-            } else if tabr.clicked() && !tab.active {
-                chosen = Some(ShellAction::ActivateTab(tab.id));
-            }
-        }
-    });
+    // A tab that became the active one is brought into the row.
+    let shown = ui.make_persistent_id("arc-app-active-tab");
+    let active = tabs.iter().find(|t| t.active).map(|t| t.id);
+    let fresh = ui.data(|d| d.get_temp::<Option<TabId>>(shown)) != Some(active);
+    ui.data_mut(|d| d.insert_temp(shown, active));
+    ui.style_mut().always_scroll_the_only_direction = true;
+    egui::ScrollArea::horizontal()
+        .id_salt("arc-app-tabs")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for tab in tabs {
+                    let (tabr, x) = document_tab(ui, tab, &close_name);
+                    if x.clicked() || tabr.middle_clicked() {
+                        chosen = Some(ShellAction::CloseTab(tab.id));
+                    } else if tabr.clicked() && !tab.active {
+                        chosen = Some(ShellAction::ActivateTab(tab.id));
+                    }
+                    if tab.active && fresh || tabr.gained_focus() || x.gained_focus() {
+                        ui.scroll_to_rect(tabr.rect.union(x.rect), None);
+                    }
+                }
+            });
+        });
     chosen
+}
+
+/// One document tab: the active one is filled like the surfaces below it. Returns the tab and its
+/// close control, which shows on the active and on a hovered tab.
+fn document_tab(ui: &mut Ui, tab: &TabView, close: &str) -> (egui::Response, egui::Response) {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
+    let color = if tab.active { c.text } else { c.text_muted };
+    let label = tab_label(tab);
+    let galley = |family: egui::FontFamily| {
+        let mut job = egui::text::LayoutJob::default();
+        let format =
+            |color| egui::TextFormat::simple(egui::FontId::new(m.text_body, family.clone()), color);
+        job.append(&tab.title, 0.0, format(color));
+        if tab.modified {
+            job.append(MODIFIED_MARK, 0.0, format(c.accent));
+        }
+        job.wrap.max_width = m.row_height * 12.0;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        ui.painter().layout_job(job)
+    };
+    let (regular, strong) = (
+        galley(egui::FontFamily::Proportional),
+        galley(fonts::semibold()),
+    );
+    // As wide in both weights, so activating a tab does not move the others.
+    let width = regular.size().x.max(strong.size().x);
+    let text = if tab.active { strong } else { regular };
+    let (pad, side) = (m.padding_x * 1.25, m.icon + m.spacing);
+    let size = egui::vec2(pad + width + m.spacing + side + m.spacing, m.row_height);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let split = rect.right() - side - m.spacing;
+    let body = ui.interact(
+        egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom())),
+        ui.scope_id().with(("document-tab", tab.id)),
+        egui::Sense::click(),
+    );
+    let x = ui.interact(
+        egui::Rect::from_min_max(egui::pos2(split, rect.top()), rect.max),
+        body.id.with("close"),
+        egui::Sense::click(),
+    );
+    body.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, tab.active, label.as_str())
+    });
+    x.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{close} {}", tab.title))
+    });
+    let hot = ui.rect_contains_pointer(rect) || body.has_focus() || x.has_focus();
+    let painter = ui.painter();
+    if tab.active {
+        painter.rect(
+            rect,
+            m.radius_control,
+            c.surface,
+            hairline(&t),
+            egui::StrokeKind::Inside,
+        );
+    } else if hot {
+        painter.rect_filled(rect, m.radius_control, c.hover);
+    }
+    let at = egui::pos2(rect.left() + pad, rect.center().y - text.size().y / 2.0);
+    painter.galley(at, text, color);
+    if tab.active || hot {
+        let mark = egui::Rect::from_center_size(
+            egui::pos2(split + side / 2.0, rect.center().y),
+            egui::Vec2::splat(side),
+        );
+        if x.hovered() {
+            painter.rect_filled(mark, m.radius_control, c.control_hover);
+        }
+        let color = if x.hovered() { c.text } else { c.text_muted };
+        controls::cross(painter, mark, color);
+        controls::focus_ring(painter, &x, mark, &t);
+    }
+    controls::focus_ring(painter, &body, body.rect, &t);
+    (body.on_hover_text(label), x)
 }
 
 /// What the toolbar strip does after a frame.
@@ -753,6 +967,8 @@ pub enum ToolView {
         icon: String,
         /// The layout.
         size: ButtonSize,
+        /// The command it starts is running.
+        active: bool,
     },
     /// A choice list.
     Choice {
@@ -783,12 +999,14 @@ pub enum ToolView {
     Separator,
 }
 
-/// Reads the toolbar items for the active tab and localizes their labels.
+/// Reads the toolbar items for the active tab and localizes their labels; the button whose line is
+/// the `running` command is active.
 #[must_use]
 pub fn tool_views(
     items: &[ToolItem],
     app: &Application,
     tab: Option<TabId>,
+    running: Option<&str>,
     localize: &dyn Localize,
 ) -> Vec<ToolView> {
     let text = |id: &str| resolve(localize, id, &[]);
@@ -812,6 +1030,7 @@ pub fn tool_views(
                 line: line.clone(),
                 icon: icon.clone(),
                 size: *size,
+                active: running == Some(line.as_str()),
             },
             ToolItem::Choice { hint, probe, pick } => ToolView::Choice {
                 hint: hint.as_deref().map(text),
@@ -845,63 +1064,106 @@ pub struct Look<'a> {
     pub colors: &'a Colors,
 }
 
-const LARGE_W: f32 = 64.0;
-const LARGE_ICON: f32 = 32.0;
-const SMALL_ICON: f32 = 16.0;
-const QUICK_SIZE: f32 = 24.0;
-const ROW_H: f32 = 72.0;
-const SMALL_H: f32 = 22.0;
-const GROUP_LABEL_H: f32 = 14.0;
-/// The height of a group: its row, the gap and its label.
-const GROUP_H: f32 = ROW_H + 2.0 + GROUP_LABEL_H;
-const PAD: f32 = 6.0;
-/// Horizontal padding of a command tab label, and the height of the tab row.
-const TAB_PAD: f32 = 12.0;
-const TAB_H: f32 = 26.0;
-const ROUNDING: u8 = 4;
 /// The most small buttons in one column.
 const STACK: usize = 3;
 
+/// The sizes of the command surface, from the tokens at the current density and scale.
+#[derive(Clone, Copy)]
+struct Sizes {
+    /// The smallest width of a large button.
+    large: f32,
+    /// The height of the items of a group: three small buttons, or a large one with two lines.
+    row: f32,
+    /// The height of one small button in a column of three.
+    small: f32,
+    /// The height of a group's label.
+    label: f32,
+    /// The padding of a button and the room beside a group's separator.
+    pad: f32,
+}
+
+impl Sizes {
+    fn of(ui: &Ui) -> Self {
+        let m = tokens(ui).metrics;
+        let line = ui.text_style_height(&egui::TextStyle::Button);
+        let large = m.spacing * 2.0 + m.icon_large + 2.0 * line;
+        let row = large.max(m.row_height * 3.0).ceil();
+        Self {
+            large: m.icon_large * 1.75,
+            row,
+            small: row / 3.0,
+            label: ui.text_style_height(&egui::TextStyle::Small) + m.spacing,
+            pad: m.padding_x * 0.75,
+        }
+    }
+
+    /// The height of a group: its items and its label.
+    fn group(&self) -> f32 {
+        self.row + self.label
+    }
+}
+
 /// How an icon button is drawn: [`ButtonSize`] or icon-only for the quick access row.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Form {
     Large,
-    Small,
+    /// At least this wide, so the buttons of a column are equally wide.
+    Small(f32),
     Quick,
 }
 
+/// The width a small button needs for `label`.
+fn small_width(ui: &Ui, label: &str) -> f32 {
+    let (s, m) = (Sizes::of(ui), tokens(ui).metrics);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
+    s.pad * 2.0 + m.icon + m.spacing * 1.5 + text.size().x
+}
+
+/// The width a large button needs for `label`: its longest word, so wrapping splits no word, and
+/// at least the standard width.
+fn large_width(ui: &Ui, label: &str) -> f32 {
+    let s = Sizes::of(ui);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = label
+        .split_whitespace()
+        .map(|word| {
+            ui.painter()
+                .layout_no_wrap(word.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    s.large.max(widest + s.pad * 2.0)
+}
+
 /// Paints a large button's content: the icon above the label, or the label alone without an icon.
-fn paint_large(
-    ui: &Ui,
-    rect: egui::Rect,
-    image: Option<egui::Image<'_>>,
-    label: &str,
-    font: egui::FontId,
-    colors: &Colors,
-) {
+fn paint_large(ui: &Ui, rect: egui::Rect, image: Option<egui::Image<'_>>, label: &str) {
+    let t = tokens(ui);
+    let (s, m) = (Sizes::of(ui), &t.metrics);
+    let font = egui::TextStyle::Button.resolve(ui.style());
     let mut job =
-        egui::text::LayoutJob::simple(label.to_owned(), font, colors.text, rect.width() - 8.0);
+        egui::text::LayoutJob::simple(label.to_owned(), font, t.colors.text, rect.width() - s.pad);
     job.halign = egui::Align::Center;
-    let top = if let Some(image) = image {
-        let at = egui::pos2(rect.center().x, rect.top() + PAD + LARGE_ICON / 2.0);
-        image.paint_at(
-            ui,
-            egui::Rect::from_center_size(at, egui::Vec2::splat(LARGE_ICON)),
+    let top = image.map(|image| {
+        let icon = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.top() + m.spacing + m.icon_large / 2.0),
+            egui::Vec2::splat(m.icon_large),
         );
-        job.wrap.max_rows = 2;
-        Some(rect.top() + PAD + LARGE_ICON + 2.0)
-    } else {
-        job.wrap.max_rows = 3;
-        None
-    };
+        image.paint_at(ui, icon);
+        icon.bottom() + m.spacing * 0.5
+    });
+    job.wrap.max_rows = if top.is_some() { 2 } else { 3 };
     let galley = ui.painter().layout_job(job);
     let top = top.unwrap_or(rect.center().y - galley.size().y / 2.0);
     ui.painter()
-        .galley(egui::pos2(rect.center().x, top), galley, colors.text);
+        .galley(egui::pos2(rect.center().x, top), galley, t.colors.text);
 }
 
-/// Draws one icon button: hover and pressed fills, the icon (or the label as text when there is
-/// no such icon), the label as accessible name and the tooltip.
+/// Draws one icon button: hover, pressed and active states, the icon (or the label as text when
+/// there is no such icon), the label as accessible name and the tooltip.
 fn icon_button(
     ui: &mut Ui,
     look: &Look<'_>,
@@ -909,107 +1171,105 @@ fn icon_button(
     hint: Option<&str>,
     icon: &str,
     form: Form,
+    active: bool,
 ) -> egui::Response {
-    let colors = look.colors;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let image = |edge: f32| {
-        look.icons
-            .and_then(|icons| icons.image(icon, egui::vec2(edge, edge), colors.text))
-    };
-    let icon_edge = if form == Form::Large {
-        LARGE_ICON
+    let t = tokens(ui);
+    let (c, m, s) = (&t.colors, &t.metrics, Sizes::of(ui));
+    let edge = if form == Form::Large {
+        m.icon_large
     } else {
-        SMALL_ICON
+        m.icon
     };
-    let image = image(icon_edge);
-    let beside_text = |ui: &Ui| {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), colors.text);
-        let lead = if image.is_some() {
-            SMALL_ICON + 4.0
-        } else {
-            0.0
-        };
-        (
-            galley.clone(),
-            egui::vec2(2.0 * PAD + lead + galley.size().x, SMALL_H),
-        )
-    };
-    let (size, galley) = match (form, &image) {
-        // Wide enough for the label's longest word, so wrapping never splits a word.
-        (Form::Large, _) => {
-            let widest = label
-                .split_whitespace()
-                .map(|word| {
-                    ui.painter()
-                        .layout_no_wrap(word.to_owned(), font.clone(), colors.text)
-                        .size()
-                        .x
-                })
-                .fold(0.0_f32, f32::max);
-            (egui::vec2(LARGE_W.max(widest + 8.0), ROW_H), None)
-        }
-        (Form::Quick, Some(_)) => (egui::vec2(QUICK_SIZE, QUICK_SIZE), None),
-        _ => {
-            let (galley, size) = beside_text(ui);
-            (size, Some(galley))
-        }
+    let tint = if active { c.accent } else { c.text };
+    let image = look
+        .icons
+        .and_then(|icons| icons.image(icon, egui::Vec2::splat(edge), tint));
+    let size = match (form, &image) {
+        (Form::Large, _) => egui::vec2(large_width(ui, label), s.row),
+        (Form::Quick, Some(_)) => egui::Vec2::splat(m.row_height),
+        (Form::Quick, None) => egui::vec2(small_width(ui, label), m.row_height),
+        (Form::Small(least), _) => egui::vec2(small_width(ui, label).max(least), s.small),
     };
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.widget_info(|| {
+        if active {
+            egui::WidgetInfo::selected(egui::Role::Button, true, true, label)
+        } else {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+        }
+    });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = if response.is_pointer_button_down_on() {
-            Some(colors.selection)
+            Some(c.control_active)
+        } else if active {
+            Some(c.accent_subtle)
         } else if response.hovered() {
-            Some(colors.control_hover)
+            Some(c.hover)
         } else {
             None
         };
         if let Some(fill) = fill {
-            painter.rect_filled(rect, egui::CornerRadius::same(ROUNDING), fill);
+            painter.rect_filled(rect, m.radius_control, fill);
         }
-        if response.has_focus() {
-            painter.rect_stroke(
-                rect,
-                egui::CornerRadius::same(ROUNDING),
-                egui::Stroke::new(1.5, colors.focus),
-                egui::StrokeKind::Inside,
+        if active {
+            let mark = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + s.pad, rect.bottom() - m.indicator),
+                egui::pos2(rect.right() - s.pad, rect.bottom()),
             );
+            painter.rect_filled(mark, 0.0, c.accent);
         }
-        match (form, image, galley) {
-            (Form::Large, image, _) => paint_large(ui, rect, image, label, font, colors),
-            (Form::Quick, Some(image), _) => {
-                image.paint_at(
-                    ui,
-                    egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(SMALL_ICON)),
-                );
-            }
-            (_, image, Some(galley)) => {
-                let mut x = rect.left() + PAD;
+        controls::focus_ring(painter, &response, rect, &t);
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        match (form, image) {
+            (Form::Large, image) => paint_large(ui, rect, image, label),
+            (Form::Quick, Some(image)) => image.paint_at(
+                ui,
+                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(edge)),
+            ),
+            (_, image) => {
+                let mut x = rect.left() + s.pad;
                 if let Some(image) = image {
-                    let at = egui::pos2(x + SMALL_ICON / 2.0, rect.center().y);
+                    let at = egui::pos2(x + edge / 2.0, rect.center().y);
                     image.paint_at(
                         ui,
-                        egui::Rect::from_center_size(at, egui::Vec2::splat(SMALL_ICON)),
+                        egui::Rect::from_center_size(at, egui::Vec2::splat(edge)),
                     );
-                    x += SMALL_ICON + 4.0;
+                    x += edge + m.spacing * 1.5;
                 }
-                let at = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
-                ui.painter().galley(at, galley, colors.text);
+                ui.painter().text(
+                    egui::pos2(x, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    c.text,
+                );
             }
-            _ => {}
         }
     }
     let tip = match (form, hint) {
-        (Form::Quick, Some(hint)) => Some(format!("{label}\n{hint}")),
-        (Form::Quick, None) => Some(label.to_owned()),
-        (_, hint) => hint.map(str::to_owned),
+        (_, Some(hint)) => Some(hint.to_owned()),
+        (Form::Quick, None) => Some(String::new()),
+        (_, None) => None,
     };
     match tip {
-        Some(tip) => response.on_hover_text(tip),
+        Some(hint) => response.on_hover_ui(|ui| {
+            ui.label(fonts::title(label));
+            if !hint.is_empty() {
+                ui.label(egui::RichText::new(hint).color(c.text_muted));
+            }
+        }),
         None => response,
+    }
+}
+
+fn form_of(quick: bool, size: ButtonSize, width: f32) -> Form {
+    match (quick, size) {
+        (true, _) => Form::Quick,
+        (false, ButtonSize::Large) => Form::Large,
+        (false, ButtonSize::Small) => Form::Small(width),
     }
 }
 
@@ -1019,6 +1279,18 @@ fn draw_view(
     view: &ToolView,
     look: &Look<'_>,
     quick: bool,
+    reply: &mut Option<ToolReply>,
+) {
+    draw_wide(ui, view, look, quick, 0.0, reply);
+}
+
+/// [`draw_view`] with a small icon button at least `width` wide.
+fn draw_wide(
+    ui: &mut Ui,
+    view: &ToolView,
+    look: &Look<'_>,
+    quick: bool,
+    width: f32,
     reply: &mut Option<ToolReply>,
 ) {
     match view {
@@ -1037,13 +1309,11 @@ fn draw_view(
             line,
             icon,
             size,
+            active,
         } => {
-            let form = match (quick, size) {
-                (true, _) => Form::Quick,
-                (false, ButtonSize::Large) => Form::Large,
-                (false, ButtonSize::Small) => Form::Small,
-            };
-            if icon_button(ui, look, label, hint.as_deref(), icon, form).clicked() {
+            let form = form_of(quick, *size, width);
+            let hint = hint.as_deref();
+            if icon_button(ui, look, label, hint, icon, form, *active).clicked() {
                 *reply = Some(ToolReply::Line(line.clone()));
             }
         }
@@ -1058,12 +1328,8 @@ fn draw_view(
             icon,
             size,
         } => {
-            let form = match (quick, size) {
-                (true, _) => Form::Quick,
-                (false, ButtonSize::Large) => Form::Large,
-                (false, ButtonSize::Small) => Form::Small,
-            };
-            if icon_button(ui, look, label, hint.as_deref(), icon, form).clicked() {
+            let form = form_of(quick, *size, width);
+            if icon_button(ui, look, label, hint.as_deref(), icon, form, false).clicked() {
                 *reply = Some(ToolReply::Shell(ShellAction::ZoomExtents));
             }
         }
@@ -1150,6 +1416,7 @@ pub fn command_bar(
     tabs: &[CommandTab],
     app: &Application,
     active: Option<TabId>,
+    running: Option<&str>,
     localize: &dyn Localize,
 ) -> Option<CommandBarView> {
     let shown: Vec<bool> = tabs
@@ -1183,7 +1450,7 @@ pub fn command_bar(
             .iter()
             .map(|g| GroupView {
                 label: resolve(localize, &g.label, &[]),
-                items: tool_views(&g.items, app, active, localize),
+                items: tool_views(&g.items, app, active, running, localize),
             })
             .collect()
     });
@@ -1205,260 +1472,291 @@ fn edit_state(ctx: &egui::Context, id: egui::Id, edit: impl FnOnce(&mut CommandT
 
 /// Draws the command tab row and, unless collapsed, the panel with the groups of the current
 /// tab. Returns what the user clicked.
-pub fn show_commands(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>) -> Option<ToolReply> {
-    let colors = look.colors;
+pub fn show_commands(
+    ui: &mut Ui,
+    bar: &CommandBarView,
+    look: &Look<'_>,
+    localize: &dyn Localize,
+) -> Option<ToolReply> {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
     let mut reply = None;
     // Ctrl+F1 folds and unfolds the panel from anywhere.
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F1)) {
         edit_state(ui.ctx(), bar.state_id, |s| s.collapsed = !s.collapsed);
     }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for head in &bar.heads {
-            let current = head.index == bar.current;
-            let color = if head.contextual {
-                colors.accent
-            } else if current {
-                colors.text
-            } else {
-                colors.text_muted
-            };
-            let galley = ui.painter().layout_no_wrap(
-                head.label.clone(),
-                egui::TextStyle::Button.resolve(ui.style()),
-                color,
-            );
-            let size = egui::vec2(galley.size().x + 2.0 * TAB_PAD, TAB_H);
-            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Tab, true, current, head.label.as_str())
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let heads = strip(ui).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for head in &bar.heads {
+                command_tab(ui, bar, head);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                fold_button(ui, bar, look, localize);
             });
-            if response.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    egui::CornerRadius::same(ROUNDING),
-                    colors.control_hover,
-                );
-            }
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    rect,
-                    egui::CornerRadius::same(ROUNDING),
-                    egui::Stroke::new(1.5, colors.focus),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let at = egui::pos2(
-                rect.left() + TAB_PAD,
-                rect.center().y - galley.size().y / 2.0,
-            );
-            ui.painter().galley(at, galley, color);
-            if current {
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom() - 1.0,
-                    egui::Stroke::new(2.0, colors.accent),
-                );
-            }
-            // A double click, or Enter or Space on the focused current tab, folds the panel.
-            let key = current
-                && response.has_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-            if (response.double_clicked() && current) || key {
-                edit_state(ui.ctx(), bar.state_id, |s| s.collapsed = !s.collapsed);
-            } else if response.clicked() && !current {
-                edit_state(ui.ctx(), bar.state_id, |s| {
-                    s.select(head.index, head.contextual)
-                });
-            }
-        }
+        });
     });
+    controls::line_below(ui.painter(), heads.response.rect, &t);
     if bar.collapsed {
         return reply;
     }
-    ui.add_space(2.0);
-    show_ribbon(ui, bar, look, &mut reply);
+    egui::Frame::new()
+        .fill(c.surface)
+        .inner_margin(egui::Margin::from(m.spacing))
+        .show(ui, |ui| show_ribbon(ui, bar, look, &mut reply));
     reply
 }
 
-/// The width of an arrow beside groups that overflow.
-const ARROW_W: f32 = 22.0;
-
-/// The arrow at one end of an overflowing command panel, which scrolls the groups that way;
-/// disabled at the end. Returns whether it was clicked.
-fn ribbon_arrow(ui: &mut Ui, look: &Look<'_>, right: bool, enabled: bool) -> bool {
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
+/// One tab of the command tab row, with the accent line under the current one.
+fn command_tab(ui: &mut Ui, bar: &CommandBarView, head: &TabHead) {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
+    let current = head.index == bar.current;
+    let color = match (head.contextual, current) {
+        (true, _) => c.accent,
+        (false, true) => c.text,
+        (false, false) => c.text_muted,
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ARROW_W, GROUP_H), sense);
+    let galley = |family: egui::FontFamily| {
+        ui.painter().layout_no_wrap(
+            head.label.clone(),
+            egui::FontId::new(m.text_body, family),
+            color,
+        )
+    };
+    let (regular, strong) = (
+        galley(egui::FontFamily::Proportional),
+        galley(fonts::semibold()),
+    );
+    let width = regular.size().x.max(strong.size().x);
+    let pad = m.padding_x * 1.5;
+    let size = egui::vec2(width + 2.0 * pad, m.tab_height);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Tab, true, current, head.label.as_str())
+    });
+    let painter = ui.painter();
+    if response.hovered() && !current {
+        let fill = rect.shrink2(egui::vec2(0.0, m.spacing * 0.5));
+        painter.rect_filled(fill, m.radius_control, c.hover);
+    }
+    let text = if current { strong } else { regular };
+    let at = rect.center() - text.size() / 2.0;
+    painter.galley(at, text, color);
+    if current && !bar.collapsed {
+        controls::tab_indicator(painter, rect.shrink2(egui::vec2(pad, 0.0)), &t);
+    }
+    controls::focus_ring(painter, &response, rect, &t);
+    // A double click, or Enter or Space on the focused current tab, folds the panel.
+    let key = current
+        && response.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    if (response.double_clicked() && current) || key {
+        edit_state(ui.ctx(), bar.state_id, |s| s.collapsed = !s.collapsed);
+    } else if response.clicked() && (!current || bar.collapsed) {
+        edit_state(ui.ctx(), bar.state_id, |s| {
+            s.select(head.index, head.contextual)
+        });
+    }
+}
+
+/// The button at the end of the command tab row that folds the panel away or opens it.
+fn fold_button(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, localize: &dyn Localize) {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
+    let message = if bar.collapsed {
+        RIBBON_UNFOLD
+    } else {
+        RIBBON_FOLD
+    };
+    let name = message.text(localize);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(m.row_height), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, m.radius_control, c.hover);
+    }
+    let mark = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(m.icon));
+    let icon = if bar.collapsed {
+        "chevron-down"
+    } else {
+        "chevron-up"
+    };
+    match look
+        .icons
+        .and_then(|i| i.image(icon, mark.size(), c.text_muted))
+    {
+        Some(image) => image.paint_at(ui, mark),
+        None => controls::chevron(ui.painter(), mark, bar.collapsed, false, c.text_muted),
+    }
+    controls::focus_ring(ui.painter(), &response, rect, &t);
+    if response.on_hover_text(name).clicked() {
+        edit_state(ui.ctx(), bar.state_id, |s| s.collapsed = !s.collapsed);
+    }
+}
+
+/// The width of an arrow beside groups that overflow.
+fn arrow_width(ui: &Ui) -> f32 {
+    tokens(ui).metrics.icon * 1.25
+}
+
+/// The arrow at one end of an overflowing command panel, which scrolls the groups that way.
+/// Returns whether it was clicked.
+fn ribbon_arrow(ui: &mut Ui, look: &Look<'_>, right: bool) -> bool {
+    let t = tokens(ui);
+    let size = egui::vec2(arrow_width(ui), Sizes::of(ui).group());
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     // The sign is its own name: it reads the same in every language.
     let sign = if right { "\u{203a}" } else { "\u{2039}" };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, sign));
-    let colors = look.colors;
-    let round = egui::CornerRadius::same(ROUNDING);
-    let fill = if enabled && response.hovered() {
-        colors.control_hover
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, sign));
+    let (c, m) = (&t.colors, &t.metrics);
+    let hot = response.hovered();
+    if hot {
+        ui.painter().rect_filled(rect, m.radius_control, c.hover);
+    }
+    // The line tells a tool that is cut off from the arrow beside it.
+    let edge = if right { rect.left() } else { rect.right() };
+    ui.painter().vline(edge, rect.y_range(), hairline(&t));
+    let mark = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(m.icon));
+    let color = if hot { c.text } else { c.text_muted };
+    let name = if right {
+        "chevron-right"
     } else {
-        colors.control
+        "chevron-left"
     };
-    let box_ = rect.shrink2(egui::vec2(2.0, 0.0));
-    if enabled {
-        ui.painter().rect_filled(box_, round, fill);
+    match look.icons.and_then(|i| i.image(name, mark.size(), color)) {
+        Some(image) => image.paint_at(ui, mark),
+        None => controls::chevron(ui.painter(), mark, false, !right, color),
     }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            box_,
-            round,
-            egui::Stroke::new(1.5, colors.focus),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let color = if enabled { colors.text } else { colors.border };
-    let (c, r) = (rect.center(), 4.5);
-    let s = if right { 1.0 } else { -1.0 };
-    let points = vec![
-        egui::pos2(c.x - s * r / 2.0, c.y - r),
-        egui::pos2(c.x + s * r / 2.0, c.y),
-        egui::pos2(c.x - s * r / 2.0, c.y + r),
-    ];
-    ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
+    controls::focus_ring(ui.painter(), &response, rect, &t);
     response.clicked()
 }
 
-/// The groups of the current command tab in a horizontal scroll area, with an arrow at each end
-/// while they overflow the width.
+/// The groups of the current command tab in a horizontal scroll area. An arrow stands at each end
+/// beyond which there are more.
 fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut Option<ToolReply>) {
-    let colors = look.colors;
     ui.scope(|ui| {
         // The vertical wheel over the bar scrolls it sideways; the setting is local to this scope,
         // so the viewport and vertical scroll areas keep their wheel.
         ui.style_mut().always_scroll_the_only_direction = true;
-        let flag = bar.state_id.with("overflow");
-        let overflowed: bool = ui.data(|d| d.get_temp(flag)).unwrap_or(false);
         // Each tab keeps its own place: the offset of one says nothing about another.
-        let shown = ui.horizontal_top(|ui| {
+        let place = bar.state_id.with(("overflow", bar.current));
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let step = (ui.available_width() * 0.6).max(ARROW_W);
-            let offset: [f32; 2] = ui
-                .data(|d| d.get_temp(flag.with("offset")))
-                .unwrap_or_default();
+            let arrow = arrow_width(ui);
+            let step = (ui.available_width() * 0.6).max(arrow);
+            // The offset and the width of the groups in the last frame.
+            let [offset, content]: [f32; 2] = ui.data(|d| d.get_temp(place)).unwrap_or_default();
             let mut moved = None;
-            if overflowed && ribbon_arrow(ui, look, false, offset[0] > 0.5) {
-                moved = Some((offset[0] - step).max(0.0));
+            let before = offset > 0.5;
+            if before && ribbon_arrow(ui, look, false) {
+                moved = Some((offset - step).max(0.0));
             }
-            // Kept for the arrow on the right, which is drawn after the groups.
-            let room = ui.available_width() - if overflowed { ARROW_W } else { 0.0 };
+            let room = ui.available_width();
+            let after = content - offset > room + 0.5;
             let mut area = egui::ScrollArea::horizontal()
                 .id_salt(("arc-command-panel", bar.current))
-                .max_width(room)
+                .max_width(if after { room - arrow } else { room })
                 // The arrows show that there is more; a bar would lie on the lowest tools and take
                 // their clicks.
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, true]);
-            if let Some(to) = ui.data_mut(|d| d.remove_temp::<f32>(flag.with("go"))) {
+            if let Some(to) = ui.data_mut(|d| d.remove_temp::<f32>(place.with("go"))) {
                 area = area.horizontal_scroll_offset(to);
             }
             let shown = area.show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    // The same height for every tab: a group is a row, its label and the gap.
-                    ui.set_min_height(GROUP_H);
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // The same height for every tab: a group is a row and its label.
+                    ui.set_min_height(Sizes::of(ui).group());
                     for (n, group) in bar.groups.iter().enumerate() {
                         if n > 0 {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(1.0, ROW_H + GROUP_LABEL_H),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().vline(
-                                rect.center().x,
-                                rect.y_range(),
-                                egui::Stroke::new(1.0, colors.border),
-                            );
+                            group_line(ui);
                         }
                         show_group(ui, group, look, reply);
                     }
                 });
             });
-            let most = (shown.content_size.x - shown.inner_rect.width()).max(0.0);
+            let width = shown.content_size.x;
             let at = shown.state.clamped_offset().x;
-            if overflowed && ribbon_arrow(ui, look, true, at < most - 0.5) {
-                moved = Some((at + step).min(most));
+            if after && ribbon_arrow(ui, look, true) {
+                moved = Some(at + step);
             }
+            let changed = (at > 0.5) != before || (width - at > room + 0.5) != after;
             ui.data_mut(|d| {
-                d.insert_temp(flag.with("offset"), [at, most]);
+                d.insert_temp(place, [at, width]);
                 if let Some(to) = moved {
-                    d.insert_temp(flag.with("go"), to);
+                    d.insert_temp(place.with("go"), to);
                 }
             });
-            if moved.is_some() {
+            if changed || moved.is_some() {
                 ui.ctx().request_repaint();
             }
-            shown
         });
-        let shown = shown.inner;
-        // The arrows take their width from the groups, so they count as room for them.
-        let arrows = if overflowed { 2.0 * ARROW_W } else { 0.0 };
-        let now = shown.content_size.x > shown.inner_rect.width() + arrows + 0.5;
-        if now != overflowed {
-            ui.ctx().request_repaint();
-        }
-        ui.data_mut(|d| d.insert_temp(flag, now));
     });
+}
+
+/// The hairline between two groups, with the same room on both sides.
+fn group_line(ui: &mut Ui) {
+    let (t, s) = (tokens(ui), Sizes::of(ui));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(s.pad, s.group()), egui::Sense::hover());
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), hairline(&t));
 }
 
 /// One group: the items (consecutive small buttons in columns of three), then the label.
 fn show_group(ui: &mut Ui, group: &GroupView, look: &Look<'_>, reply: &mut Option<ToolReply>) {
-    let is_small = |v: &ToolView| {
-        matches!(
-            v,
-            ToolView::Icon {
-                size: ButtonSize::Small,
-                ..
-            } | ToolView::ZoomIcon {
-                size: ButtonSize::Small,
-                ..
-            }
-        )
+    // The label of a small icon button; such items stack.
+    let small = |v: &ToolView| match v {
+        ToolView::Icon {
+            size: ButtonSize::Small,
+            label,
+            ..
+        }
+        | ToolView::ZoomIcon {
+            size: ButtonSize::Small,
+            label,
+            ..
+        } => Some(label.clone()),
+        _ => None,
     };
+    let s = Sizes::of(ui);
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let row = ui.horizontal(|ui| {
-            ui.set_min_height(ROW_H);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let mut items = group.items.iter().peekable();
-            while let Some(item) = items.next() {
-                if is_small(item) {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        draw_view(ui, item, look, false, reply);
-                        for _ in 1..STACK {
-                            match items.next_if(|v| is_small(v)) {
-                                Some(next) => draw_view(ui, next, look, false, reply),
-                                None => break,
-                            }
-                        }
-                    });
-                } else {
+            ui.set_min_height(s.row);
+            let mut items = group.items.as_slice();
+            while let Some((item, rest)) = items.split_first() {
+                let stack: Vec<String> = items.iter().take(STACK).map_while(small).collect();
+                if stack.is_empty() {
                     draw_view(ui, item, look, false, reply);
+                    items = rest;
+                    continue;
                 }
+                let (column, rest) = items.split_at(stack.len());
+                items = rest;
+                let width = stack
+                    .iter()
+                    .map(|label| small_width(ui, label))
+                    .fold(0.0, f32::max);
+                ui.vertical(|ui| {
+                    for item in column {
+                        draw_wide(ui, item, look, false, width, reply);
+                    }
+                });
             }
         });
-        ui.allocate_ui_with_layout(
-            egui::vec2(row.response.rect.width(), GROUP_LABEL_H),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(group.label.as_str())
-                            .small()
-                            .color(look.colors.text_muted),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend),
-                );
-            },
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(row.response.rect.width(), s.label),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            egui::pos2(rect.center().x, rect.bottom()),
+            egui::Align2::CENTER_BOTTOM,
+            &group.label,
+            egui::TextStyle::Small.resolve(ui.style()),
+            tokens(ui).colors.text_muted,
         );
     });
 }
@@ -1513,56 +1811,194 @@ pub fn cursor_text(cursor: Option<[f64; 2]>, digits: usize, localize: &dyn Local
     }
 }
 
-/// Draws the status bar content: the cursor coordinates on the left, the toggles after them and
-/// the product's status texts at the right edge.
-/// Returns the intent of a toggled mode.
-pub fn show_status(
-    ui: &mut Ui,
-    cursor: &str,
-    toggles: &[ToggleView],
-    texts: &[String],
-) -> Option<Intent> {
+/// Draws the status bar content: the cursor coordinates, the toggles, what the running command
+/// asks for, and the product's status texts at the end. Returns the intent of a toggled mode.
+pub fn show_status(ui: &mut Ui, frame: &ChromeFrame<'_>) -> Option<Intent> {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
     let mut intent = None;
     ui.horizontal(|ui| {
-        // A fixed width, so the toggles do not move with the length of the coordinates.
-        let width = ui.text_style_height(&egui::TextStyle::Monospace) * 0.62 * 28.0;
-        let used = ui
-            .label(egui::RichText::new(cursor).monospace())
-            .rect
-            .width();
-        ui.add_space((width - used).max(0.0));
-        ui.separator();
+        ui.set_min_height(m.row_height + m.stroke);
+        ui.spacing_mut().item_spacing.x = m.spacing;
+        // Wide enough for site coordinates, so the toggles do not move with their length.
+        // Without a document there is no drawing to point into or to snap in.
+        let toggles = if frame.tabs.is_empty() {
+            &[]
+        } else {
+            frame.toggles
+        };
+        if !frame.tabs.is_empty() {
+            let digit = ui.text_style_height(&egui::TextStyle::Monospace) * 0.5;
+            let text = egui::RichText::new(frame.cursor).monospace();
+            let color = if frame.pointing {
+                c.text
+            } else {
+                c.text_disabled
+            };
+            let used = ui.label(text.color(color)).rect.width();
+            ui.add_space((digit * 24.0 - used).max(0.0));
+            gap_line(ui);
+        }
         for toggle in toggles {
-            let on = toggle.on.unwrap_or(false);
-            let mut response = ui.add_enabled(
-                toggle.on.is_some(),
-                egui::Button::selectable(on, toggle.label.as_str()),
-            );
-            if let Some(hint) = &toggle.hint {
-                response = response.on_hover_text(hint.as_str());
-            }
-            if response.clicked() {
+            if status_toggle(ui, toggle).clicked() {
                 intent = toggle.flip.clone();
             }
         }
-        if !texts.is_empty() {
-            // Right to left: the last text is added first, so they read in order.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (n, text) in texts.iter().enumerate().rev() {
-                    ui.label(text.as_str());
-                    if n > 0 {
-                        ui.separator();
-                    }
+        // Right to left: the last text is added first, so they read in order.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (n, item) in frame.status_text.iter().enumerate().rev() {
+                if let Some(chosen) = status_item(ui, item, n, &frame.look) {
+                    intent = Some(chosen);
                 }
-            });
-        }
+                if n > 0 {
+                    gap_line(ui);
+                }
+            }
+            if frame.working {
+                if !frame.status_text.is_empty() {
+                    gap_line(ui);
+                }
+                let text = egui::RichText::new(STATUS_WORKING.text(frame.localize)).small();
+                ui.label(text.color(c.text_muted));
+                ui.add(egui::Spinner::new().size(m.icon * 0.75).color(c.accent));
+            }
+            if let Some(hint) = frame.hint {
+                gap_line(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    gap_line(ui);
+                    let text = egui::RichText::new(hint).small().color(c.text_muted);
+                    ui.add(egui::Label::new(text).truncate());
+                });
+            }
+        });
     });
     intent
+}
+
+/// One text of the status bar; one with choices opens them as a menu. Returns the intent of a
+/// chosen entry.
+fn status_item(ui: &mut Ui, item: &StatusItem, at: usize, look: &Look<'_>) -> Option<Intent> {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
+    let text = egui::RichText::new(&item.text).small();
+    let Some(choices) = &item.choices else {
+        let label = ui.label(text);
+        if let Some(hint) = &item.hint {
+            label.on_hover_text(hint.as_str());
+        }
+        return None;
+    };
+    let mut chosen = None;
+    let shown = ui
+        .push_id(("arc-app-status-item", at), |ui| {
+            let mark = look.icons.and_then(|i| {
+                i.image("chevron-up", egui::Vec2::splat(m.icon * 0.75), c.text_muted)
+            });
+            let button = match mark {
+                Some(mark) => egui::Button::new((text, mark)),
+                None => egui::Button::new(text),
+            };
+            let button = button
+                .frame_when_inactive(false)
+                .min_size(egui::vec2(0.0, m.row_height - m.spacing));
+            let response = ui.add(button);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, item.text.as_str())
+            });
+            egui::Popup::menu(&response).show(|ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for choice in choices() {
+                        let entry = egui::Button::selectable(choice.current, &choice.label);
+                        if ui.add(entry).clicked() {
+                            if !choice.current {
+                                chosen = Some(choice.intent);
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            response
+        })
+        .inner;
+    if let Some(hint) = &item.hint {
+        shown.on_hover_text(hint.as_str());
+    }
+    chosen
+}
+
+/// One toggle of the status bar: a lamp that is filled while the mode is on, and its name.
+fn status_toggle(ui: &mut Ui, toggle: &ToggleView) -> egui::Response {
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
+    let (on, enabled) = (toggle.on.unwrap_or(false), toggle.on.is_some());
+    let color = match (enabled, on) {
+        (false, _) => c.text_disabled,
+        (true, true) => c.text,
+        (true, false) => c.text_muted,
+    };
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(toggle.label.clone(), font, color);
+    let lamp = m.icon * 0.25;
+    let size = egui::vec2(
+        m.padding_x * 2.0 + lamp * 2.0 + m.spacing + text.size().x,
+        m.row_height - m.spacing,
+    );
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, on, toggle.label.as_str())
+    });
+    let painter = ui.painter();
+    if enabled && response.is_pointer_button_down_on() {
+        painter.rect_filled(rect, m.radius_control, c.control_active);
+    } else if on {
+        painter.rect_filled(rect, m.radius_control, c.accent_subtle);
+    } else if enabled && response.hovered() {
+        painter.rect_filled(rect, m.radius_control, c.hover);
+    }
+    let center = egui::pos2(rect.left() + m.padding_x + lamp, rect.center().y);
+    if on {
+        painter.circle_filled(center, lamp * 0.75, c.accent);
+    } else {
+        painter.circle_stroke(center, lamp * 0.75, egui::Stroke::new(m.stroke, color));
+    }
+    let at = egui::pos2(
+        center.x + lamp + m.spacing,
+        rect.center().y - text.size().y / 2.0,
+    );
+    painter.galley(at, text, color);
+    controls::focus_ring(painter, &response, rect, &t);
+    match &toggle.hint {
+        Some(hint) => response.on_hover_text(hint.as_str()),
+        None => response,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Messages are their identifiers.
+    struct Names;
+
+    impl Localize for Names {
+        fn message(&self, _: &str, _: &[(&str, Value)]) -> Option<String> {
+            None
+        }
+    }
+
+    /// Default sizes: the tab row, a group and an arrow of the command surface.
+    const TAB_H: f32 = 28.0;
+    const GROUP_H: f32 = 90.0;
+    const ARROW_W: f32 = 20.0;
+    const LARGE_W: f32 = 56.0;
 
     fn ribbon_bar() -> CommandBarView {
         CommandBarView {
@@ -1612,7 +2048,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    show_commands(ui, &bar, &look);
+                    show_commands(ui, &bar, &look, &Names);
                 },
             );
             out.textures_delta.clear();
@@ -1653,7 +2089,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    show_commands(ui, &bar, &look);
+                    show_commands(ui, &bar, &look, &Names);
                     height = ui.min_rect().height();
                 },
             );
@@ -1856,7 +2292,19 @@ mod tests {
         let default = layout();
         let mut current = default.clone();
         show_panel(&mut current, &default, "log").unwrap();
-        assert!(current.contains("log"));
+        // What was there keeps most of the window.
+        let Dock::Split {
+            axis,
+            fraction,
+            second,
+            ..
+        } = current.root()
+        else {
+            panic!("not beside the rest");
+        };
+        assert_eq!(*axis, Axis::Horizontal);
+        assert!((fraction - (1.0 - UNPLACED_SHARE)).abs() < 1e-6);
+        assert!(first_present(second, &|p| p == "log").is_some());
     }
 
     #[test]
@@ -1907,7 +2355,7 @@ mod tests {
             groups: Vec::new(),
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show_commands(ui, &bar, &look);
+            show_commands(ui, &bar, &look, &Names);
         });
         out.textures_delta.clear();
         let update = out.platform_output.accesskit_update.unwrap();
@@ -1959,7 +2407,7 @@ mod tests {
                 ..egui::RawInput::default()
             };
             let mut out = ctx.run_ui(raw, |ui| {
-                show_commands(ui, &bar, &look);
+                show_commands(ui, &bar, &look, &Names);
             });
             out.textures_delta.clear();
         }
@@ -2003,6 +2451,7 @@ mod tests {
             line: "LINE".into(),
             icon: icon.into(),
             size,
+            active: false,
         }
     }
 
@@ -2085,6 +2534,7 @@ mod tests {
                 line: "LINE".into(),
                 icon: "plus".into(),
                 size: ButtonSize::Large,
+                active: false,
             };
             let mut used = 0.0;
             let raw = egui::RawInput::default();

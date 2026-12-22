@@ -11,6 +11,7 @@ use egui::{Button, Role, Ui, Vec2, WidgetInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{CommandView, Intent, Lookup};
+use crate::controls;
 use crate::error::codes;
 use crate::icons::Icons;
 
@@ -318,7 +319,11 @@ pub fn show_entries(ui: &mut Ui, entries: &[Entry]) -> Option<Intent> {
         let clicked = match entry {
             Entry::Command(view) => command_button(ui, view),
             Entry::Submenu { label, entries } => ui
-                .menu_button(label.as_str(), |ui| show_entries(ui, entries))
+                .menu_button(label.as_str(), |ui| {
+                    // Room between the labels and the bindings at the end.
+                    ui.set_min_width(ui.spacing().interact_size.x * 4.0);
+                    show_entries(ui, entries)
+                })
                 .inner
                 .flatten(),
             Entry::Separator => {
@@ -379,7 +384,7 @@ pub fn show_toolbar(ui: &mut Ui, entries: &[ToolEntry], icons: Option<&Icons>) -
                 continue;
             };
             let enabled = view.is_enabled();
-            let response = ui.add_enabled(enabled, Button::image(image));
+            let response = ui.add_enabled(enabled, controls::quiet_button(image, false));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &view.label));
             let tip = match &view.binding {
                 Some(binding) => format!("{} ({binding})", view.label),

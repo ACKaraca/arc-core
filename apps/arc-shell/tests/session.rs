@@ -354,6 +354,8 @@ fn a_malformed_settings_file_is_set_aside_and_reported() {
     let mut h = Harness::new(&data, None);
     assert!(data.join("settings.toml.malformed-1").exists());
     assert!(!data.join("settings.toml").exists());
+    // A floating notification is measured in the frame it appears in and shows in the next one.
+    h.frame(Vec::new());
     let pass = h.frame(Vec::new());
     assert!(pass.shows("is damaged. It was renamed"), "no notification");
 }

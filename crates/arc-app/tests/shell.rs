@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use arc_app::application::{AppConfig, Application, CloseAnswer, Closed, TabId};
 use arc_app::commands;
@@ -199,6 +200,8 @@ fn config() -> ShellConfig {
         overlays: None,
         work_plane: None,
         initial_view: None,
+        start_title: None,
+        start_items: Vec::new(),
         seed: 1,
     }
 }
@@ -1859,4 +1862,77 @@ fn an_application_command_typed_with_no_document_takes_its_inline_path() {
     assert!(app.tabs().is_empty());
     assert_eq!(shell.errors().len(), 1, "{:?}", shell.errors());
     assert_ne!(shell.errors()[0].code(), "app.document.unknown");
+}
+
+#[test]
+fn a_document_that_was_never_shown_does_not_keep_the_shell_busy() {
+    // Needs a device: without one no viewport takes the extraction's results.
+    let gpu = arc_gpu::Gpu::new(&arc_gpu::GpuSettings::default()).unwrap();
+    let dir = TempDir::new("hidden-tab");
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), Some(gpu));
+    let ctx = egui::Context::default();
+    app.new_document().unwrap();
+    app.new_document().unwrap();
+    let mut busy = true;
+    for _ in 0..200 {
+        frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+        shell.settle(&app, Duration::from_millis(100));
+        busy = shell.busy();
+        if !busy {
+            break;
+        }
+    }
+    assert!(!busy, "the hidden document asks for frames for ever");
+}
+
+#[test]
+fn the_start_screen_starts_with_a_product_entry_and_edits_the_recent_list() {
+    let dir = TempDir::new("start-screen");
+    let seen = Arc::new(Mutex::new(Seen {
+        idle: true,
+        ..Seen::default()
+    }));
+    let mut app = app_with(&dir.0.join("data"), false, Some(seen.clone()));
+    for name in ["one.arc", "two.arc"] {
+        app.recent_mut().touch(&dir.0.join(name));
+    }
+    let mut config = config();
+    config.start_items = vec![arc_app::shell::StartItem {
+        label: "test-design".into(),
+        description: "test-design-description".into(),
+        icon: "plus".into(),
+        intent: Intent::new("test.design"),
+    }];
+    let mut shell = Shell::new(&app, config, None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut press = |app: &mut Application, name: &str| {
+        // The block takes its place once its height is known.
+        for _ in 0..3 {
+            frame(&mut shell, app, &ctx, Vec::new(), Vec::new(), false);
+        }
+        let run = frame(&mut shell, app, &ctx, Vec::new(), Vec::new(), false);
+        let events = click(button(&run.nodes, name));
+        frame(&mut shell, app, &ctx, events, Vec::new(), false);
+        frame(&mut shell, app, &ctx, Vec::new(), Vec::new(), false);
+    };
+    press(&mut app, "app-start-pin: one.arc");
+    let list = |app: &Application| -> Vec<(String, bool)> {
+        let name = |e: &arc_app::recent::RecentEntry| e.path.file_name().unwrap().to_owned();
+        app.recent()
+            .iter()
+            .map(|e| (name(e).into_string().unwrap(), e.pinned))
+            .collect()
+    };
+    assert_eq!(
+        list(&app),
+        [("one.arc".into(), true), ("two.arc".into(), false)]
+    );
+    press(&mut app, "app-start-forget: two.arc");
+    assert_eq!(list(&app), [("one.arc".into(), true)]);
+    assert!(app.tabs().is_empty());
+    press(&mut app, "test-design");
+    assert_eq!(app.tabs().len(), 1);
+    assert_eq!(seen.lock().unwrap().invoked, ["test.design"]);
 }

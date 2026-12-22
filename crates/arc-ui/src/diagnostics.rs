@@ -8,11 +8,14 @@
 use arc_doc::diagnostic::Diagnostic;
 use arc_doc::diagnostics::DiagnosticsSnapshot;
 use arc_doc::schema::Severity;
-use egui::{Button, ScrollArea, Ui};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{FontFamily, FontId, Role, ScrollArea, Sense, Ui, WidgetInfo};
 
 use crate::command::{Intent, object_list};
 use crate::quantity::error_text;
 use crate::text::{Localize, fold_case, messages};
+use crate::theme::tokens;
+use crate::{controls, fonts};
 
 /// Filter characters compared.
 pub const MAX_FILTER_CHARS: usize = 256;
@@ -111,9 +114,8 @@ impl DiagnosticsPanel {
                 &mut self.filter.warnings,
                 messages::SEVERITY_WARNING.text(localize),
             );
-            let label = ui.label(messages::DIAGNOSTICS_FILTER.text(localize));
-            ui.text_edit_singleline(&mut self.filter.text)
-                .labelled_by(label.id);
+            let name = messages::DIAGNOSTICS_FILTER.text(localize);
+            controls::search_field(ui, &mut self.filter.text, &name);
         });
         let kept = filter_in(
             &self.language,
@@ -122,39 +124,51 @@ impl DiagnosticsPanel {
             localize,
         );
         if kept.is_empty() {
-            ui.label(messages::DIAGNOSTICS_NONE.text(localize));
+            ui.weak(messages::DIAGNOSTICS_NONE.text(localize));
             return None;
         }
         let mut intent = None;
+        let t = tokens(ui);
         let height = ui.spacing().interact_size.y;
+        let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
         ScrollArea::vertical().auto_shrink([false, true]).show_rows(
             ui,
             height,
             kept.len(),
             |ui, range| {
+                let rtl = ui.layout().prefer_right_to_left();
                 for index in kept.get(range).unwrap_or_default() {
                     let Some(d) = snapshot.diagnostics.get(*index) else {
                         continue;
                     };
                     let (severity, color) = match d.severity {
-                        Severity::Error => (messages::SEVERITY_ERROR, ui.visuals().error_fg_color),
-                        Severity::Warning => {
-                            (messages::SEVERITY_WARNING, ui.visuals().warn_fg_color)
-                        }
+                        Severity::Error => (messages::SEVERITY_ERROR, t.colors.error),
+                        Severity::Warning => (messages::SEVERITY_WARNING, t.colors.warning),
                     };
-                    let text = format!(
-                        "{}: {}",
-                        severity.text(localize),
-                        error_text(&d.error, localize)
-                    );
-                    let row =
-                        ui.add(Button::new(egui::RichText::new(text).color(color)).frame(false));
+                    let severity = severity.text(localize);
+                    let text = error_text(&d.error, localize);
+                    let (rect, row) = controls::list_row(ui, false, Sense::click());
+                    row.widget_info(|| {
+                        WidgetInfo::labeled(Role::Button, true, format!("{severity}: {text}"))
+                    });
+                    // The severity leads in its color and weight, the message is plain text.
+                    let size = t.metrics.text_body;
+                    let format =
+                        |family, color| TextFormat::simple(FontId::new(size, family), color);
+                    let mut job = LayoutJob::default();
+                    job.append(&severity, 0.0, format(fonts::semibold(), color));
+                    let plain = format(FontFamily::Proportional, t.colors.text);
+                    job.append(&text, t.metrics.margin, plain);
+                    job.wrap = TextWrapping::truncate_at_width(rect.width());
+                    let galley = ui.painter().layout_job(job);
+                    controls::text_at_start(ui.painter(), rect, galley, rtl);
                     if row.clicked() {
                         intent = navigate(d, navigate_command);
                     }
                 }
             },
         );
+        ui.spacing_mut().item_spacing.y = gap;
         intent
     }
 }

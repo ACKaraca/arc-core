@@ -35,7 +35,7 @@ use crate::extract::ExtractionResult;
 use crate::manipulator::Manipulator;
 use crate::overlay::Overlay;
 use crate::quality::{AdaptiveQuality, SETTLE_TIME};
-use crate::render::{FrameExtras, Image, RenderSettings, Renderer};
+use crate::render::{FrameExtras, Image, RenderSettings, Renderer, ShadingMode};
 use crate::scene::{Scene, SceneLimits};
 
 /// How long dropping a [`Viewport`] waits for its render thread.
@@ -202,6 +202,8 @@ struct State {
     scene: std::collections::HashMap<ObjectId, ExtractionResult>,
     /// Calls that may need work, and how many of them the thread has handled.
     requested: u64,
+    /// Whether the latest frame was drawn at navigation quality.
+    navigating: bool,
     processed: u64,
     frames: u64,
     latest: Option<Arc<Frame>>,
@@ -261,6 +263,7 @@ impl Viewport {
                 jobs: Vec::new(),
                 scene: std::collections::HashMap::new(),
                 requested: 1,
+                navigating: false,
                 processed: 0,
                 frames: 0,
                 latest: None,
@@ -547,6 +550,14 @@ impl Viewport {
         lock(&self.shared).dirty
     }
 
+    /// Whether the latest frame was drawn at navigation quality, so that one at full quality
+    /// follows once the camera has been still for the settle time. A host that redraws only on
+    /// request keeps asking until then.
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        lock(&self.shared).navigating
+    }
+
     /// The latest finished frame, without waiting.
     #[must_use]
     pub fn latest_frame(&self) -> Option<Arc<Frame>> {
@@ -666,6 +677,15 @@ impl Drop for ExitGuard {
     }
 }
 
+/// Leaves out of `settings` what a rasterizer on the CPU pays for with every pixel or edge:
+/// multisampling, and while the camera moves the edges over shaded faces.
+fn spare(settings: &mut RenderSettings, navigating: bool) {
+    settings.sample_count = 1;
+    if navigating && settings.mode == ShadingMode::ShadedWithEdges {
+        settings.mode = ShadingMode::Shaded;
+    }
+}
+
 #[allow(clippy::too_many_lines)] // The loop: wait, take the inputs, apply, draw, publish.
 fn render_loop(
     shared: &Shared,
@@ -676,6 +696,7 @@ fn render_loop(
     clock: &Clock,
 ) {
     let mut quality = AdaptiveQuality::new(settle);
+    let software = scene.gpu().report().software;
     // Whether the last frame was drawn at navigation quality.
     let mut navigating = false;
     loop {
@@ -735,7 +756,10 @@ fn render_loop(
         // Full quality returns with a frame of its own once the camera has settled.
         reasons.quality |= navigating && !now_navigating;
         navigating = now_navigating;
-        let settings = quality.apply(&inputs.settings, now);
+        let mut settings = quality.apply(&inputs.settings, now);
+        if software {
+            spare(&mut settings, navigating);
+        }
         let mut error = None;
         if !results.is_empty() {
             let report = scene.apply_extractions(results);
@@ -797,6 +821,7 @@ fn render_loop(
         if let Some(error) = error {
             state.error.get_or_insert(error);
         }
+        state.navigating = navigating;
         state.processed = generation;
         if scene.gpu().is_lost() {
             state.stopped = Some(codes::DEVICE_LOST);
@@ -1154,8 +1179,12 @@ mod tests {
             budget(&viewport),
             RenderSettings::DEFAULT.lod_budget_px * NAVIGATION_LOD_FACTOR
         );
+        viewport.sync(WAIT).unwrap();
+        assert!(viewport.settling(), "a frame at full quality is due");
         clock.advance(SETTLE_TIME);
         assert_eq!(budget(&viewport), RenderSettings::DEFAULT.lod_budget_px);
+        viewport.sync(WAIT).unwrap();
+        assert!(!viewport.settling());
     }
 
     #[test]
@@ -1196,6 +1225,22 @@ mod tests {
         let shared = Arc::downgrade(&viewport.shared);
         drop(viewport);
         assert!(shared.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_software_adapter_spares_multisampling_and_the_edges_of_a_moving_view() {
+        let asked = RenderSettings {
+            sample_count: 4,
+            mode: ShadingMode::ShadedWithEdges,
+            ..RenderSettings::DEFAULT
+        };
+        let spared = |navigating| {
+            let mut settings = asked;
+            spare(&mut settings, navigating);
+            (settings.sample_count, settings.mode)
+        };
+        assert_eq!(spared(false), (1, ShadingMode::ShadedWithEdges));
+        assert_eq!(spared(true), (1, ShadingMode::Shaded));
     }
 
     #[test]

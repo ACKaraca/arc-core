@@ -11,6 +11,21 @@
 - SHA-256 of `NotoSans-Regular.ttf`: `478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823`.
 - Modified: no.
 
+## IBM Plex Sans (Regular, SemiBold) and IBM Plex Mono (Regular)
+
+- Used by: `arc-ui`, the interface fonts, compiled in from `crates/arc-ui/fonts`.
+- Origin: https://github.com/IBM/plex, release 6.1.1. Copyright © 2017 IBM Corp. with Reserved Font
+  Name "Plex".
+- License: SIL Open Font License, Version 1.1. The license text is in
+  `crates/arc-ui/fonts/IBMPlex-OFL.txt`.
+- SHA-256 of `IBMPlexSans-Regular.ttf`:
+  `729908583fdfe9c29398238e922e3b5a086fce703456405e60d62e503b0ec537`.
+- SHA-256 of `IBMPlexSans-SemiBold.ttf`:
+  `d663dc6fe873c1e9eb6a1d420c45a80c6b997954456b3c342bb99d0e59fa2c5a`.
+- SHA-256 of `IBMPlexMono-Regular.ttf`:
+  `a3c50f7c0e063998cfaeae56c6169ece9e0feaffaef425aa038f85d037fb4b9b`.
+- Modified: no.
+
 ## IFC 4.3 ADD2 schema tables
 
 - Used by: `arc-io-ifc`, the IFC schema tables, stored as `crates/arc-io-ifc/src/schema/generated/ifc4x3.rs`.

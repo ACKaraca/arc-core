@@ -346,9 +346,9 @@ pub(crate) fn length(v: &Vector3) -> f64 {
     }
 }
 
-/// The feature edges of `mesh` as pairs of vertex indices (boundary, sharp and non-manifold
-/// edges of [`arc_mesh::features::feature_edges`] at [`FEATURE_EDGE_ANGLE`]), sorted so the
-/// result is deterministic.
+/// The edges of `mesh` to draw as pairs of vertex indices (boundary, sharp and non-manifold edges
+/// at [`FEATURE_EDGE_ANGLE`], without the seams of touching bodies:
+/// [`arc_mesh::features::outline_edges`]), sorted so the result is deterministic.
 pub(crate) fn feature_edge_pairs(mesh: &TriMesh) -> Result<Vec<[u32; 2]>> {
     // The scene bounds the size of a geometry itself.
     let limits = arc_base::Limits {
@@ -356,22 +356,13 @@ pub(crate) fn feature_edge_pairs(mesh: &TriMesh) -> Result<Vec<[u32; 2]>> {
         memory_bytes: None,
         ..arc_base::Limits::DEFAULT
     };
-    let found = arc_mesh::features::feature_edges(
+    arc_mesh::features::outline_edges(
         mesh,
         FEATURE_EDGE_ANGLE,
         &arc_base::Tolerance::DEFAULT,
         &limits,
     )
-    .map_err(|_| Error::new(codes::LIMIT_EXCEEDED))?;
-    let mut pairs: Vec<[u32; 2]> = found
-        .boundary
-        .iter()
-        .chain(&found.sharp)
-        .chain(&found.non_manifold)
-        .map(|e| e.vertices)
-        .collect();
-    pairs.sort_unstable();
-    Ok(pairs)
+    .map_err(|_| Error::new(codes::LIMIT_EXCEEDED))
 }
 
 /// The silhouette records of `mesh`: for every smooth edge of exactly two faces (creases are

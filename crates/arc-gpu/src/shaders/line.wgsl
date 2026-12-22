@@ -16,7 +16,8 @@ struct View {
     codes: vec4<u32>,
     background: vec4<f32>,
     paper: vec4<f32>,
-    // x: 1 when lineweights are displayed; y: pixels per item unit at clip w = 1.
+    // x: 1 when lineweights are displayed; y: pixels per item unit at clip w = 1;
+    // w: the ink of drawings (0 as authored, 1 on dark, 2 on light).
     draft: vec4<f32>,
 };
 
@@ -67,6 +68,22 @@ struct SegmentOut {
     @location(7) @interpolate(flat) pattern0: vec4<f32>,
     @location(8) @interpolate(flat) pattern1: vec4<f32>,
 };
+
+// The color of a drawing's line, adapted to the background: the lightness (in display values) is
+// turned over on a light one, and on both a gain keeps the middle tones away from the strongest.
+fn ink(color: vec4<f32>, kind: f32) -> vec4<f32> {
+    if (kind < 0.5) {
+        return color;
+    }
+    let c = pow(max(color.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let lightness = 0.5 * (max(c.r, max(c.g, c.b)) + min(c.r, min(c.g, c.b)));
+    let light = kind > 1.5;
+    let t = select(lightness, 1.0 - lightness, light);
+    let k = select(1.8, 0.35, light);
+    let target_lightness = t / (t + k * (1.0 - t));
+    let adapted = clamp(c + vec3<f32>(target_lightness - lightness), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(pow(adapted, vec3<f32>(2.2)), color.a);
+}
 
 // Style bit 6: the points are pixel positions (overlays), not offsets from the item origin.
 fn place(p: vec3<f32>, t: vec3<f32>, screen: bool) -> vec4<f32> {
@@ -185,7 +202,8 @@ fn vs_main(in: SegmentIn) -> SegmentOut {
     out.neighbors = vec4<f32>(sp, sn);
     out.params = vec3<f32>(hws.x, miter, hws.y);
     out.kinds = vec2<u32>(kind_a, kind_b);
-    out.color = in.color;
+    // Lines of the overlay have their colors from the theme already.
+    out.color = ink(in.color, select(view.draft.w, 0.0, screen));
     var period = 0.0;
     if ((style & 256u) != 0u) {
         period = in.dash.w;
@@ -333,7 +351,11 @@ fn fs_main(in: SegmentOut) -> @location(0) vec4<f32> {
     if (c <= 0.0) {
         discard;
     }
-    return vec4<f32>(in.color.rgb, in.color.a * c);
+    let alpha = in.color.a * c;
+    // An image with a transparent background is laid over the window with display values, where
+    // a light color blended in linear light spreads too far: a thin line would look fat.
+    let dim = select(1.0, pow(alpha, 1.2), view.background.a < 0.5);
+    return vec4<f32>(in.color.rgb * dim, alpha);
 }
 
 @fragment

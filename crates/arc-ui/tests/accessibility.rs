@@ -230,9 +230,7 @@ fn palette_exposes_a_labelled_search_field_and_named_results() {
         .iter()
         .find(|n| n.role() == accesskit::Role::TextInput)
         .expect("search field");
-    let label_ids = field.labelled_by();
-    assert_eq!(label_ids.len(), 1);
-    assert!(named(&nodes, accesskit::Role::Label, "Search commands").is_some());
+    assert_eq!(field.label(), Some("Search commands"));
     // Only the enabled command is listed.
     assert!(named(&nodes, accesskit::Role::Button, "Save").is_some());
     assert!(named(&nodes, accesskit::Role::Button, "Undo").is_none());
