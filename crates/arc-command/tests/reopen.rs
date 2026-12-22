@@ -31,7 +31,7 @@ fn owner() -> LockOwner {
 }
 
 /// Opens the package, serves `messages` over the protocol or MCP, saves, and gives the replies.
-fn run(path: &Path, mcp: bool, messages: &[Value]) -> Vec<Value> {
+fn run(path: &Path, mcp: bool, seed: u64, messages: &[Value]) -> Vec<Value> {
     let mut package = Package::open(path, Mode::Edit(&owner()), &Limits::DEFAULT).unwrap();
     let document: Document = package
         .open_document(
@@ -43,6 +43,7 @@ fn run(path: &Path, mcp: bool, messages: &[Value]) -> Vec<Value> {
         .unwrap();
     let documents = BTreeMap::from([("main".to_owned(), document)]);
     let mut config = ServerConfig::new("arc-test", "0.1.0", [Permission::Read, Permission::Edit]);
+    config.seed = seed;
     if mcp {
         config.surface = Surface::Mcp;
     }
@@ -126,15 +127,26 @@ fn a_saved_document_takes_new_objects_over_serve_and_mcp() {
         ),
     ];
     for round in 0..2 {
-        let reply = run(&path, false, &serve).pop().unwrap();
+        let reply = run(&path, false, 0, &serve).pop().unwrap();
         assert!(reply.get("error").is_none(), "serve {round}: {reply}");
-        let reply = run(&path, true, &mcp).pop().unwrap();
+        let reply = run(&path, true, 0, &mcp).pop().unwrap();
         assert_eq!(
             reply["result"]["isError"],
             json!(false),
             "mcp {round}: {reply}"
         );
     }
+    // The server's seed stands in for a request that names none: the same one gives the same
+    // identifiers on new documents, another one gives others.
+    let made = |name: &str, seed: u64| {
+        let other = dir.join(name);
+        let _ = std::fs::remove_file(&other);
+        drop(Package::create(&other, &Metadata::default(), &owner()).unwrap());
+        let reply = run(&other, false, seed, &serve).pop().unwrap();
+        reply["result"]["value"]["id"].clone()
+    };
+    assert_eq!(made("a.arcpkg", 7), made("b.arcpkg", 7));
+    assert_ne!(made("c.arcpkg", 7), made("d.arcpkg", 8));
     let package = Package::open(&path, Mode::ReadOnly, &Limits::DEFAULT).unwrap();
     let loaded = package.load(types(), &LoadOptions::default()).unwrap();
     assert_eq!(loaded.snapshot.iter().count(), 4);

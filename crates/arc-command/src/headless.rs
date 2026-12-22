@@ -157,7 +157,8 @@ usage: <product>-cli <subcommand> [flags]
                                                 serve the automation protocol on stdin/stdout
   mcp [<file>] [--save] [--create] [--record M] serve the Model Context Protocol on stdin/stdout
   help                                          this text
-flags: --read-root <dir>, --write-root <dir> (repeatable), --allow-edit, --allow-network,
+flags: --seed N (run, play, batch, serve, mcp), --read-root <dir>, --write-root <dir>
+       (repeatable), --allow-edit, --allow-network,
        --allow-process, --json (output is always JSON); --create makes an empty package at
        a new path inside a write root; P is JSON text or @<file>;
        M is a macro file path inside the read roots (--macro) or write roots (--record)
@@ -405,7 +406,7 @@ fn flag_into(
             o.record = Some(PathBuf::from(value()?));
         }
         "--seed" => {
-            allowed(&[Sub::Run])?;
+            allowed(&[Sub::Run, Sub::Serve, Sub::Mcp, Sub::Play, Sub::Batch])?;
             once(o.seed.is_some())?;
             let seed = text(value()?)?;
             let seed = (!seed.starts_with('+'))
@@ -644,7 +645,7 @@ where
                 .values()
                 .next()
                 .ok_or_else(|| usage("arguments"))?;
-            let result = play_on(product, document, &session, &steps)?;
+            let result = play_on(product, document, &session, &steps, o.seed.unwrap_or(0))?;
             save_if(o.save, &mut packages, &documents, created)?;
             (result, Exit::Success)
         }
@@ -712,6 +713,7 @@ fn config(o: &Options, product: &Product) -> Result<ServerConfig, Failure> {
     config.roots = Roots::new(&o.read_roots, &o.write_roots)?;
     config.clock = Arc::clone(&product.clock);
     config.last = product.last.clone();
+    config.seed = o.seed.unwrap_or(0);
     if o.sub == Sub::Mcp {
         config.surface = Surface::Mcp;
     }
@@ -775,14 +777,22 @@ fn read_macro(
 }
 
 /// Plays `steps` on `document` and gives the output: the revision after playback and, per
-/// step, its line number, command and result value.
+/// step, its line number, command and result value. `seed` is mixed into the steps that were not
+/// recorded (a command list); a recorded step keeps the identifiers it was recorded with.
 fn play_on(
     product: &Product,
     document: &Document,
     session: &Session,
     steps: &[MacroStep],
+    seed: u64,
 ) -> Result<Value, Failure> {
-    let outcomes = macros::play(&product.registry, document, session, steps, "macro")?;
+    let mut steps = steps.to_vec();
+    for step in &mut steps {
+        if step.revision.is_none() {
+            step.seed ^= seed;
+        }
+    }
+    let outcomes = macros::play(&product.registry, document, session, &steps, "macro")?;
     let results: Vec<Value> = steps
         .iter()
         .zip(&outcomes)
@@ -813,7 +823,7 @@ fn batch<W: Write>(
         let mut created = Vec::new();
         let played = open(product, &config.roots, path, o, setup, limits, &mut created).and_then(
             |(mut package, document)| {
-                let result = play_on(product, &document, &session, &steps)?;
+                let result = play_on(product, &document, &session, &steps, o.seed.unwrap_or(0))?;
                 if o.save {
                     package.save_document(&document, &[], None, &mut |_| Ok(()))?;
                 }
