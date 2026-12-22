@@ -977,6 +977,8 @@ turns it into a `ViewFrame` that keeps the target, distance, projection and clip
 caller animates with `arc_gpu::navigation::interpolate`. The 26 targets are focusable buttons
 named by `ui-view-cube-*` messages, hidden ones included. Only the pointer-hovered region is
 highlighted; a focused target is shown by a focus indicator around the whole cube.
+A home control beside the cube is drawn while the pointer is over the cube or the control has the
+keyboard focus; `CubeOutput::home` asks the caller for the whole model seen from `CubeTarget::HOME`.
 
 ## Capabilities
 

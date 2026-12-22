@@ -301,6 +301,9 @@ view state of overrides, sections and manipulators is described in
 
 Edges are moved toward the eye by a small relative allowance and by one and a half pixels, so a
 face at a slant does not cut its own edge into dots.
+`ShadedWithEdges` leaves out the edges of an item whose mean gap between edges (its surface over
+their length) is below 0.4 pixels: a railing seen from afar keeps its color instead of turning
+black. The other modes draw all edges.
 
 Edges are the feature edges of each geometry, extracted once when it is added: boundary edges
 (one face), non-manifold edges (more than two faces) and edges whose two faces meet at more than

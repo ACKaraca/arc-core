@@ -271,3 +271,46 @@ fn a_face_in_the_plane_of_the_ground_shows_over_it() {
         assert_eq!(center, RED);
     }
 }
+
+/// Red pixels of a field of ten by ten squares, side by side, each of side `2 · scale`.
+fn red_of_a_field(scale: f32, mode: ShadingMode) -> usize {
+    let (_, mut scene, mut renderer) = setup();
+    let geometry = scene.add_geometry(&square(), &Point3::origin()).unwrap();
+    let step = f64::from(scale) * 2.0;
+    let instances = (0..100)
+        .map(|i| {
+            let at = Point3::new(f64::from(i % 10) * step, f64::from(i / 10) * step, 0.0);
+            square_at(at, scale, 0.0, Color::new(1.0, 0.0, 0.0, 1.0))
+        })
+        .collect();
+    let mesh = MeshItem {
+        geometry,
+        origin: Point3::origin(),
+        instances,
+    };
+    scene
+        .update(vec![(ids(1)[0], vec![RenderItem::Mesh(mesh)])])
+        .unwrap();
+    let settings = RenderSettings {
+        mode,
+        ..RenderSettings::DEFAULT
+    };
+    let frame = top_view(Point3::origin(), f64::from(SIZE));
+    let image = renderer
+        .render_to_image(&mut scene, &frame, SIZE, SIZE, &settings)
+        .unwrap();
+    (0..SIZE * SIZE)
+        .filter(|i| image.pixel(i % SIZE, i / SIZE) == Some(RED))
+        .count()
+}
+
+#[test]
+fn edges_closer_than_the_pixels_leave_a_lit_face_its_color() {
+    let lit = ShadingMode::ShadedWithEdges;
+    // Sides of 1.4 pixels: edges on every pixel would hide the whole field of 14 by 14.
+    assert!(red_of_a_field(0.7, lit) > 150);
+    // Sides of 4 pixels keep their edges.
+    assert!(red_of_a_field(2.0, lit) < 1400);
+    // Edges alone are all a wireframe has.
+    assert!(red_of_a_field(0.7, ShadingMode::Wireframe) > 0);
+}

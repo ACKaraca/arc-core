@@ -1070,7 +1070,10 @@ impl Renderer {
                     Pass::Edges => {
                         pass.set_pipeline(self.pipeline(Kind::Edge, false)?);
                         draw_styled(&mut pass, &styled, &style_binds, &base, |p, items| {
-                            draw_meshes(p, scene, items.iter().copied(), true)
+                            // Faces without shading are told apart by their edges alone.
+                            let lit = settings.mode == ShadingMode::ShadedWithEdges;
+                            let items = items.iter().copied().filter(|i| !(lit && i.crowded));
+                            draw_meshes(p, scene, items, true)
                         })?;
                         if settings.silhouette_edges && faces.is_some() {
                             pass.set_pipeline(self.pipeline(Kind::Silhouette, false)?);

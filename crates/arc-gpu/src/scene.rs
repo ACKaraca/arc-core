@@ -300,6 +300,10 @@ impl MemoryReport {
     }
 }
 
+/// The least mean gap between the feature edges of an item, in pixels, that keeps them over lit
+/// faces: below it a railing seen from afar would turn into a black block.
+const MIN_EDGE_GAP_PX: f64 = 0.4;
+
 #[derive(Debug)]
 struct GeometryEntry {
     vertices: AllocId,
@@ -307,6 +311,8 @@ struct GeometryEntry {
     index_count: u32,
     /// The feature edges as index pairs in the index pool, when there are any.
     edges: Option<(AllocId, u32)>,
+    /// The mean gap between the feature edges: the surface over their length, in item units.
+    edge_gap: f64,
     /// The silhouette records in the vertex pool and the edge count, when derived.
     silhouettes: Option<(AllocId, u32)>,
     radius: f64,
@@ -484,6 +490,9 @@ pub(crate) struct ItemEntry {
     pub(crate) mirrored: bool,
     /// The level of detail drawn this frame, when the item's geometry has levels.
     pub(crate) shown: Option<GeometryId>,
+    /// The feature edges lie closer together than [`MIN_EDGE_GAP_PX`] this frame: over lit faces
+    /// they would only blacken the item.
+    pub(crate) crowded: bool,
     translation_dirty: bool,
     /// The cumulative segment count at the end of each path of a line or curve item.
     path_ends: Vec<u32>,
@@ -1088,9 +1097,25 @@ impl Scene {
         }
         let index_count = triangle_count * 3;
         let mut edge_bytes = Vec::new();
+        let point = |i: u32| {
+            let p = positions.get(i as usize).map(|p| p.to_array());
+            p.map_or_else(Vector3::zeros, |p| Vector3::from(p.map(f64::from)))
+        };
+        let mut edge_length = 0.0;
         for pair in feature_edge_pairs(mesh)? {
             put_u32(&mut edge_bytes, &pair);
+            edge_length += (point(pair[0]) - point(pair[1])).norm();
         }
+        let surface: f64 = mesh
+            .triangles()
+            .iter()
+            .map(|&[a, b, c]| (point(b) - point(a)).cross(&(point(c) - point(a))).norm() / 2.0)
+            .sum();
+        let edge_gap = if edge_length > 0.0 {
+            surface / edge_length
+        } else {
+            f64::INFINITY
+        };
         let (silhouette_bytes, silhouette_count) = if self.limits.silhouette_edges {
             let uploaded: Vec<[f32; 3]> = positions.iter().map(|p| p.to_array()).collect();
             silhouette_records(mesh, &uploaded)
@@ -1165,6 +1190,7 @@ impl Scene {
                 indices,
                 index_count,
                 edges,
+                edge_gap,
                 silhouettes,
                 radius,
                 bounds,
@@ -1304,11 +1330,14 @@ impl Scene {
                 let ItemGpu::Mesh { geometry, .. } = item.gpu else {
                     continue;
                 };
+                let view = ViewParams {
+                    distance: distance(&item.origin, item.radius),
+                    pixels_per_unit: pixels_per_unit * item.scale,
+                };
+                item.crowded = self.geometries.get(&geometry).is_some_and(|g| {
+                    g.edge_gap * view.pixels_per_unit / view.distance < MIN_EDGE_GAP_PX
+                });
                 item.shown = self.lods.get(&geometry).and_then(|group| {
-                    let view = ViewParams {
-                        distance: distance(&item.origin, item.radius),
-                        pixels_per_unit: pixels_per_unit * item.scale,
-                    };
                     let level = group.chain.select(budget_px, &view).unwrap_or(0);
                     group.levels.get(level).copied()
                 });
@@ -1513,6 +1542,7 @@ impl Scene {
                         visible: true,
                         scale: largest_scale,
                         shown: None,
+                        crowded: false,
                         translation_dirty: true,
                         path_ends: Vec::new(),
                         curve: None,
@@ -1568,6 +1598,7 @@ impl Scene {
             visible: true,
             scale: 1.0,
             shown: None,
+            crowded: false,
             translation_dirty: true,
             path_ends: encoded.path_ends,
             curve,
