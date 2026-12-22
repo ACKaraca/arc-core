@@ -701,3 +701,39 @@ proptest! {
         prop_assert_eq!(&out.entities[0].props.layer, "WALLS");
     }
 }
+
+#[test]
+fn an_associated_dimension_is_written_where_its_geometry_is_now() {
+    let mut env = Env::new();
+    let space = env.space("model", "millimeter");
+    let line = |x: f64| {
+        curve_json(&Curve2::Segment(
+            arc_geom::Segment2::new(Point2::new(0.0, 0.0), Point2::new(x, 0.0)).unwrap(),
+        ))
+    };
+    let id = env.create(
+        "core.draft.entity.create",
+        json!({"owner": space.to_string(), "geometry": line(10.0)}),
+    );
+    env.create(
+        "core.draft.dimension.create",
+        json!({"owner": space.to_string(), "kind": "linear", "line_position": [0.0, 5.0], "points": [
+            {"object": id.to_string(), "key": "start"},
+            {"object": id.to_string(), "key": "end"},
+        ]}),
+    );
+    env.run(
+        "core.draft.entity.modify",
+        json!({"objects": [id.to_string()], "field": "geometry", "value": line(25.0)}),
+    );
+    let drawing = env.exported(space);
+    let points: Vec<_> = drawing
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Dimension(d) => Some((d.point13, d.point14)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(points, [(Some([0.0, 0.0, 0.0]), Some([25.0, 0.0, 0.0]))]);
+}
