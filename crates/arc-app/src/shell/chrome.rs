@@ -1335,16 +1335,23 @@ fn draw_wide(
         }
         ToolView::Choice { hint, state, pick } => {
             let current = state.current.clone().unwrap_or_default();
-            let combo = egui::ComboBox::from_id_salt("arc-toolbar-choice")
-                .selected_text(current.as_str())
-                .show_ui(ui, |ui| {
-                    for option in &state.options {
-                        let selected = state.current.as_deref() == Some(option.as_str());
-                        if ui.selectable_label(selected, option.as_str()).clicked() && !selected {
-                            *reply = Some(ToolReply::Intent(pick(option)));
-                        }
-                    }
-                });
+            // Without choices the list is there but inactive.
+            let combo = ui
+                .add_enabled_ui(!state.options.is_empty(), |ui| {
+                    egui::ComboBox::from_id_salt("arc-toolbar-choice")
+                        .icon(controls::combo_mark)
+                        .selected_text(current.as_str())
+                        .show_ui(ui, |ui| {
+                            for option in &state.options {
+                                let selected = state.current.as_deref() == Some(option.as_str());
+                                let entry = ui.selectable_label(selected, option.as_str());
+                                if entry.clicked() && !selected {
+                                    *reply = Some(ToolReply::Intent(pick(option)));
+                                }
+                            }
+                        })
+                })
+                .inner;
             if let Some(hint) = hint {
                 combo.response.on_hover_text(hint.as_str());
             }
