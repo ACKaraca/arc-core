@@ -1343,7 +1343,7 @@ fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut O
         let flag = bar.state_id.with("overflow");
         let overflowed: bool = ui.data(|d| d.get_temp(flag)).unwrap_or(false);
         // Each tab keeps its own place: the offset of one says nothing about another.
-        let shown = ui.horizontal(|ui| {
+        let shown = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let step = (ui.available_width() * 0.6).max(ARROW_W);
             let offset: [f32; 2] = ui
@@ -1597,19 +1597,24 @@ mod tests {
 
     /// The left edge of the last tool of the ribbon after the frames with `events` each.
     fn last_tool_x(ctx: &egui::Context, frames: Vec<Vec<egui::Event>>) -> f64 {
+        last_tool(ctx, 400.0, frames)[0]
+    }
+
+    /// The left and top edge of the last tool on a screen of `width` after `frames`.
+    fn last_tool(ctx: &egui::Context, width: f32, frames: Vec<Vec<egui::Event>>) -> [f64; 2] {
         let colors = arc_ui::Appearance::default().tokens().colors;
         let look = Look {
             icons: None,
             colors: &colors,
         };
         let bar = ribbon_bar();
-        let mut x = 0.0;
+        let mut at = [0.0; 2];
         for events in frames {
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(400.0, 200.0),
+                        egui::vec2(width, 200.0),
                     )),
                     events,
                     ..Default::default()
@@ -1619,7 +1624,7 @@ mod tests {
                 },
             );
             out.textures_delta.clear();
-            x = out
+            at = out
                 .platform_output
                 .accesskit_update
                 .and_then(|u| {
@@ -1628,9 +1633,9 @@ mod tests {
                         .filter(|(_, n)| n.label() == Some("Tool 29"))
                         .find_map(|(_, n)| n.bounds())
                 })
-                .map_or(x, |b| b.x0);
+                .map_or(at, |b| [b.x0, b.y0]);
         }
-        x
+        at
     }
 
     /// The height the ribbon takes for a bar of `tools` buttons after a few frames.
@@ -1698,6 +1703,17 @@ mod tests {
             );
         }
         assert!(x < 400.0, "{before} {x}");
+    }
+
+    #[test]
+    fn the_tools_of_an_overflowing_ribbon_stay_at_the_height_of_one_that_fits() {
+        let top = |width| {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            last_tool(&ctx, width, vec![Vec::new(); 6])[1]
+        };
+        let (narrow, wide) = (top(400.0), top(6000.0));
+        assert!((narrow - wide).abs() < 0.5, "{narrow} {wide}");
     }
 
     #[test]
