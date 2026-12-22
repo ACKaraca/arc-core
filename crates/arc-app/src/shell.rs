@@ -874,6 +874,13 @@ impl Shell {
         tracing::info!(recoverable = self.recovery.len(), "shell started");
     }
 
+    /// See [`CommandLineView::yield_delete`](arc_ui::CommandLineView::yield_delete).
+    fn yield_delete(&self, app: &Application, ctx: &egui::Context, events: &[egui::Event]) {
+        if let Some(view) = app.active().and_then(|tab| self.views.get(&tab)) {
+            view.line_view.yield_delete(ctx, events);
+        }
+    }
+
     fn notify(&mut self, severity: Severity, error: &Error) {
         let args = error
             .arguments()
@@ -1348,6 +1355,7 @@ impl Shell {
                 let _ = session.set_setting(commands::LANGUAGE_SETTING, tag.clone());
             }
         }
+        self.yield_delete(app, ctx, &input.raw.events);
         // A key the keymap binds is handled by the binding alone: the press leaves the frame's
         // events, so no widget (the command line's undo keys, a text field) handles it again.
         let keyed = self.chords.take_events(

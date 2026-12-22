@@ -1160,6 +1160,41 @@ fn a_key_the_product_binds_runs_once_and_the_command_line_does_not_run_it_again(
     );
 }
 
+/// After a typed line the empty command field still has the keyboard: a bound Delete is for the
+/// selection then, and for the text while there is some.
+#[test]
+fn delete_after_a_typed_line_runs_its_binding_and_not_while_text_is_in_the_line() {
+    let dir = TempDir::new("delete-key");
+    let mut app = app(&dir.0, false);
+    let mut config = config();
+    config.bindings = vec![arc_ui::Binding {
+        keys: "Delete".into(),
+        command: commands::EDIT_UNDO.into(),
+    }];
+    let mut shell = Shell::new(&app, config, None);
+    let ctx = egui::Context::default();
+    let tab = app.new_document().unwrap();
+    let session = Session::new(Surface::Ui, [Permission::Edit]);
+    let mut create = arc_command::Invocation::new(
+        "shell.point.create",
+        serde_json::json!({"position": [0.0, 0.0, 0.0]}),
+    );
+    create.seed = 1;
+    app.invoke(tab, &session, create).unwrap();
+    let mut press = |events: Vec<egui::Event>| {
+        frame(&mut shell, &mut app, &ctx, events, Vec::new(), false);
+        frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+        let document = app.tab(tab).unwrap().document();
+        (document.undo_step_list(10).len(), ctx.text_edit_focused())
+    };
+    let none = egui::Modifiers::NONE;
+    press(Vec::new());
+    assert_eq!(press(vec![egui::Event::Text("nothing".into())]), (1, true));
+    assert_eq!(press(vec![key(egui::Key::Delete, none)]), (1, true));
+    assert_eq!(press(vec![key(egui::Key::Enter, none)]), (1, true));
+    assert_eq!(press(vec![key(egui::Key::Delete, none)]).0, 0);
+}
+
 /// Starts the test command without a path, as a menu entry would, on a new document.
 fn export_request(shell: &mut Shell, app: &mut Application, ctx: &egui::Context) -> Request {
     open_new_document(shell, app, ctx);

@@ -213,6 +213,8 @@ pub struct CommandLineView {
     /// Actions of further submits in the same frame; the host takes them with
     /// [`Self::take_queued`] after each draw.
     queued: Vec<LineAction>,
+    /// The input field, once drawn.
+    field: Option<egui::Id>,
     /// Moves keyboard focus to the input field in the next pass; cleared by [`Self::show_with`].
     /// A host sets it when the user types outside any text field.
     pub take_focus: bool,
@@ -317,6 +319,7 @@ impl CommandLineView {
         context: &LineContext<'_>,
     ) -> Option<LineAction> {
         let id = ui.make_persistent_id("arc-command-line");
+        self.field = Some(id);
         if std::mem::take(&mut self.take_focus) {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -409,6 +412,29 @@ impl CommandLineView {
             }
         }
         action
+    }
+
+    /// Gives up the keyboard focus the field kept after a finished command, when a Delete press
+    /// has nothing to delete in it: the line is empty and no command runs, so the key is meant
+    /// for the selection. A host calls it before it reads its key bindings.
+    pub fn yield_delete(&self, ctx: &egui::Context, events: &[egui::Event]) {
+        let delete = |e: &egui::Event| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::Delete,
+                    pressed: true,
+                    ..
+                }
+            )
+        };
+        if self.input.is_empty()
+            && self.command.is_none()
+            && let Some(id) = self.field
+            && events.iter().any(delete)
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
     }
 
     /// The further actions of the last draw, oldest first: a frame that carries several Enters
