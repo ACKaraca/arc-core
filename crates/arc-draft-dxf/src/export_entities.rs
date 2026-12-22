@@ -576,7 +576,17 @@ impl Exporter<'_> {
                 "dimension_association",
             );
         }
-        let pts: Vec<Point2> = points.iter().map(|p| p.position).collect();
+        // The stored position of an associated point is the one of its creation: the file takes the
+        // point its geometry gives now.
+        let pts: Vec<Point2> = points
+            .iter()
+            .map(|p| {
+                arc_draft::dimension::resolve_definition_point(self.snapshot, p)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(p.position)
+            })
+            .collect();
         let line = point_of(r.get("line_position"))?;
         let text_position = point_of(r.get("text_position"));
         let mut d = dimension_data(kind, &pts, line, r.f64_or("rotation", 0.0), z)?;
