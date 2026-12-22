@@ -556,7 +556,8 @@ stream's units are millimeters from the lower left corner of the page.
   same profile accepts), `record_count` the plot items plus pages (and, for SVG, viewport clips), `array_length` the vertices of
   one polyline, flattened curve or list of pieces, `string_bytes` the title. Counts are checked
   before any work, the file size before every item and at the end, and each failure is
-  `io.limit_exceeded` whose argument `limit` names the field. `nesting_depth` and the decompression
+  `io.limit_exceeded` whose argument `limit` names the field. The PDF writer counts page content before
+  it is compressed; its streams are deflated and a pen is written only when it changes. `nesting_depth` and the decompression
   limits do not apply. The caller ends a write by cancelling; the token is checked before every
   item and a cancelled write returns `base.cancelled`. Progress reports items done and in total
   (plot items plus one per page, and per clip in SVG) on the first item, every 256 items and at the end.

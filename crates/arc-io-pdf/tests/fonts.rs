@@ -71,12 +71,12 @@ fn object(pdf: &[u8], number: usize) -> &[u8] {
     &pdf[at + head.len()..at + end]
 }
 
-/// The raw stream data of object `number`.
-fn stream_of(pdf: &[u8], number: usize) -> &[u8] {
+/// The inflated stream data of object `number`.
+fn stream_of(pdf: &[u8], number: usize) -> Vec<u8> {
     let body = object(pdf, number);
     let start = body.windows(7).position(|w| w == b"stream\n").unwrap() + 7;
     let end = body.windows(10).rposition(|w| w == b"\nendstream").unwrap();
-    &body[start..end]
+    miniz_oxide::inflate::decompress_to_vec_zlib(&body[start..end]).unwrap()
 }
 
 /// The number that follows `key` in the text of `body`, as `key N 0 R`.
@@ -97,7 +97,7 @@ fn font_file(pdf: &[u8]) -> Vec<u8> {
     let font = reference(page, "/F0 ");
     let descendant = reference(object(pdf, font), "/DescendantFonts [");
     let descriptor = reference(object(pdf, descendant), "/FontDescriptor ");
-    stream_of(pdf, reference(object(pdf, descriptor), "/FontFile2 ")).to_vec()
+    stream_of(pdf, reference(object(pdf, descriptor), "/FontFile2 "))
 }
 
 /// Counts the moves of the outline of glyph `gid` in `font`.
@@ -166,7 +166,7 @@ fn to_unicode_maps_the_turkish_letters() {
     let descendant = reference(object(pdf, 4), "/F0 ");
     let type0 = object(pdf, descendant);
     let to_unicode = stream_of(pdf, reference(type0, "/ToUnicode "));
-    let text = String::from_utf8_lossy(to_unicode);
+    let text = String::from_utf8_lossy(&to_unicode);
     for c in "ĞğŞşİıÖöÜüÇç".chars() {
         assert!(text.contains(&format!("<{:04X}>", c as u32)), "{c}");
     }

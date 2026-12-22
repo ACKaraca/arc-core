@@ -321,6 +321,7 @@ dependencies = [
  "arc-geom",
  "arc-io-common",
  "image",
+ "miniz_oxide 0.9.1",
  "proptest",
  "resvg",
  "schemars",

@@ -14,6 +14,7 @@ arc-command = { workspace = true }
 arc-io-common = { workspace = true }
 arc-draft = { workspace = true }
 arc-geom = { workspace = true }
+miniz_oxide = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

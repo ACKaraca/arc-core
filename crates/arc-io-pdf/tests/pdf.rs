@@ -11,6 +11,7 @@ use arc_io_pdf::{Output, WriteOptions, write_pdf};
 use common::{
     assert_report_valid, empty, glyphs, ids, nurbs, p, pen, reasons, ring, scene, segment, stroke,
 };
+use miniz_oxide::inflate::decompress_to_vec_zlib;
 
 fn write(streams: &[&PlotStream]) -> Output {
     let out = write_pdf(streams, &mut WriteOptions::default()).unwrap();
@@ -62,12 +63,36 @@ fn parse(bytes: &[u8]) -> Parsed {
             &rest[..20.min(rest.len())]
         );
         let body = &rest[head.len()..rest.find("\nendobj\n").unwrap()];
-        objects.push((n, body.to_owned()));
+        objects.push((n, inflated(body, &bytes[at + head.len()..])));
     }
     assert!(lines.next().unwrap().starts_with("trailer"));
     let trailer = lines.next().unwrap();
     assert!(trailer.contains(&format!("/Size {count}")) && trailer.contains("/Root 1 0 R"));
     Parsed { text, objects }
+}
+
+/// The text of an object with its stream, whose raw bytes are in `raw`, inflated; checks that
+/// the stated length is exact.
+fn inflated(body: &str, raw: &[u8]) -> String {
+    let Some(start) = body.find(">>\nstream\n").map(|at| at + 10) else {
+        return body.to_owned();
+    };
+    assert!(body[..start].contains("/Filter /FlateDecode"), "{body}");
+    let length: usize = body
+        .strip_prefix("<< /Length ")
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        &body[start + length..],
+        "\nendstream",
+        "the length is exact"
+    );
+    let data = decompress_to_vec_zlib(&raw[start..start + length]).unwrap();
+    format!("{}{}", &body[..start], latin1(&data))
 }
 
 impl Parsed {
@@ -91,21 +116,7 @@ impl Parsed {
             .parse()
             .unwrap();
         let body = &self.objects.iter().find(|(k, _)| *k == n).unwrap().1;
-        let length: usize = body
-            .strip_prefix("<< /Length ")
-            .unwrap()
-            .split(' ')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let start = body.find("stream\n").unwrap() + 7;
-        let stream = &body[start..start + length];
-        assert!(
-            body[start + length..].starts_with("endstream"),
-            "the length is exact"
-        );
-        stream
+        body.split_once("stream\n").unwrap().1
     }
 }
 
@@ -298,6 +309,49 @@ fn layers_are_optional_content_groups() {
     assert!(!reasons(&out.report).contains(&"io.pdf.layers_dropped"));
 }
 
+/// A pen is written once for the strokes that share it, and again after a `Q` that dropped it.
+#[test]
+fn the_pen_is_written_when_it_changes_only() {
+    let id = ids(5);
+    let line = |i: usize, color, width| {
+        stroke(id[i], segment(p(1.0, 1.0), p(9.0, 9.0)), pen(color, width))
+    };
+    let mut s = empty(50.0, 50.0);
+    let half = Color::new(0.0, 0.0, 0.0, 0.5);
+    let red = Color::new(1.0, 0.0, 0.0, 1.0);
+    s.items = vec![
+        line(0, Color::BLACK, 0.5),
+        line(1, Color::BLACK, 0.5),
+        line(2, half, 0.25),
+        line(3, Color::BLACK, 0.5),
+        line(4, red, 0.5),
+    ];
+    let parsed = parse(&write(&[&s]).bytes);
+    let pens: Vec<&str> = parsed
+        .content(0)
+        .lines()
+        .skip_while(|l| *l != "4 M")
+        .filter(|l| [" RG", " j", "q", "Q", "S"].iter().any(|e| l.ends_with(e)))
+        .collect();
+    assert_eq!(
+        pens,
+        [
+            "0 0 0 RG",
+            "1.4173 w 0 J 0 j",
+            "S",
+            "S",
+            "q",
+            "0.7087 w 0 J 0 j",
+            "S",
+            "Q",
+            "S",
+            "1 0 0 RG",
+            "S",
+            "Q",
+        ]
+    );
+}
+
 #[test]
 fn transparency_uses_an_extended_graphics_state() {
     let id = ids(1);
@@ -379,9 +433,11 @@ fn limits_cancellation_and_progress() {
         .0,
         "io.limit_exceeded"
     );
+    // The content counts before it is compressed.
+    let plain = parse(&write(&[&s]).bytes).content(0).len() as u64;
     let mut ok = WriteOptions {
         limits: Limits {
-            input_bytes: size,
+            input_bytes: size.max(plain),
             ..Limits::CONSTRAINED
         },
         ..WriteOptions::default()
