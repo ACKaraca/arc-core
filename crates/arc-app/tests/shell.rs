@@ -734,6 +734,12 @@ fn a_registered_controller_owns_the_command_panel_option_bar_and_viewport_clicks
     assert!(shows(&run.nodes, "test-prompt"));
     assert!(shows(&run.nodes, "test-history-line"));
     let option = button(&run.nodes, "test-option-yes (y)");
+    // The options are in the strip under the tool rows, and the status line says the prompt.
+    assert!(option.bounds().unwrap().y1 < 120.0, "{:?}", option.bounds());
+    assert!(run.nodes.iter().any(|n| {
+        let text = n.label().or_else(|| n.value());
+        text.is_some_and(|t| t.starts_with("test-prompt \u{b7} "))
+    }));
 
     // A click in the viewport goes to the controller, which consumes it.
     let at = egui::pos2(200.0, 200.0);

@@ -853,6 +853,29 @@ pub struct WindowModel {
     pub panels: Vec<String>,
 }
 
+/// The options strip of a tab whose tool or selection a controller drives: one row of fixed
+/// height under the tool rows, there also while it is empty, so that the drawing does not move.
+fn show_options(ui: &mut Ui, view: &mut View, localize: &dyn Localize, actions: &mut Vec<Action>) {
+    let Some(controller) = view.interaction.as_deref() else {
+        return;
+    };
+    let options = controller_output(controller, &view.selection).options;
+    let t = tokens(ui);
+    let (m, c) = (t.metrics, t.colors);
+    egui::Panel::top("arc-app-options")
+        .exact_size(m.row_height + m.spacing * 2.0)
+        .frame(
+            egui::Frame::new()
+                .fill(c.surface)
+                .inner_margin(egui::Margin::from(m.spacing)),
+        )
+        .show(ui, |ui| {
+            if let Some(text) = view.option_bar.show(ui, &options, localize) {
+                actions.push(Action::Line(LineAction::Submit(text)));
+            }
+        });
+}
+
 fn dock_panels(dock: &Dock, out: &mut Vec<String>) {
     match dock {
         Dock::Tabs { tabs, .. } => out.extend(tabs.iter().cloned()),
@@ -1398,7 +1421,11 @@ impl Shell {
             line: CommandLine::new(),
             line_view: CommandLineView::default(),
             interaction: None,
-            option_bar: OptionBar::default(),
+            option_bar: {
+                let mut bar = OptionBar::default();
+                bar.one_row = true;
+                bar
+            },
             grid: PropertyGrid::default(),
             tree: TreeView::default(),
             diagnostics: DiagnosticsPanel::default(),
@@ -1819,6 +1846,9 @@ impl Shell {
             ctx.run_ui(input.raw, |ui| {
                 if main {
                     chrome::show_frame(ui, &chrome_frame, &mut actions);
+                    if let Some(view) = view.as_deref_mut() {
+                        show_options(ui, view, input.localize, &mut actions);
+                    }
                 }
                 if main {
                     if let Some(tab) = active.and_then(|t| app_ref.tab(t).ok()) {
@@ -1891,8 +1921,8 @@ impl Shell {
         self.finish(app, full, choices, actions)
     }
 
-    /// The command that asks for something in `tab`, and the short note about it for the status
-    /// bar; the command line has the whole prompt.
+    /// The command that asks for something in `tab`, and the line about it for the status bar:
+    /// the tool, its prompt and the keys that answer it.
     fn running(
         &self,
         app: &Application,
@@ -1904,13 +1934,15 @@ impl Shell {
             return (None, None);
         };
         let registry = &app.product().headless().registry;
-        let name = view.started.as_deref().and_then(|c| registry.get(c));
-        let keys = STATUS_KEYS.text(localize);
-        let note = name.map_or(keys.clone(), |spec| {
-            let tool = arc_ui::resolve(localize, spec.label(), &[]);
-            format!("{tool} \u{b7} {keys}")
-        });
-        (view.started.clone(), Some(note))
+        let tool = view.started.as_deref().and_then(|c| registry.get(c));
+        let tool = tool.map(|spec| arc_ui::resolve(localize, spec.label(), &[]));
+        let prompt = view.shown_prompt.as_ref();
+        let prompt = prompt.map(|p| arc_ui::prompt_text(p, localize));
+        let note: Vec<String> = [tool, prompt, Some(STATUS_KEYS.text(localize))]
+            .into_iter()
+            .flatten()
+            .collect();
+        (view.started.clone(), Some(note.join(" \u{b7} ")))
     }
 
     /// Whether a drawing has been prepared for longer than the time after which work shows.
@@ -4152,9 +4184,7 @@ impl Panel for CommandLinePanel {
             let viewport_id = view.widget.id;
             let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let line_view = &mut view.line_view;
-            let option_bar = &mut view.option_bar;
             let actions = &mut *cx.actions;
-            let localize = cx.localize;
             command_panel(ui, cx.colors, &lines, |ui| {
                 if let Some(action) = line_view.show_with(
                     ui,
@@ -4173,9 +4203,6 @@ impl Panel for CommandLinePanel {
                     && let Some(id) = viewport_id
                 {
                     ui.memory_mut(|m| m.request_focus(id));
-                }
-                if let Some(text) = option_bar.show(ui, &out.options, localize) {
-                    actions.push(Action::Line(LineAction::Submit(text)));
                 }
             });
             return;
