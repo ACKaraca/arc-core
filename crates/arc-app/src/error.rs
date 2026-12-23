@@ -79,6 +79,18 @@ pub mod codes {
         category: Category::LimitExceeded,
         message_id: "app-settings-file-too-large",
     };
+    /// An address or a secret is empty.
+    pub const SECRET_INVALID: ErrorCode = ErrorCode {
+        code: "app.secrets.invalid",
+        category: Category::InvalidInput,
+        message_id: "app-secrets-invalid",
+    };
+    /// The operating system's credential store cannot be read or changed.
+    pub const SECRET_STORE: ErrorCode = ErrorCode {
+        code: "app.secrets.store",
+        category: Category::Io,
+        message_id: "app-secrets-store",
+    };
     /// The system (managed) settings file exists but cannot be read.
     pub const MANAGED_READ_FAILED: ErrorCode = ErrorCode {
         code: "app.managed.read_failed",

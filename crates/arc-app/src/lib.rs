@@ -20,6 +20,8 @@ pub mod recent;
 #[cfg(feature = "render")]
 pub mod render;
 pub mod run_dir;
+#[cfg(feature = "window")]
+pub mod secrets;
 pub mod settings;
 pub mod settings_editor;
 pub mod settings_file;

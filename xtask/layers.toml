@@ -44,6 +44,7 @@ third_party = [
   "image",
   "insta",
   "interprocess",
+  "keyring-core",
   "miniz_oxide",
   "muda",
   "nalgebra",
@@ -73,6 +74,7 @@ third_party = [
   "wgpu",
   "windows-sys",
   "winit",
+  "windows-native-keyring-store",
 ]
 
 # Crates built for wasm32-unknown-unknown by `cargo xtask wasm`.

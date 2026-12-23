@@ -179,3 +179,5 @@ app-start-modified-days = { $count ->
     [one] Dün
    *[other] { $count } gün önce
 }
+app-secrets-invalid = Adres veya anahtar boş.
+app-secrets-store = Sistemin kimlik bilgisi deposu kullanılamadı.
