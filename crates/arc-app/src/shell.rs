@@ -256,7 +256,12 @@ fn show_free_panels(
         .resizable(true)
         .default_size((t.metrics.row_height * 7.0).max(ui.available_height() * 0.2))
         .show(ui, |ui| {
-            DockArea::default().show(ui, &mut strip, localize, title, content);
+            let area = DockArea {
+                // This strip is rebuilt every frame: a moved panel would not stay.
+                movable: false,
+                ..DockArea::default()
+            };
+            area.show(ui, &mut strip, localize, title, content);
         });
     let height = shown.response.rect.height();
     if ui.data(|d| d.get_temp::<f32>(free_panels_height())) != Some(height) {
@@ -808,6 +813,8 @@ pub struct Shell {
     copy_text: Option<String>,
     recorder: Option<Recorder>,
     default_layout: DockLayout,
+    /// Windows floated since [`Shell::take_floated`].
+    floated: Vec<String>,
     toolbar: Vec<ToolItem>,
     command_tabs: Vec<CommandTab>,
     quick_access: Vec<ToolItem>,
@@ -1002,6 +1009,7 @@ impl Shell {
             copy_text: None,
             recorder: None,
             default_layout: config.layout,
+            floated: Vec::new(),
             toolbar: config.toolbar,
             command_tabs: config.command_tabs,
             quick_access: config.quick_access,
@@ -1148,6 +1156,12 @@ impl Shell {
     /// The dock layout, to float, move or close panels.
     pub fn layout_mut(&mut self) -> &mut DockLayout {
         &mut self.layout
+    }
+
+    /// The windows floated since the last call: their rectangle places them, not a saved
+    /// placement.
+    pub fn take_floated(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.floated)
     }
 
     /// The secondary windows: one per floating dock tree.
@@ -1607,6 +1621,7 @@ impl Shell {
             }
         }
         self.yield_delete(app, ctx, &input.raw.events);
+        cancel_drag(ctx, &mut input.raw.events);
         // A key the keymap binds is handled by the binding alone: the press leaves the frame's
         // events, so no widget (the command line's undo keys, a text field) handles it again.
         let keyed = self.chords.take_events(
@@ -1627,21 +1642,9 @@ impl Shell {
         );
         // Escape that closes a menu or a popup closes only that: it is not also the viewport's or
         // the command line's Escape (which would clear the selection).
-        if egui::Popup::is_any_open(ctx) {
-            let escape = |e: &egui::Event| {
-                matches!(
-                    e,
-                    egui::Event::Key {
-                        key: egui::Key::Escape,
-                        pressed: true,
-                        ..
-                    }
-                )
-            };
-            if input.raw.events.iter().any(escape) {
-                input.raw.events.retain(|e| !escape(e));
-                egui::Popup::close_all(ctx);
-            }
+        if egui::Popup::is_any_open(ctx) && input.raw.events.iter().any(escape_press) {
+            input.raw.events.retain(|e| !escape_press(e));
+            egui::Popup::close_all(ctx);
         }
         // Typing and Tab over the viewport go to the product's controller first.
         if window.is_none() {
@@ -1676,6 +1679,7 @@ impl Shell {
             .filter(|(_, _, p)| !p.needs_document())
             .map(|(id, _, _)| id.clone())
             .collect();
+        let floating: Vec<[f32; 4]> = self.layout.floating().iter().map(|f| f.rect).collect();
         let (floating_at, mut own) = self.own_layout(window);
         let mut choices: Vec<Choice> = Vec::new();
         let main = window.is_none();
@@ -1915,6 +1919,12 @@ impl Shell {
         if let (Some(at), Some(own)) = (floating_at, own) {
             self.write_back(at, &own);
         }
+        // A panel that was just floated opens where it was put, not where it floated before.
+        let new = self
+            .windows()
+            .into_iter()
+            .filter(|w| !floating.contains(&w.rect));
+        self.floated.extend(new.map(|w| w.id));
         // A focus request nobody took (no command line is shown) does not wait for later frames.
         if let Some(view) = active.and_then(|t| self.views.get_mut(&t)) {
             view.line_view.take_focus = false;
@@ -2975,6 +2985,25 @@ fn millis(time: f64) -> u64 {
     } else {
         0
     }
+}
+
+/// Escape ends a drag (a panel on its way) before the keymap or the viewport take it.
+fn cancel_drag(ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+    if egui::DragAndDrop::has_any_payload(ctx) && events.iter().any(escape_press) {
+        events.retain(|e| !escape_press(e));
+        egui::DragAndDrop::clear_payload(ctx);
+    }
+}
+
+fn escape_press(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            pressed: true,
+            ..
+        }
+    )
 }
 
 /// The largest event coordinate, delta or factor magnitude accepted, in points.
