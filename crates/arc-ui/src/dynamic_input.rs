@@ -21,7 +21,7 @@ use egui::{
     Area, Context, Frame, Id, Key, Modifiers, Order, Pos2, Rect, Role, TextStyle, Vec2, WidgetInfo,
 };
 
-use crate::quantity::{QuantityField, select_all};
+use crate::quantity::{QuantityField, echo_line, select_all};
 use crate::text::{Localize, messages, resolve};
 
 /// The gap between the pointer and the panel, in logical points.
@@ -102,7 +102,7 @@ fn clamp_into(value: f32, low: f32, high: f32, length: f32) -> f32 {
 }
 
 /// A plain number typed in a field, read as [`QuantityField`] reads it: a decimal point or
-/// comma, arithmetic, and no number that could be grouped thousands.
+/// comma and arithmetic.
 #[must_use]
 pub fn parse_number(text: &str) -> Option<f64> {
     let field = QuantityField::new(Dimension::NONE, None);
@@ -226,9 +226,9 @@ impl DynamicInput {
                             let text = quantity.error_message(&error, "", localize);
                             ui.colored_label(ui.visuals().error_fg_color, text);
                         } else if field.locked
-                            && let Some(echo) = quantity.echo(&field.text, None)
+                            && let Some(echo) = quantity.echo(&field.text, None, localize)
                         {
-                            ui.weak(echo);
+                            echo_line(ui, &echo.text, echo.warning);
                         }
                     }
                 });
@@ -309,6 +309,8 @@ pub struct DynamicField {
     /// A line under the field: what the text reads as ([`QuantityField::echo`]) or why it does
     /// not read ([`QuantityField::error_message`]); empty for none.
     pub note: String,
+    /// Whether the note is shown in the warning color ([`crate::Echo::warning`]).
+    pub warning: bool,
     /// Whether Escape in the field is consumed and reported as [`DynamicEvent::Cancel`]. Off,
     /// Escape is left to the shell.
     pub escape_cancels: bool,
@@ -417,7 +419,9 @@ pub fn show_fields(
                         if field.focused && !edit.has_focus() {
                             edit.request_focus();
                         }
+                        // Not in the pass that edited the text: the next key would replace it.
                         if field.select_all
+                            && !edit.changed()
                             && (edit.gained_focus() || (edit.has_focus() && !field.locked))
                         {
                             select_all(ui.ctx(), field_id(index), text.chars().count());
@@ -430,7 +434,7 @@ pub fn show_fields(
                         }
                     });
                     if !field.note.is_empty() {
-                        ui.weak(&field.note);
+                        echo_line(ui, &field.note, field.warning);
                     }
                 }
             });

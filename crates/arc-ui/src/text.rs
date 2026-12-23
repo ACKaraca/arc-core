@@ -273,6 +273,14 @@ pub mod messages {
     pub const QUANTITY_ROUNDED: Message = Message {
         message_id: "ui-quantity-rounded",
     };
+    /// After a reading: the value it replaces.
+    pub const QUANTITY_WAS: Message = Message {
+        message_id: "ui-quantity-was",
+    };
+    /// After a reading: the other way to read the typed text.
+    pub const QUANTITY_OR: Message = Message {
+        message_id: "ui-quantity-or",
+    };
     /// A numeric field's value is outside the range, naming the field.
     pub const QUANTITY_RANGE_FIELD: Message = Message {
         message_id: "ui-quantity-out-of-range-field",
@@ -641,6 +649,8 @@ pub(crate) mod tests {
             messages::QUANTITY_SCRUB,
             messages::QUANTITY_SET_EXACTLY,
             messages::QUANTITY_ROUNDED,
+            messages::QUANTITY_WAS,
+            messages::QUANTITY_OR,
             messages::QUANTITY_RANGE_FIELD,
             messages::QUANTITY_EXPECTED,
             messages::QUANTITY_EXPECTED_FIELD,

@@ -254,7 +254,6 @@ The codes `arc-ui` owns; messages are in `locales/en-US/arc-ui.ftl`.
 | `ui.workspace.version` | `unsupported` | An import text has another format name or a version other than 1 |
 | `ui.quantity.out_of_range` | `invalid_input` | An entered value is outside the field's range |
 | `ui.quantity.not_integer` | `invalid_input` | An entered value is not a whole number where one is needed |
-| `ui.quantity.grouped` | `invalid_input` | An entered number could be read as grouped thousands |
 | `ui.quantity.no_current` | `invalid_input` | A change was entered where there is no single current value |
 | `ui.property.too_large` | `limit_exceeded` | The selected objects times their fields exceed 1,000,000 |
 | `ui.table.too_large` | `limit_exceeded` | Clipboard text for a table paste has more than 1 MiB of bytes or 1,000,000 cells |
@@ -368,7 +367,9 @@ Objects are listed as hyphenated identifier texts.
   focus with a changed text, and the committing Enter is consumed so it does not also reach the
   command line; Escape restores the shown value. Each commit returns exactly one
   intent for the grid's edit command with `objects`, `field` (the field path text) and `value`
-  (the value's canonical JSON form, quantities in SI base units).
+  (the value's canonical JSON form, quantities in SI base units). A change typed over differing
+  numbers (`+200` where the value cannot be negative) returns the intent with `change`, the amount
+  in place of `value`, which the product's command adds to each object's value in one step.
 
 ### Numeric and unit input (CORE-UI-011)
 
@@ -379,21 +380,26 @@ Objects are listed as hyphenated identifier texts.
 - A comma between two digits reads as a decimal point in every locale; `;` separates the arguments
   of a function. A number written like grouped thousands, one to three digits, the separator that
   is not the decimal one and exactly three digits (`1,250` where decimals follow a point), is
-  refused with both readings (`ui.quantity.grouped`), never read a thousand times too small.
+  read as its decimals, and the line below warns with the other reading
+  (`= 1.25 mm · or 1250 mm?`). The minus sign U+2212 reads as a hyphen, and a decimal mark at the
+  end is dropped (`4,`).
 - In a field whose range starts at zero or above, a leading `+` or `-` changes the current value by
-  what follows; without a single current value that is `ui.quantity.no_current`. Elsewhere the
-  sign belongs to the value. Temperature fields on a scale with an offset take no changes.
+  what follows; without a single current value that is `ui.quantity.no_current`, unless the
+  values differ, when `QuantityInput::change` carries the amount. Elsewhere the sign belongs to
+  the value. Temperature fields on a scale with an offset take no changes.
 - `QuantityInput` shows the number only, with the unit beside it, and selects all of it when the
-  field gains the focus. While the typed text is more than a plain number, the line below echoes
-  what it reads as (`= 1020 mm`). A field the user did not change writes nothing, so a rounded
+  field gains the focus. While the user types, the line below echoes what the text reads as and
+  the value it replaces (`= 4.20 m (was 3.80 m)`; `QuantityField::echo`). A field the user did not change writes nothing, so a rounded
   number is never written over the exact value.
 - When the display format rounds away more than the tolerance (`Tolerance::DEFAULT`), a `≈` mark
-  stands by the unit; its hint gives the stored value and clicking it sets the value exactly to
-  what is shown.
-- Mixed values show the mixed-value text; a value typed over them replaces all of them.
+  stands before the number; its hint gives the stored value and clicking it sets the value exactly
+  to what is shown. It takes no keyboard focus.
+- Mixed values show the mixed-value text; a value typed over them replaces all of them, and a
+  change is added to each.
 - Invalid text stays in the field, which keeps the focus after Enter, with the error's localized
   message below it in the error color; nothing is returned for it and the value is unchanged.
-  Escape ends the edit and does not reach the command line. A text that is no value says what is
+  Escape ends the edit and does not reach the command line. The rejected text is dropped when the
+  value or the selection it was typed over changes. A text that is no value says what is
   accepted (an example in the field's display unit and decimal separator, for example `3.5 m`
   or `3,5 m`); a value outside the range names the range and the field's readable label
   (`QuantityInput::label`; the property grid sets it from the row).
