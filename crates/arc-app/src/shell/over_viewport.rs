@@ -43,6 +43,11 @@ impl DisplayState {
         true
     }
 
+    /// The renderer is new and knows nothing of this state.
+    pub(super) fn forget(&mut self) {
+        self.applied = false;
+    }
+
     /// Whether an object is shown, so it can be picked.
     pub(super) fn visible(&self, id: &ObjectId) -> bool {
         !self.hidden.contains(id) && self.isolated.as_ref().is_none_or(|set| set.contains(id))

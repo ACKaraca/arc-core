@@ -539,6 +539,7 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.document.no_path` | `conflict` | A document never saved is saved in place; it needs save as |
 | `app.window.failed` | `failed_operation` | The event loop or the main window cannot be created |
 | `app.window.surface_failed` | `failed_operation` | The GPU device cannot present to the window (no surface, no surface format) |
+| `app.window.size_refused` | `failed_operation` | The GPU device refused a window size; the window keeps the last size that worked |
 
 ## Application model as implemented
 
@@ -1217,7 +1218,11 @@ needs no window:
 - `event_loop::run` starts the shell (`Shell::start` with `Startup::files`, the log subscriber
   under `Startup::log_dir`, the language from `Startup::os_locales`), opens the main window with
   `winit`, restores its placement from the window-state file, presents through a surface of the
-  `arc-gpu` device (`Gpu::instance`, `Gpu::adapter`; a non-sRGB surface format), copies each new
+  `arc-gpu` device (`Gpu::instance`, `Gpu::adapter`; a non-sRGB surface format), keeps the last
+  size the device accepted when it refuses a window size and reports that once
+  (`app.window.size_refused`), replaces a lost device (`Gpu::recreate`, `Shell::replace_gpu`: new
+  windows, new viewports, every open document extracted again; a failed attempt is retried every
+  two seconds), copies each new
   viewport frame into an `Rgba8Unorm` texture registered with the `egui-wgpu` renderer, saves the
   placement on moves and resizes, keeps the logical size on scale changes and writes the file on
   quit. After each frame it opens a window for every floating tree without one (placement from
@@ -1245,6 +1250,8 @@ needs no window:
   malformed settings file set aside with a notification; a dropped file opened, the recent
   files written and the log viewer showing the record with its path redacted; and a floating
   tree composed as a second window and docked back.
+- The system clipboard comes from the `egui-winit` feature `clipboard`: Windows, macOS, X11 and
+  Wayland, for every text field.
 - Compiled and linted but never run here: the `winit` event loop with its secondary windows,
   their placement and `DroppedFile` events, the window surfaces and their presentation, the
   `egui-wgpu` renderer and texture registration, `NativeDialogs` and the `muda` menu bar (built
@@ -1256,8 +1263,9 @@ needs no window:
   the workspace lints forbid outside the FFI crates. Windows shows the egui menu bar.
 - egui's own fonts stay off: they are under a license outside the allowlist. Without one of the
   listed system fonts, a character the bundled fonts lack shows as a box.
-- The egui clipboard integration and Wayland window title text are off: each brings dependency
-  trees not reviewed for this change.
+- The egui clipboard integration is on; its crates (`arboard`, `smithay-clipboard` and what they
+  pull in) have licenses on the allowlist.
+- Wayland window title text is off: it brings a dependency tree not reviewed for this change.
 - The AccessKit platform adapter (`egui-winit` feature `accesskit`, screen readers) is off. It
   adds `accesskit_winit` 0.34.2 with about 50 crates (`accesskit_unix`, `atspi`, `zbus` 5,
   `zvariant` 5, `async-io` and others); their licenses pass `cargo deny`, but the advisories

@@ -367,6 +367,10 @@ mod unix {
         /// most [`MAX_PATHS_PER_POLL`] paths and the clock's one-second windows return at most
         /// [`MAX_PATHS_PER_SECOND`] in total; paths beyond a bound are dropped and logged.
         #[must_use]
+        #[allow(
+            clippy::cognitive_complexity,
+            reason = "the log macros grow branches when a dependency turns on `tracing/log`"
+        )]
         pub fn poll(&mut self, now: Instant) -> Vec<PathBuf> {
             self.accept(now);
             let mut paths = Vec::new();

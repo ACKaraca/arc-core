@@ -158,9 +158,13 @@ is a software rasterizer and whether it is a fallback, gives the usable multisam
 1) and lists the reduced features: `SoftwareRasterizer`, `GpuCulling` (no indirect multi-draw
 with count, so culling will use the CPU path), `Multisampling` (no four-sample color and depth
 targets) and `DownlevelLimits` (only the downlevel default limits). Devices are created with the
-downlevel default limits and no optional features. `Gpu::instance` and `Gpu::adapter` expose the
+downlevel default limits, texture sizes as large as the adapter offers, and no optional features. `Gpu::instance` and `Gpu::adapter` expose the
 `wgpu` instance and adapter for creating a window surface; the instance has no display handle,
 so a surface presents on Vulkan, Metal and DirectX 12 and not on the OpenGL backend.
+
+`Gpu::configure_surface` returns a refused surface configuration to the caller instead of
+leaving it to the next operation, and `Gpu::recreate` creates a new device by the same settings
+after a loss.
 
 Device errors never panic. Resource creation, updates and frames run inside out-of-memory and
 validation error scopes; errors outside a scope are captured by the device's error handler and
