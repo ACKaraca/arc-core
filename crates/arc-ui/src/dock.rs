@@ -1126,7 +1126,11 @@ impl DockArea {
             .into_iter()
             .filter(|(d, side)| {
                 let over_tabs = on_tabs && *side == Side::Top;
-                *d < if over_tabs { OUTER_EDGE_OVER_TABS } else { OUTER_EDGE }
+                *d < if over_tabs {
+                    OUTER_EDGE_OVER_TABS
+                } else {
+                    OUTER_EDGE
+                }
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
         {
@@ -1894,7 +1898,11 @@ mod tests {
             let mut after = Vec::new();
             groups(rig.layout.root(), &mut after);
             let joined = after.iter().any(|g| g.len() == 2 && g[1] == "c");
-            assert_eq!(joined, height >= OUTER_EDGE_OVER_TABS, "{height}: {after:?}");
+            assert_eq!(
+                joined,
+                height >= OUTER_EDGE_OVER_TABS,
+                "{height}: {after:?}"
+            );
         }
     }
 
