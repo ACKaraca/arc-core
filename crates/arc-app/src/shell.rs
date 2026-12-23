@@ -27,6 +27,7 @@ pub mod platform;
 pub mod prefs;
 pub mod prompts;
 mod start;
+pub mod workspaces;
 
 pub use chrome::{
     ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
@@ -39,7 +40,7 @@ pub use interaction::{
 };
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,10 +65,12 @@ use arc_ui::{
     LineStatus, Localize, Lookup, Menu, Message, Notifications, OptionBar, PointerHandler,
     ProductInput, PropertyGrid, PropertyModel, PropertyObject, Severity, TreeCommands, TreeItem,
     TreeSource, TreeView, ViewCube, ViewCubeInput, ViewportCommands, ViewportInput, ViewportWidget,
+    Workspace, Workspaces,
 };
 use serde_json::{Map, Value as Json};
 
 use crate::application::{Application, TabId, session_for};
+use crate::codes;
 use crate::commands::{self, SelectMode, SelectParams};
 use crate::locale::Localizer;
 use crate::logging::LogRing;
@@ -76,6 +79,7 @@ use crate::settings::{Scope, SettingType, SettingValue};
 use crate::settings_editor;
 use interaction::Hook;
 use prompts::{Choice, RecoveryEntry};
+use workspaces::{DEFAULT_WORKSPACE, Question, WorkspaceAction, WorkspaceRows};
 
 /// Lines of a controller's history the command panel shows, most recent last.
 const MAX_SHOWN_HISTORY: usize = 500;
@@ -256,7 +260,12 @@ fn show_free_panels(
         .resizable(true)
         .default_size((t.metrics.row_height * 7.0).max(ui.available_height() * 0.2))
         .show(ui, |ui| {
-            DockArea::default().show(ui, &mut strip, localize, title, content);
+            let area = DockArea {
+                // This strip is rebuilt every frame: a moved panel would not stay.
+                movable: false,
+                ..DockArea::default()
+            };
+            area.show(ui, &mut strip, localize, title, content);
         });
     let height = shown.response.rect.height();
     if ui.data(|d| d.get_temp::<f32>(free_panels_height())) != Some(height) {
@@ -808,6 +817,21 @@ pub struct Shell {
     copy_text: Option<String>,
     recorder: Option<Recorder>,
     default_layout: DockLayout,
+    /// Windows floated since [`Shell::take_floated`].
+    floated: Vec<String>,
+    /// The workspaces; `None` when the default layout could not make the built-in one.
+    workspaces: Option<Workspaces>,
+    /// Entries of the workspace file this version cannot read, written back unchanged.
+    unread_workspaces: Vec<String>,
+    /// The workspace file could not be read, so it is not written over.
+    workspaces_unreadable: bool,
+    /// The workspace dialog that is open, and what is typed into it.
+    asking: Option<(Question, String)>,
+    /// The active workspace and arrangement as last written.
+    kept_arrangement: Option<(String, DockLayout)>,
+    workspaces_changed: bool,
+    /// A pointer button is down: a drag in progress is not written.
+    holding: bool,
     toolbar: Vec<ToolItem>,
     command_tabs: Vec<CommandTab>,
     quick_access: Vec<ToolItem>,
@@ -851,6 +875,34 @@ pub struct WindowModel {
     pub rect: [f32; 4],
     /// The panels of the tree, in tree order.
     pub panels: Vec<String>,
+}
+
+/// The file of the workspaces, beside the user settings file.
+fn workspace_file(files: &UserFiles) -> PathBuf {
+    files.settings.with_file_name("workspaces.toml")
+}
+
+/// The options strip of a tab whose tool or selection a controller drives: one row of fixed
+/// height under the tool rows, there also while it is empty, so that the drawing does not move.
+fn show_options(ui: &mut Ui, view: &mut View, localize: &dyn Localize, actions: &mut Vec<Action>) {
+    let Some(controller) = view.interaction.as_deref() else {
+        return;
+    };
+    let options = controller_output(controller, &view.selection).options;
+    let t = tokens(ui);
+    let (m, c) = (t.metrics, t.colors);
+    egui::Panel::top("arc-app-options")
+        .exact_size(m.row_height + m.spacing * 2.0)
+        .frame(
+            egui::Frame::new()
+                .fill(c.surface)
+                .inner_margin(egui::Margin::from(m.spacing)),
+        )
+        .show(ui, |ui| {
+            if let Some(text) = view.option_bar.show(ui, &options, localize) {
+                actions.push(Action::Line(LineAction::Submit(text)));
+            }
+        });
 }
 
 fn dock_panels(dock: &Dock, out: &mut Vec<String>) {
@@ -913,6 +965,16 @@ fn session(app: &Application, surface: Surface) -> Session {
     session
 }
 
+/// A driver that extracts the whole of `document`.
+fn extraction_of(
+    extractors: &ExtractorRegistry,
+    document: &arc_doc::Document,
+) -> Result<ExtractionDriver> {
+    let driver = ExtractionDriver::new(extractors.clone(), EXTRACTION_WORKERS)?;
+    driver.submit_changes(&document.snapshot(), &Changes::All);
+    Ok(driver)
+}
+
 /// The controller's output; without a selection of its own the status reads the tab's selection.
 fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> InteractionOutput {
     let mut out = controller.output();
@@ -924,6 +986,14 @@ fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> In
 
 /// The session a controller of `tab` runs commands in: the command line's session with the
 /// interface language set, without the `edit` permission on a read-only tab.
+/// What the command running in `view` asks for.
+fn current_prompt(view: &View) -> Option<arc_command::prompt::Prompt> {
+    match view.interaction.as_deref() {
+        Some(c) => controller_output(c, &view.selection).prompt,
+        None => view.line.active().and_then(|s| s.prompt()).cloned(),
+    }
+}
+
 fn controller_session(app: &Application, tab: TabId, language: &str) -> Session {
     let session = session(app, Surface::CommandLine);
     // A tag within the setting limits never fails; the session just lacks the language.
@@ -963,6 +1033,15 @@ impl Shell {
         }
         let (keymap, problems) = Keymap::build(&config.bindings, &product.headless().registry);
         errors.extend(problems);
+        let workspaces = Workspace::new(
+            DEFAULT_WORKSPACE,
+            config.layout.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .and_then(|built_in| Workspaces::new(vec![built_in]))
+        .map_err(|e| errors.push(e))
+        .ok();
         Self {
             panels,
             layout: config.layout.clone(),
@@ -992,6 +1071,14 @@ impl Shell {
             copy_text: None,
             recorder: None,
             default_layout: config.layout,
+            floated: Vec::new(),
+            workspaces,
+            unread_workspaces: Vec::new(),
+            workspaces_unreadable: false,
+            asking: None,
+            kept_arrangement: None,
+            workspaces_changed: false,
+            holding: false,
             toolbar: config.toolbar,
             command_tabs: config.command_tabs,
             quick_access: config.quick_access,
@@ -1072,6 +1159,9 @@ impl Shell {
                 Err(e) => self.notify(Severity::Error, &e),
             }
         }
+        if let Some(files) = &files {
+            self.load_workspaces(&workspace_file(files));
+        }
         self.files = files;
         self.appearance = prefs::appearance(app.settings(), self.base_appearance);
         match app.recovery_offers() {
@@ -1140,6 +1230,184 @@ impl Shell {
         &mut self.layout
     }
 
+    /// The workspaces and which one is active.
+    #[must_use]
+    pub fn workspaces(&self) -> Option<&Workspaces> {
+        self.workspaces.as_ref()
+    }
+
+    /// Closes the panels of the layout that the product does not register; a layout left with
+    /// none of them is the default one again.
+    fn prune_layout(&mut self) {
+        for panel in self.layout.panels() {
+            if !self.panels.iter().any(|(id, _, _)| *id == panel) {
+                let _ = self.layout.close(&panel);
+            }
+        }
+        if self.layout.panels().is_empty() {
+            self.layout = self.default_layout.clone();
+        }
+    }
+
+    /// Loads the saved workspaces and the last arrangement from the file at `path`.
+    fn load_workspaces(&mut self, path: &Path) {
+        let Some(all) = self.workspaces.take() else {
+            return;
+        };
+        let loaded = workspaces::load(path, all);
+        for problem in &loaded.problems {
+            self.notify(Severity::Warning, problem);
+        }
+        if let Some(layout) = loaded.current {
+            self.layout = layout;
+            self.prune_layout();
+        }
+        self.unread_workspaces = loaded.unread;
+        self.workspaces_unreadable = loaded.unreadable;
+        let active = loaded.all.active().name().to_owned();
+        self.kept_arrangement = Some((active, self.layout.clone()));
+        self.workspaces = Some(loaded.all);
+    }
+
+    /// Writes the workspaces and the arrangement when they changed since the last write.
+    fn save_workspaces(&mut self) {
+        let (Some(files), Some(all)) = (&self.files, &self.workspaces) else {
+            return;
+        };
+        let state = (all.active().name().to_owned(), self.layout.clone());
+        let unchanged = !self.workspaces_changed && self.kept_arrangement.as_ref() == Some(&state);
+        if self.holding || self.workspaces_unreadable || unchanged {
+            return;
+        }
+        let path = workspace_file(files);
+        let saved = workspaces::save(&path, all, &self.layout, &self.unread_workspaces);
+        // A failed write is reported once; the next change tries again.
+        self.kept_arrangement = Some(state);
+        self.workspaces_changed = false;
+        if let Err(e) = saved {
+            self.error(e);
+        }
+    }
+
+    fn workspace_action(&mut self, action: WorkspaceAction) -> Result<()> {
+        let asked = self.asking.take();
+        let done = self.apply_workspace(action);
+        // A refused name or text stays in its dialog.
+        if done.is_err() {
+            self.asking = asked;
+        }
+        done
+    }
+
+    fn apply_workspace(&mut self, action: WorkspaceAction) -> Result<()> {
+        let Some(all) = &mut self.workspaces else {
+            return Ok(());
+        };
+        let active = all.active().name().to_owned();
+        if let WorkspaceAction::Ask(question) = action {
+            let text = match question {
+                Question::Rename | Question::Delete => active,
+                Question::SaveAs | Question::Import => String::new(),
+            };
+            self.asking = Some((question, text));
+            return Ok(());
+        }
+        // The arrangement as it is now, with the active workspace's toolbars and tool sets.
+        let now = |all: &Workspaces, name: &str| {
+            let active = all.active();
+            Workspace::new(
+                name,
+                self.layout.clone(),
+                active.toolbars().to_vec(),
+                active.tool_sets().to_vec(),
+            )
+        };
+        let show = match action {
+            WorkspaceAction::Switch(name) => {
+                all.switch(&name)?;
+                true
+            }
+            WorkspaceAction::Save => {
+                all.save(now(all, &active)?)?;
+                false
+            }
+            WorkspaceAction::SaveAs(name) => {
+                if all.get(&name).is_some() {
+                    return Err(Error::new(codes::WORKSPACE_NAME_REFUSED));
+                }
+                all.save(now(all, &name)?)?;
+                all.switch(&name)?;
+                false
+            }
+            WorkspaceAction::Rename(name) => {
+                if name != active && all.get(&name).is_some() {
+                    return Err(Error::new(codes::WORKSPACE_NAME_REFUSED));
+                }
+                all.rename(&active, &name)?;
+                false
+            }
+            WorkspaceAction::Delete => {
+                all.delete(&active)?;
+                true
+            }
+            WorkspaceAction::Reset => {
+                if all.is_builtin(&active) {
+                    all.reset(&active)?;
+                }
+                true
+            }
+            WorkspaceAction::Export => {
+                let one = Workspaces::new(vec![now(all, &active)?])?;
+                self.copy_text = Some(one.export(&active)?);
+                false
+            }
+            WorkspaceAction::Import(text) => {
+                // Nothing is replaced: a name in use gets a number.
+                let workspace = Workspaces::import(&text)?;
+                let name = workspaces::free_name(all, workspace.name());
+                let workspace = workspace.renamed(name.clone())?;
+                all.save(workspace)?;
+                all.switch(&name)?;
+                true
+            }
+            WorkspaceAction::Ask(_) | WorkspaceAction::Dismiss => return Ok(()),
+        };
+        if show {
+            self.layout = all.active().layout().clone();
+            self.prune_layout();
+            // Open windows move to where this arrangement has them.
+            self.floated = self.windows().into_iter().map(|w| w.id).collect();
+        }
+        self.workspaces_changed = true;
+        Ok(())
+    }
+
+    /// The windows floated since the last call: their rectangle places them, not a saved
+    /// placement.
+    pub fn take_floated(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.floated)
+    }
+
+    /// Records that window `id` now stands at `rect` (screen rectangle in logical points), so
+    /// that the arrangement and the workspaces saved from it keep the place.
+    pub fn place_window(&mut self, id: &str, position: Option<[f32; 2]>, size: [f32; 2]) {
+        let windows = self.windows();
+        let Some((at, window)) = windows.iter().enumerate().find(|(_, w)| w.id == id) else {
+            return;
+        };
+        let [x, y, ..] = window.rect;
+        let [left, top] = position.unwrap_or([x, y]);
+        let rect = [left, top, size[0], size[1]];
+        if window
+            .rect
+            .iter()
+            .zip(rect)
+            .any(|(a, b)| (a - b).abs() >= 2.0)
+        {
+            self.layout.set_floating_rect(at, rect);
+        }
+    }
+
     /// The secondary windows: one per floating dock tree.
     #[must_use]
     pub fn windows(&self) -> Vec<WindowModel> {
@@ -1162,6 +1430,7 @@ impl Shell {
     /// Writes the recent files when they changed since the last write (after an open or a
     /// save) and at quit. Without files from [`Shell::start`] nothing is written.
     pub fn save_recent(&mut self, app: &Application) {
+        self.save_workspaces();
         let Some(files) = &self.files else {
             return;
         };
@@ -1328,10 +1597,7 @@ impl Shell {
         let Some(view) = app.active().and_then(|t| self.views.get_mut(&t)) else {
             return;
         };
-        let now = match view.interaction.as_deref() {
-            Some(c) => controller_output(c, &view.selection).prompt,
-            None => view.line.active().and_then(|s| s.prompt()).cloned(),
-        };
+        let now = current_prompt(view);
         let same = match (&now, &view.shown_prompt) {
             (Some(a), Some(b)) => a.key == b.key && a.message.id == b.message.id,
             (None, None) => true,
@@ -1378,12 +1644,34 @@ impl Shell {
         }
     }
 
+    /// Continues on `gpu`, a new device after the old one was lost: every tab gets a new viewport
+    /// and extracts its document again. Cameras, selections and running tools stay.
+    pub fn replace_gpu(&mut self, app: &Application, gpu: Gpu) {
+        self.gpu = Some(gpu);
+        // Built into textures of the old renderer.
+        self.icons = None;
+        self.icons_failed = None;
+        let mut errors = Vec::new();
+        for (id, view) in &mut self.views {
+            view.viewport = None;
+            view.hover_pick = Arc::default();
+            view.display.forget();
+            if let Ok(tab) = app.tab(*id) {
+                match extraction_of(&self.extractors, tab.document()) {
+                    Ok(driver) => view.extraction = Some(driver),
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+        for e in errors {
+            self.error(e);
+        }
+    }
+
     fn new_view(&self, document: &arc_doc::Document) -> Result<View> {
         let events = document.subscribe();
         let extraction = if self.gpu.is_some() {
-            let driver = ExtractionDriver::new(self.extractors.clone(), EXTRACTION_WORKERS)?;
-            driver.submit_changes(&document.snapshot(), &Changes::All);
-            Some(driver)
+            Some(extraction_of(&self.extractors, document)?)
         } else {
             None
         };
@@ -1398,7 +1686,11 @@ impl Shell {
             line: CommandLine::new(),
             line_view: CommandLineView::default(),
             interaction: None,
-            option_bar: OptionBar::default(),
+            option_bar: {
+                let mut bar = OptionBar::default();
+                bar.one_row = true;
+                bar
+            },
             grid: PropertyGrid::default(),
             tree: TreeView::default(),
             diagnostics: DiagnosticsPanel::default(),
@@ -1575,6 +1867,7 @@ impl Shell {
             }
         }
         self.yield_delete(app, ctx, &input.raw.events);
+        cancel_drag(ctx, &mut input.raw.events);
         // A key the keymap binds is handled by the binding alone: the press leaves the frame's
         // events, so no widget (the command line's undo keys, a text field) handles it again.
         let keyed = self.chords.take_events(
@@ -1595,21 +1888,9 @@ impl Shell {
         );
         // Escape that closes a menu or a popup closes only that: it is not also the viewport's or
         // the command line's Escape (which would clear the selection).
-        if egui::Popup::is_any_open(ctx) {
-            let escape = |e: &egui::Event| {
-                matches!(
-                    e,
-                    egui::Event::Key {
-                        key: egui::Key::Escape,
-                        pressed: true,
-                        ..
-                    }
-                )
-            };
-            if input.raw.events.iter().any(escape) {
-                input.raw.events.retain(|e| !escape(e));
-                egui::Popup::close_all(ctx);
-            }
+        if egui::Popup::is_any_open(ctx) && input.raw.events.iter().any(escape_press) {
+            input.raw.events.retain(|e| !escape_press(e));
+            egui::Popup::close_all(ctx);
         }
         // Typing and Tab over the viewport go to the product's controller first.
         if window.is_none() {
@@ -1644,6 +1925,17 @@ impl Shell {
             .filter(|(_, _, p)| !p.needs_document())
             .map(|(id, _, _)| id.clone())
             .collect();
+        self.holding = input
+            .raw
+            .events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::PointerButton { pressed, .. } => Some(*pressed),
+                _ => None,
+            })
+            .unwrap_or(self.holding);
+        let floating: Vec<[f32; 4]> = self.layout.floating().iter().map(|f| f.rect).collect();
         let (floating_at, mut own) = self.own_layout(window);
         let mut choices: Vec<Choice> = Vec::new();
         let main = window.is_none();
@@ -1773,10 +2065,21 @@ impl Shell {
             .as_deref()
             .map(|id| arc_ui::resolve(input.localize, id, &[]));
         let start_actions = self.start_actions(app, input.localize);
+        let workspace_rows = self
+            .workspaces
+            .as_ref()
+            .map(|all| WorkspaceRows {
+                names: all.names().into_iter().map(str::to_owned).collect(),
+                active: all.active().name().to_owned(),
+                own: !all.is_builtin(all.active().name()),
+                changed: all.active().layout() != &self.layout,
+            })
+            .unwrap_or_default();
         let chrome_frame = chrome::ChromeFrame {
             tabs: &tab_views,
             entries: &entries,
             rows: &rows,
+            workspaces: &workspace_rows,
             tools: &tools,
             toggles: &toggles,
             cursor: &cursor_text,
@@ -1792,6 +2095,7 @@ impl Shell {
             },
             localize: input.localize,
         };
+        let mut answered = None;
         let full = {
             let app_ref: &Application = app;
             let panels = &mut self.panels;
@@ -1802,6 +2106,7 @@ impl Shell {
             };
             let notifications = &mut self.notifications;
             let recovery = &self.recovery;
+            let asking = &mut self.asking;
             let closing = self.closing;
             let log_ring = self.log_ring.as_ref();
             let idle = &mut self.idle;
@@ -1819,6 +2124,9 @@ impl Shell {
             ctx.run_ui(input.raw, |ui| {
                 if main {
                     chrome::show_frame(ui, &chrome_frame, &mut actions);
+                    if let Some(view) = view.as_deref_mut() {
+                        show_options(ui, view, input.localize, &mut actions);
+                    }
                 }
                 if main {
                     if let Some(tab) = active.and_then(|t| app_ref.tab(t).ok()) {
@@ -1830,6 +2138,12 @@ impl Shell {
                         .map(|t| t.title.as_str())
                     {
                         prompts::close_question(ui, title, input.localize, &mut choices);
+                    }
+                    if let Some((question, text)) = asking
+                        && let Some(action) =
+                            workspaces::dialog(ui, *question, text, input.localize)
+                    {
+                        answered = Some(action);
                     }
                 }
                 if main && notifications.active().next().is_some() {
@@ -1883,16 +2197,23 @@ impl Shell {
         if let (Some(at), Some(own)) = (floating_at, own) {
             self.write_back(at, &own);
         }
+        // A panel that was just floated opens where it was put, not where it floated before.
+        let new = self
+            .windows()
+            .into_iter()
+            .filter(|w| !floating.contains(&w.rect));
+        self.floated.extend(new.map(|w| w.id));
         // A focus request nobody took (no command line is shown) does not wait for later frames.
         if let Some(view) = active.and_then(|t| self.views.get_mut(&t)) {
             view.line_view.take_focus = false;
         }
         self.idle.line_view.take_focus = false;
+        actions.extend(answered.map(|a| Action::Shell(ShellAction::Workspace(a))));
         self.finish(app, full, choices, actions)
     }
 
-    /// The command that asks for something in `tab`, and the short note about it for the status
-    /// bar; the command line has the whole prompt.
+    /// The command that asks for something in `tab`, and the line about it for the status bar:
+    /// the tool, its prompt and the keys that answer it.
     fn running(
         &self,
         app: &Application,
@@ -1900,17 +2221,19 @@ impl Shell {
         localize: &dyn Localize,
     ) -> (Option<String>, Option<String>) {
         let view = tab.and_then(|t| self.views.get(&t));
-        let Some(view) = view.filter(|v| v.shown_prompt.is_some()) else {
+        // The prompt as it is now: `shown_prompt` keeps the arguments it was first shown with.
+        let Some((view, prompt)) = view.and_then(|v| Some((v, current_prompt(v)?))) else {
             return (None, None);
         };
         let registry = &app.product().headless().registry;
-        let name = view.started.as_deref().and_then(|c| registry.get(c));
-        let keys = STATUS_KEYS.text(localize);
-        let note = name.map_or(keys.clone(), |spec| {
-            let tool = arc_ui::resolve(localize, spec.label(), &[]);
-            format!("{tool} \u{b7} {keys}")
-        });
-        (view.started.clone(), Some(note))
+        let tool = view.started.as_deref().and_then(|c| registry.get(c));
+        let tool = tool.map(|spec| arc_ui::resolve(localize, spec.label(), &[]));
+        let prompt = arc_ui::prompt_text(&prompt, localize);
+        let note: Vec<String> = [tool, Some(prompt), Some(STATUS_KEYS.text(localize))]
+            .into_iter()
+            .flatten()
+            .collect();
+        (view.started.clone(), Some(note.join(" \u{b7} ")))
     }
 
     /// Whether a drawing has been prepared for longer than the time after which work shows.
@@ -2415,6 +2738,7 @@ impl Shell {
                 chrome::show_panel(&mut self.layout, &self.default_layout, &panel)
             }
             ShellAction::HidePanel(panel) => self.layout.close(&panel),
+            ShellAction::Workspace(action) => self.workspace_action(action),
             ShellAction::ResetLayout => {
                 self.layout = self.default_layout.clone();
                 Ok(())
@@ -2945,6 +3269,25 @@ fn millis(time: f64) -> u64 {
     }
 }
 
+/// Escape ends a drag (a panel on its way) before the keymap or the viewport take it.
+fn cancel_drag(ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+    if egui::DragAndDrop::has_any_payload(ctx) && events.iter().any(escape_press) {
+        events.retain(|e| !escape_press(e));
+        egui::DragAndDrop::clear_payload(ctx);
+    }
+}
+
+fn escape_press(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            pressed: true,
+            ..
+        }
+    )
+}
+
 /// The largest event coordinate, delta or factor magnitude accepted, in points.
 pub const MAX_EVENT_MAGNITUDE: f32 = 1e6;
 
@@ -3451,6 +3794,7 @@ impl Panel for ViewportPanel {
                 work_plane: cx.work_plane,
             }),
         };
+        widget.scroll = prefs::scroll_device(cx.app.settings());
         widget.blocked = (!*locked).then(|| {
             ViewCube::rect(
                 ui.available_rect_before_wrap(),
@@ -3564,7 +3908,7 @@ impl Panel for ViewportPanel {
         // crosshair sits and what the status bar reads.
         let resolved = frame.as_ref().and_then(|f| f.cursor);
         *cursor_digits = frame.as_ref().and_then(|f| f.precision).unwrap_or(3);
-        let ppp = f64::from(ui.ctx().pixels_per_point());
+        let ppp = out.pixels_per_point;
         let at = resolved
             .filter(|_| out.pointer_model.is_some())
             .and_then(|[x, y]| out.projection.model_to_pixel(&Point3::new(x, y, 0.0)))
@@ -4152,9 +4496,7 @@ impl Panel for CommandLinePanel {
             let viewport_id = view.widget.id;
             let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let line_view = &mut view.line_view;
-            let option_bar = &mut view.option_bar;
             let actions = &mut *cx.actions;
-            let localize = cx.localize;
             command_panel(ui, cx.colors, &lines, |ui| {
                 if let Some(action) = line_view.show_with(
                     ui,
@@ -4173,9 +4515,6 @@ impl Panel for CommandLinePanel {
                     && let Some(id) = viewport_id
                 {
                     ui.memory_mut(|m| m.request_focus(id));
-                }
-                if let Some(text) = option_bar.show(ui, &out.options, localize) {
-                    actions.push(Action::Line(LineAction::Submit(text)));
                 }
             });
             return;

@@ -99,12 +99,28 @@ app-close-discard = Kaydetme
 app-close-cancel = Vazgeç
 app-window-failed = Uygulama penceresi açılamadı.
 app-window-surface-failed = Grafik aygıtı uygulama penceresine çizim yapamıyor.
+app-window-size-refused = Grafik aygıtı bu büyüklükte bir pencereye çizim yapamıyor. Görüntü, çalışan son boyutta kalıyor; pencereyi küçültün.
 
 app-menu-file = Dosya
 app-menu-edit = Düzenle
 app-menu-view = Görünüm
 app-menu-view-zoom-extents = Tümünü Sığdır
 app-menu-view-reset-layout = Yerleşimi Sıfırla
+app-workspaces = Çalışma Alanları
+app-workspace-default = Varsayılan
+app-workspace-save = Güncelle
+app-workspace-save-as = Farklı Kaydet…
+app-workspace-rename = Yeniden Adlandır…
+app-workspace-delete = Sil
+app-workspace-reset = Sıfırla
+app-workspace-export = Metin Olarak Kopyala
+app-workspace-import = Metinden Ekle…
+app-workspace-name = Çalışma alanı adı
+app-workspace-text = Çalışma alanı metni
+app-workspace-ask-delete = Bu çalışma alanı silinsin mi?
+app-workspace-unreadable = Çalışma alanları dosyası okunamıyor; düzen değişiklikleri bu oturumdan sonra saklanmayacak.
+app-workspace-name-refused = Bu adda başka bir çalışma alanı var. Farklı bir ad yazın.
+app-workspace-ok = Tamam
 app-status-cursor = X { $x }   Y { $y }
 app-status-no-cursor = X -   Y -
 
@@ -113,6 +129,7 @@ app-banner-take-over = Kilidi devral
 app-setting-ui-theme = Renk teması: light, dark, high_contrast_light veya high_contrast_dark.
 app-setting-ui-density = Kullanıcı arayüzünün aralıkları: compact, standard veya comfortable.
 app-setting-ui-scale = Kullanıcı arayüzünün yüzde olarak boyutu, 75 ile 300 arasında.
+app-setting-ui-scroll-device = Çizimi neyle kaydırdığınız: auto (otomatik), mouse (fare) veya touchpad (dokunmatik yüzey). Fare tekerleği yakınlaştırır, dokunmatik yüzey görünümü kaydırır; otomatik seçim aygıtınızı yanlış tanıyorsa birini seçin.
 
 app-settings-search = Ayarlarda ara
 app-settings-reset = Sıfırla

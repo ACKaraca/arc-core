@@ -541,6 +541,9 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.document.no_path` | `conflict` | A document never saved is saved in place; it needs save as |
 | `app.window.failed` | `failed_operation` | The event loop or the main window cannot be created |
 | `app.window.surface_failed` | `failed_operation` | The GPU device cannot present to the window (no surface, no surface format) |
+| `app.window.size_refused` | `failed_operation` | The GPU device refused a window size; the window keeps the last size that worked |
+| `app.workspace.unreadable` | `failed_operation` | The workspace file cannot be read; it is not written in this session |
+| `app.workspace.name_refused` | `conflict` | Another workspace has the name |
 
 ## Application model as implemented
 
@@ -882,9 +885,14 @@ it is registered. Without a registration the shell behaves as before.
 - While a controller is registered: the viewport gets the controller's overlays (after the
   product's own `ShellConfig::overlays`, so level labels stay), dynamic panel and highlight, and no
   prompt of the shell's own line (the widget does not answer prompts itself); the command panel
-  draws the controller's prompt, history and option bar and sends its lines and options to `line`;
-  dynamic events go to `dynamic`. The shell's own command line does not prompt.
-- Command panel layout: the field, its option bar and the completion list sit at the bottom of
+  draws the controller's prompt and history and sends its lines to `line`; the options strip
+  draws the controller's options and sends them to `line` as well; dynamic events go to
+  `dynamic`. The shell's own command line does not prompt.
+- Options strip: under the title and tool rows, while the active document has a controller, one
+  row of fixed height for the options of the running tool or the selection (the option bar of
+  `InteractionOutput::options`). It is there while empty, so the drawing does not move, and
+  scrolls sideways when the options are wider than the window.
+- Command panel layout: the field and the completion list sit at the bottom of
   the panel and take the height they need (measured in the last frame), but never more than what
   leaves the history two monospace lines (at least 60 percent of the panel when the panel is small);
   beyond that they scroll. The history fills the rest, its lines set close together, scrolled to the newest line.
@@ -1035,7 +1043,7 @@ needs no window:
   menus, with the label and hint as the tooltip.
 - The status bar shows the cursor coordinates (a pale placeholder while the pointer is outside a
   view), the toggles (a lamp, filled while the mode is on), the name of the running command with its
-  keys, a note while a drawing takes longer than 0.3 s to prepare, and at the end the items of
+  prompt and keys, a note while a drawing takes longer than 0.3 s to prepare, and at the end the items of
   `ShellConfig::status_text`, separated by hairlines. An item with `StatusItem::choices` is a button
   that opens them as a list; choosing one carries out its intent.
 - The shell gives each panel a margin; a panel that draws up to its edges (`Panel::flush`), as the
@@ -1172,8 +1180,9 @@ needs no window:
   `Application::take_over`. Banners of other tabs show when their tab is active.
 - `shell::prefs::register_settings` registers `ui.theme` (`light`, `dark`,
   `high_contrast_light`, `high_contrast_dark`), `ui.density` (`compact`, `standard`,
-  `comfortable`) and `ui.scale` (75 to 300 percent), each up to the user scope. A value of one of
-  them set in any scope overrides the appearance of `ShellConfig`; the shell applies it at start
+  `comfortable`), `ui.scale` (75 to 300 percent) and `ui.scroll_device` (`auto`, `mouse`,
+  `touchpad`; the viewport's `ScrollDevice`), each up to the user scope. A value of one of
+  the appearance settings set in any scope overrides the appearance of `ShellConfig`; the shell applies it at start
   and after each settings edit, without a restart. `ui.language` is applied by the localizer's
   owner with `prefs::apply_language` (at start and when a frame reports `settings_changed`),
   so labels change from the next frame on.
@@ -1188,6 +1197,26 @@ needs no window:
   holds the same formatted text as the files, so a value logged as `Redacted` is `[redacted]`
   there too; the shell logs dropped file paths only that way.
 
+### Workspaces in the shell (CORE-UI-002)
+
+- The View menu's Workspaces submenu lists the built-in workspace (the product's default layout,
+  named `Default` and shown translated) and the user's own. Update saves the arrangement into the
+  active one, Save As under a new name; it renames, deletes (after asking), resets, copies one as
+  export text to the clipboard and adds one from export text. A name another workspace has is
+  refused in the dialog, and an imported one gets a number, so nothing is replaced unasked. A dot
+  marks the active workspace while the arrangement differs from it. The model is
+  `arc_ui::Workspaces`.
+- With `UserFiles`, `workspaces.toml` beside the settings file keeps the saved workspaces, the
+  active name and the current arrangement, each as an export text. It is written when they
+  change (not during a drag) and at quit, and read by `Shell::start`, so the last arrangement
+  returns. Panels the product no longer registers are closed; an entry this version cannot read
+  is reported and written back unchanged; a damaged file is set aside as a settings file is, and
+  a file that cannot be read is reported once and left as it is for the whole session.
+- A floating window's place is part of the arrangement and of the workspaces saved from it
+  (`Shell::place_window`); switching moves the open windows. A window system that does not say
+  where a window is leaves the kept position as it is.
+- A floating window without a saved placement is brought onto a screen before it opens.
+
 ### Floating dock trees as windows (CORE-APP-002, CORE-UI-001)
 
 - `Shell::windows()` models one secondary window per floating tree of the layout: its
@@ -1198,6 +1227,8 @@ needs no window:
   Changes its dock makes are written back into the layout; a tree whose last panel closes is
   removed, and moving a panel from it into the main tree is dropped. `dock_window(id)` docks a
   window's panels back into the main tree. `layout()` and `layout_mut()` expose the layout.
+  `take_floated()` names the windows floated since the last call: the event loop forgets their
+  saved placement, so each opens where it was put.
 
 ### Menus, dialogs and the event loop (CORE-APP-002, CORE-APP-009)
 
@@ -1231,7 +1262,12 @@ needs no window:
 - `event_loop::run` starts the shell (`Shell::start` with `Startup::files`, the log subscriber
   under `Startup::log_dir`, the language from `Startup::os_locales`), opens the main window with
   `winit`, restores its placement from the window-state file, presents through a surface of the
-  `arc-gpu` device (`Gpu::instance`, `Gpu::adapter`; a non-sRGB surface format), copies each new
+  `arc-gpu` device (`Gpu::instance`, `Gpu::adapter`; a non-sRGB surface format), keeps the last
+  size the device accepted when it refuses a window size and reports that once
+  (`app.window.size_refused`; also once when a window opens larger than the device takes, and a
+  minimized window keeps its size), replaces a lost device (`Gpu::recreate`, `Shell::replace_gpu`: new
+  windows, new viewports, every open document extracted again; a failed attempt is retried every
+  two seconds), copies each new
   viewport frame into an `Rgba8Unorm` texture registered with the `egui-wgpu` renderer, saves the
   placement on moves and resizes, keeps the logical size on scale changes and writes the file on
   quit. After each frame it opens a window for every floating tree without one (placement from
@@ -1259,6 +1295,8 @@ needs no window:
   malformed settings file set aside with a notification; a dropped file opened, the recent
   files written and the log viewer showing the record with its path redacted; and a floating
   tree composed as a second window and docked back.
+- The system clipboard comes from the `egui-winit` feature `clipboard`: Windows, macOS, X11 and
+  Wayland, for every text field.
 - Compiled and linted but never run here: the `winit` event loop with its secondary windows,
   their placement and `DroppedFile` events, the window surfaces and their presentation, the
   `egui-wgpu` renderer and texture registration, `NativeDialogs` and the `muda` menu bar (built
@@ -1270,8 +1308,9 @@ needs no window:
   the workspace lints forbid outside the FFI crates. Windows shows the egui menu bar.
 - egui's own fonts stay off: they are under a license outside the allowlist. Without one of the
   listed system fonts, a character the bundled fonts lack shows as a box.
-- The egui clipboard integration and Wayland window title text are off: each brings dependency
-  trees not reviewed for this change.
+- The egui clipboard integration is on; its crates (`arboard`, `smithay-clipboard` and what they
+  pull in) have licenses on the allowlist.
+- Wayland window title text is off: it brings a dependency tree not reviewed for this change.
 - The AccessKit platform adapter (`egui-winit` feature `accesskit`, screen readers) is off. It
   adds `accesskit_winit` 0.34.2 with about 50 crates (`accesskit_unix`, `atspi`, `zbus` 5,
   `zvariant` 5, `async-io` and others); their licenses pass `cargo deny`, but the advisories

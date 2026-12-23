@@ -300,10 +300,21 @@ Objects are listed as hyphenated identifier texts.
   active, hovered or focused, and a focused tab or close control has a focus outline), the active
   panel's content over its whole body (a panel adds its own margin), and separators, drawn as
   hairlines, that pointer drag or, when focused, the arrow keys along the split (5 % per press)
-  move. While a tab is dragged, its title follows the pointer and the zone it would take is
-  marked. A strip without room for all its tabs keeps the active one and those that fit from the
-  start, and a chevron at its end lists the rest. A tab dragged onto a group's outer quarter on a side splits the
-  group on that side; onto its center it joins the group. Separators have the role splitter.
+  move. A strip without room for all its tabs keeps the active one and those that fit from the
+  start, and a chevron at its end lists the rest. Separators have the role splitter.
+- Every group keeps at least 180 by 120 points (`MIN_PANE`) while the area has room for all of
+  them, else the space divides in proportion to what the parts need; a separator stops there.
+- A dragged tab joins a group at the tab position under the pointer or, over the middle of its
+  content, at the end; over a band on a side of a group (a quarter of it, 32 to 160 points) it
+  splits the group there; within 16 points of an outer edge of the area it docks along that
+  edge (over a tab row the tab position wins over the top edge, except in the first 4 points);
+  outside the window, or with Ctrl (Command on macOS) held, it floats at the pointer. Before the release, the area it will
+  take is shaded exactly (the layout function run on a copy with the move applied) and named in
+  the words of the tab menu, an insertion line
+  shows a tab position, and a translucent copy of the panel follows the pointer. Escape ends the
+  drag. A tab's context menu (also Shift+F10 on a focused tab) has the same moves: float, dock at
+  an edge, split off and move to another group. `DockArea::movable` set to `false` turns moving
+  off for a strip that would not keep it.
 
 ### Workspaces (CORE-UI-002)
 
@@ -312,6 +323,7 @@ Objects are listed as hyphenated identifier texts.
   command identifiers; names are unique within a workspace.
 - `Workspaces` holds 1 to 64 built-in workspaces, up to 64 saved ones and the active name. Saving
   under a built-in name replaces that built-in until `reset`; switching needs an existing name.
+  The user's own workspaces, not the built-in ones, are renamed (to a free name) and deleted.
 - Export writes `{ "format": "arc-workspace", "version": 1, "workspace": ... }` as JSON text;
   import reads at most 1 MiB, requires that format and version, and validates the workspace and
   its layout. The caller reads and writes files.
@@ -654,6 +666,7 @@ Objects are listed as hyphenated identifier texts.
   text. The returned text is
   the input the command line would receive, so the application feeds it to `CommandLine::submit`
   and the two paths give the same answer. The widget runs no command.
+- With `one_row` set the bar does not wrap and scrolls sideways, for a strip of fixed height.
 - The bar is one row from the logical start that wraps (`Direction::row`) and is a toolbar named
   by `ui-option-bar`. Buttons and the field take focus with Tab in visual order, and Enter
   activates a focused button.
@@ -833,8 +846,9 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   button, and Escape stays with the command line.
 - Navigation uses `arc_gpu::navigation`: middle drag pans so the target follows the pointer;
   Shift with middle drag orbits about the target by 0.01 rad per point (`yaw = −dx·k`,
-  `pitch = −dy·k`); the wheel zooms by `exp(0.002 · points)` at the view-plane point under the
-  pointer (a line is 40 points, a page the viewport height), and a pinch by its factor; a
+  `pitch = −dy·k`); two fingers scrolling on a touchpad pan both ways, the content following; the
+  wheel, and any scroll with Ctrl (Command), zooms by `exp(0.002 · points)` at the view-plane point
+  under the pointer (a line is 40 points, a page the viewport height), and a pinch by its factor; a
   second middle press within the double-click time and drag distance zooms to the scene's
   extents. With focus, arrows orbit by 15°, Shift with arrows pans by a tenth of the image
   height, `+` and `-` zoom by 1.25 at the target and Home zooms to the extents. A camera change
@@ -850,10 +864,16 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   so this crate does not depend on `egui-wgpu`), and feeds its events to the state machine:
   presses inside the area, moves inside it or during a press, releases, the wheel and pinch
   while the pointer is over it, and keys while it has focus. A press gives it focus.
+- `ViewportWidget::scroll` (`ScrollDevice`) says what scrolls: `Auto` takes a scroll for a
+  touchpad when the platform says so, or, when it does not, when it comes in points, sideways or
+  as a fraction of a wheel notch (and for a quarter of a second after such an event). `Mouse` and
+  `Touchpad` override it for devices that report wrongly, such as a free-spinning wheel.
 - It returns the pixel size it wants (the area times the pixels-per-point factor, 1 to 65,535
   per side), the camera for `arc_gpu::Viewport::set_camera`, the pre-selected object for
   `set_highlight`, the rubber-band overlay for `set_overlay`, the selection intent, the prompt
   answer for `CommandLine::answer` and the errors of the frame.
+  A widget longer than the renderer draws (`max_image_side`) asks for fewer pixels per point on
+  both sides, which `ViewportOutput::pixels_per_point` reports; the picture is stretched back.
 - Rubber bands are `arc-gpu` overlay primitives in screen pixels: a window is a closed solid
   outline in the viewport selection token, a crossing a dashed outline (6 points on, 4 off, at
   most 256 dashes per side) in the pre-selection token, each over a fill of its token at alpha

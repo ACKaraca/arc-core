@@ -22,7 +22,7 @@ use arc_app::product::{Entry, FileType, PathDialog, PathFilter, PathMode, Produc
 use arc_app::recent::RecentFiles;
 use arc_app::shell::platform::{self, Done, FileDialogs, NativeMenu};
 use arc_app::shell::{
-    self, CommandLinePanel, FrameInput, Request, Shell, ShellConfig, ViewportPanel,
+    self, CommandLinePanel, FrameInput, Request, Shell, ShellConfig, UserFiles, ViewportPanel,
 };
 use arc_base::error::Value;
 use arc_base::{IdGenerator, Limits};
@@ -47,8 +47,18 @@ impl Localize for Names {
             };
             return Some(format!("Command: {text}"));
         }
+        if let ("cmd-prompt-param", [("name", Value::Text(name))]) = (id, args) {
+            return Some(format!("Enter {name}"));
+        }
         Some(
             match id {
+                "app-menu-view" => "View",
+                "app-workspaces" => "Workspaces",
+                "app-workspace-default" => "Default",
+                "app-workspace-save-as" => "Save As…",
+                "app-workspace-delete" => "Delete",
+                "app-workspace-ok" => "OK",
+                "app-workspace-import" => "Add from Text…",
                 "app-close-save" => "Save",
                 "app-close-discard" => "Discard",
                 "app-close-cancel" => "Cancel",
@@ -530,6 +540,8 @@ struct Seen {
     /// An idle controller shows no prompt, no option and no history, and has no selection of its
     /// own.
     idle: bool,
+    /// When set, the prompt asks to enter this value.
+    asks: Option<String>,
     /// The controller leaves undo, redo and clearing the selection to the shell.
     leaves_edit_to_shell: bool,
     /// The controller's history and the sequence number of its first line, when set.
@@ -670,13 +682,20 @@ impl shell::Interaction for FakeController {
                 has_selection: false,
                 has_last: false,
             },
-            prompt: Some(Prompt::new(
-                "point",
-                "test-prompt",
-                Accept::Point {
-                    dims: PointDims::Two,
-                },
-            )),
+            prompt: Some({
+                let asks = self.seen.lock().unwrap().asks.clone();
+                let id = if asks.is_some() {
+                    "cmd-prompt-param"
+                } else {
+                    "test-prompt"
+                };
+                let dims = PointDims::Two;
+                let prompt = Prompt::new("point", id, Accept::Point { dims });
+                match asks {
+                    Some(value) => prompt.with_arg("name", value),
+                    None => prompt,
+                }
+            }),
             options: PromptControls {
                 options: vec![OptionControl {
                     id: "yes".into(),
@@ -734,6 +753,12 @@ fn a_registered_controller_owns_the_command_panel_option_bar_and_viewport_clicks
     assert!(shows(&run.nodes, "test-prompt"));
     assert!(shows(&run.nodes, "test-history-line"));
     let option = button(&run.nodes, "test-option-yes (y)");
+    // The options are in the strip under the tool rows, and the status line says the prompt.
+    assert!(option.bounds().unwrap().y1 < 120.0, "{:?}", option.bounds());
+    assert!(run.nodes.iter().any(|n| {
+        let text = n.label().or_else(|| n.value());
+        text.is_some_and(|t| t.starts_with("test-prompt \u{b7} "))
+    }));
 
     // A click in the viewport goes to the controller, which consumes it.
     let at = egui::pos2(200.0, 200.0);
@@ -753,6 +778,16 @@ fn a_registered_controller_owns_the_command_panel_option_bar_and_viewport_clicks
         false,
     );
     assert_eq!(seen.lock().unwrap().clicks, 1);
+    // The status line follows the prompt when only one of its arguments changes.
+    for value in ["<0>", "<5>"] {
+        seen.lock().unwrap().asks = Some(value.to_owned());
+        let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+        assert!(run.nodes.iter().any(|n| {
+            let text = n.label().or_else(|| n.value()).unwrap_or_default();
+            text.starts_with(&format!("Enter {value} \u{b7} "))
+        }));
+    }
+    seen.lock().unwrap().asks = None;
     // The controller was given every frame of the viewport, with the document open.
     assert!(seen.lock().unwrap().frames >= 3);
 
@@ -1887,6 +1922,34 @@ fn a_document_that_was_never_shown_does_not_keep_the_shell_busy() {
 }
 
 #[test]
+fn a_new_device_after_a_loss_draws_the_open_document_again() {
+    let gpu = arc_gpu::Gpu::new(&arc_gpu::GpuSettings::default()).unwrap();
+    let dir = TempDir::new("new-device");
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), Some(gpu.clone()));
+    let ctx = egui::Context::default();
+    app.new_document().unwrap();
+    let settle = |shell: &mut Shell, app: &mut Application| {
+        for _ in 0..200 {
+            frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+            shell.settle(app, shell::WAIT);
+            if !shell.busy() {
+                break;
+            }
+        }
+        shell.viewport_frames()
+    };
+    let before = settle(&mut shell, &mut app);
+    assert_eq!(before.len(), 1);
+    shell.replace_gpu(&app, gpu.recreate().unwrap());
+    assert!(shell.viewport_frames().is_empty());
+    let after = settle(&mut shell, &mut app);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].0, before[0].0);
+    assert!(shell.errors().is_empty(), "{:?}", shell.errors());
+}
+
+#[test]
 fn the_start_screen_starts_with_a_product_entry_and_edits_the_recent_list() {
     let dir = TempDir::new("start-screen");
     let seen = Arc::new(Mutex::new(Seen {
@@ -1935,4 +1998,162 @@ fn the_start_screen_starts_with_a_product_entry_and_edits_the_recent_list() {
     press(&mut app, "test-design");
     assert_eq!(app.tabs().len(), 1);
     assert_eq!(seen.lock().unwrap().invoked, ["test.design"]);
+}
+
+/// Opens View, then Workspaces, then clicks the entry `name` (CORE-UI-002).
+fn choose_workspace_entry(
+    shell: &mut Shell,
+    app: &mut Application,
+    ctx: &egui::Context,
+    name: &str,
+) -> Run {
+    let step = |shell: &mut Shell, app: &mut Application, events| {
+        frame(shell, app, ctx, events, Vec::new(), false);
+        // A dialog takes a frame to size itself before it can be used.
+        frame(shell, app, ctx, Vec::new(), Vec::new(), false);
+        frame(shell, app, ctx, Vec::new(), Vec::new(), false)
+    };
+    let shown = step(shell, app, Vec::new());
+    let shown = step(shell, app, click(button(&shown.nodes, "View")));
+    let submenu = shown
+        .nodes
+        .iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Workspaces")))
+        .unwrap();
+    let shown = step(shell, app, click(submenu));
+    let entry = shown
+        .nodes
+        .iter()
+        .find(|n| n.label() == Some(name))
+        .unwrap_or_else(|| panic!("no entry {name}"));
+    step(shell, app, click(entry))
+}
+
+#[test]
+fn a_workspace_is_saved_and_the_last_arrangement_returns_at_the_next_start() {
+    let dir = TempDir::new("workspaces");
+    let files = || UserFiles {
+        settings: dir.0.join("user.toml"),
+        recent: dir.0.join("recent.toml"),
+    };
+    let start = |app: &mut Application| {
+        let mut shell = Shell::new(app, config(), None);
+        shell.start(app, Some(files()));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        (shell, ctx)
+    };
+    let mut app = app(&dir.0.join("data"), false);
+    let (mut shell, ctx) = start(&mut app);
+    let delivered = shell.layout().clone();
+    shell.layout_mut().close("test.line").unwrap();
+    let changed = shell.layout().clone();
+
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Save As…");
+    let typed = vec![egui::Event::Text("Narrow".into())];
+    frame(&mut shell, &mut app, &ctx, typed, Vec::new(), false);
+    let enter = vec![key(egui::Key::Enter, egui::Modifiers::NONE)];
+    frame(&mut shell, &mut app, &ctx, enter, Vec::new(), false);
+    assert_eq!(shell.workspaces().unwrap().active().name(), "Narrow");
+
+    // The built-in one is as delivered; the arrangement of the saved one comes back with it.
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Default");
+    assert_eq!(shell.layout(), &delivered);
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Narrow");
+    assert_eq!(shell.layout(), &changed);
+
+    let (mut shell, ctx) = start(&mut app);
+    assert_eq!(shell.layout(), &changed);
+    assert_eq!(shell.workspaces().unwrap().names(), ["Default", "Narrow"]);
+
+    // A dot marks an arrangement that differs from the saved one.
+    shell.layout_mut().close("test.viewport").unwrap();
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Narrow \u{2022}");
+    assert_eq!(shell.layout(), &changed);
+
+    // A name in use is refused and stays in the dialog; an import gets a number.
+    let answer = |shell: &mut Shell, app: &mut Application, entry: &str, typed: egui::Event| {
+        choose_workspace_entry(shell, app, &ctx, entry);
+        frame(shell, app, &ctx, vec![typed], Vec::new(), false);
+        // The dialog may have grown with what was typed.
+        frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+        let dialog = frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+        let ok = click(button(&dialog.nodes, "OK"));
+        frame(shell, app, &ctx, ok, Vec::new(), false);
+        frame(shell, app, &ctx, Vec::new(), Vec::new(), false)
+    };
+    let taken = egui::Event::Text("Narrow".into());
+    let run = answer(&mut shell, &mut app, "Save As\u{2026}", taken);
+    assert_eq!(text_input(&run.nodes).value(), Some("Narrow"));
+    let cancel = click(button(&run.nodes, "Cancel"));
+    frame(&mut shell, &mut app, &ctx, cancel, Vec::new(), false);
+    let text = shell.workspaces().unwrap().export("Narrow").unwrap();
+    answer(
+        &mut shell,
+        &mut app,
+        "Add from Text\u{2026}",
+        egui::Event::Paste(text),
+    );
+    assert_eq!(
+        shell.workspaces().unwrap().names(),
+        ["Default", "Narrow", "Narrow 2"]
+    );
+
+    // A long text scrolls: the buttons stay in the window.
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Add from Text\u{2026}");
+    let long = vec![egui::Event::Paste("line\n".repeat(36))];
+    frame(&mut shell, &mut app, &ctx, long, Vec::new(), false);
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    let dialog = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    let cancel = button(&dialog.nodes, "Cancel");
+    assert!(
+        cancel.bounds().unwrap().y1 <= 600.0,
+        "{:?}",
+        cancel.bounds()
+    );
+    let cancel = click(cancel);
+    frame(&mut shell, &mut app, &ctx, cancel, Vec::new(), false);
+
+    // Delete asks first.
+    let dialog = choose_workspace_entry(&mut shell, &mut app, &ctx, "Delete");
+    assert_eq!(shell.workspaces().unwrap().names().len(), 3);
+    let ok = click(button(&dialog.nodes, "OK"));
+    frame(&mut shell, &mut app, &ctx, ok, Vec::new(), false);
+    assert_eq!(shell.workspaces().unwrap().names(), ["Default", "Narrow"]);
+    assert_eq!(shell.layout(), &delivered);
+}
+
+#[test]
+fn a_workspace_file_that_cannot_be_read_is_left_alone() {
+    let dir = TempDir::new("workspaces-unreadable");
+    // A folder where the file belongs: it exists and cannot be read.
+    let kept = dir.0.join("workspaces.toml");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("inside"), "x").unwrap();
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), None);
+    let files = UserFiles {
+        settings: dir.0.join("user.toml"),
+        recent: dir.0.join("recent.toml"),
+    };
+    shell.start(&mut app, Some(files));
+    shell.layout_mut().close("test.line").unwrap();
+    shell.save_recent(&app);
+    assert!(kept.join("inside").is_file());
+}
+
+#[test]
+fn a_floating_window_that_moved_keeps_its_place_in_the_arrangement() {
+    let dir = TempDir::new("window-place");
+    let app = app(&dir.0, false);
+    let mut shell = Shell::new(&app, config(), None);
+    let floated = [1.0, 2.0, 300.0, 200.0];
+    shell.layout_mut().float("test.line", floated).unwrap();
+    let id = shell.windows()[0].id.clone();
+    shell.place_window(&id, Some([50.0, 60.0]), [320.0, 240.0]);
+    let moved = [50.0, 60.0, 320.0, 240.0];
+    assert_eq!(shell.layout().floating()[0].rect, moved);
+    // A window system that does not say where the window is moves nothing.
+    shell.place_window(&id, None, [320.0, 240.0]);
+    assert_eq!(shell.layout().floating()[0].rect, moved);
 }

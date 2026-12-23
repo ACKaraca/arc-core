@@ -90,6 +90,9 @@ pub struct OptionBar {
     pub language: String,
     /// Overrides the direction the language gives.
     pub direction: Option<Direction>,
+    /// Keeps the bar one row high, for a strip of fixed height: the controls scroll sideways
+    /// instead of wrapping.
+    pub one_row: bool,
     draft: Option<Draft>,
 }
 
@@ -119,7 +122,8 @@ impl OptionBar {
         }
         let direction = self.layout_direction();
         let mut chosen = None;
-        let bar = direction.row(ui, true, |ui| {
+        let one_row = self.one_row;
+        let content = |ui: &mut Ui| {
             for option in controls.options.iter().take(MAX_OPTIONS) {
                 let mut text = resolve(localize, &option.label, &[]);
                 if let Some(c) = option.shortcut {
@@ -135,10 +139,17 @@ impl OptionBar {
                     chosen = input;
                 }
             }
-        });
+        };
+        let response = if one_row {
+            let scroll = egui::ScrollArea::horizontal();
+            scroll
+                .show(ui, |ui| direction.row(ui, false, content).response)
+                .inner
+        } else {
+            direction.row(ui, true, content).response
+        };
         let label = messages::OPTION_BAR.text(localize);
-        bar.response
-            .widget_info(|| WidgetInfo::labeled(Role::Toolbar, true, label.as_str()));
+        response.widget_info(|| WidgetInfo::labeled(Role::Toolbar, true, label.as_str()));
         chosen
     }
 

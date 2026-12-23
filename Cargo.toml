@@ -51,9 +51,9 @@ fastcdc = { version = "5.0.0", default-features = false }
 # The renderer integration of the windowed shell in `arc-app` (feature `window`): the egui
 # renderer on the shared `wgpu` device; default features (the `wgpu` defaults, WebGL) stay off.
 egui-wgpu = { version = "0.37.0", default-features = false }
-# The event translation of the windowed shell in `arc-app` (feature `window`); clipboard, links
-# and AccessKit stay off.
-egui-winit = { version = "0.37.0", default-features = false }
+# The event translation of the windowed shell in `arc-app` (feature `window`). `clipboard` reaches
+# the system clipboard on Windows, macOS, X11 and Wayland; links and AccessKit stay off.
+egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard"] }
 # Message formatting for the localization of `arc-app`; default features stay off.
 fluent-bundle = { version = "0.16.0", default-features = false }
 # The immediate-mode widget toolkit of `arc-ui`, with its AccessKit tree; default features (the

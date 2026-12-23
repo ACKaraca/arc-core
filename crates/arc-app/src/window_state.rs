@@ -225,6 +225,13 @@ impl WindowStates {
         self.configurations.truncate(MAX_CONFIGURATIONS);
     }
 
+    /// Drops what is saved for window `id` in every configuration.
+    pub fn forget(&mut self, id: &str) {
+        for (_, windows) in &mut self.configurations {
+            windows.retain(|(w, _)| w != id);
+        }
+    }
+
     /// The placement saved for window `id` in exactly this configuration, unclamped.
     #[must_use]
     pub fn saved(&self, monitors: &[Monitor], id: &str) -> Option<Placement> {
