@@ -273,6 +273,14 @@ pub mod messages {
     pub const DOCK_SPLIT_DOWN: Message = Message {
         message_id: "ui-dock-split-down",
     };
+    /// Where a dragged panel goes: split off to the left.
+    pub const DOCK_SPLIT_LEFT: Message = Message {
+        message_id: "ui-dock-split-left",
+    };
+    /// Where a dragged panel goes: split off above.
+    pub const DOCK_SPLIT_UP: Message = Message {
+        message_id: "ui-dock-split-up",
+    };
     /// The tab menu's entry that adds a panel to the group of the panel `$panel`.
     pub const DOCK_JOIN: Message = Message {
         message_id: "ui-dock-join",
@@ -666,6 +674,8 @@ pub(crate) mod tests {
             messages::DOCK_TO_BOTTOM,
             messages::DOCK_SPLIT_RIGHT,
             messages::DOCK_SPLIT_DOWN,
+            messages::DOCK_SPLIT_LEFT,
+            messages::DOCK_SPLIT_UP,
             messages::DOCK_JOIN,
             messages::COMMAND_LINE,
             messages::PROPERTY_MIXED,

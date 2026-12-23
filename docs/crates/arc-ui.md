@@ -301,14 +301,15 @@ Objects are listed as hyphenated identifier texts.
   hairlines, that pointer drag or, when focused, the arrow keys along the split (5 % per press)
   move. A strip without room for all its tabs keeps the active one and those that fit from the
   start, and a chevron at its end lists the rest. Separators have the role splitter.
-- Every group keeps at least 120 by 80 points (`MIN_PANE`) while the area has room for all of
+- Every group keeps at least 180 by 120 points (`MIN_PANE`) while the area has room for all of
   them, else the space divides in proportion to what the parts need; a separator stops there.
 - A dragged tab joins a group at the tab position under the pointer or, over the middle of its
-  content, at the end; over a group's outer quarter on a side it splits the group there; within
-  10 points of an outer edge of the area (4 at the top, where the tabs are) it docks along that
+  content, at the end; over a band on a side of a group (a quarter of it, 32 to 160 points) it
+  splits the group there; within 16 points of an outer edge of the area it docks along that
   edge; outside the window, or with
   Ctrl (Command on macOS) held, it floats at the pointer. Before the release, the area it will
-  take is shaded (the layout function run on a copy with the move applied), an insertion line
+  take is shaded exactly (the layout function run on a copy with the move applied) and named in
+  the words of the tab menu, an insertion line
   shows a tab position, and a translucent copy of the panel follows the pointer. Escape ends the
   drag. A tab's context menu (also Shift+F10 on a focused tab) has the same moves: float, dock at
   an edge, split off and move to another group. `DockArea::movable` set to `false` turns moving

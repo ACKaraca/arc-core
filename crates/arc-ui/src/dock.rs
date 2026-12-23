@@ -44,11 +44,9 @@ pub const MAX_PANEL_ID_BYTES: usize = 128;
 /// The smallest share of a split's first part; the largest is `1 - MIN_FRACTION`.
 pub const MIN_FRACTION: f32 = 0.05;
 /// The least size of a tab group in points while the area has room for every group's least size.
-pub const MIN_PANE: egui::Vec2 = vec2(120.0, 80.0);
+pub const MIN_PANE: egui::Vec2 = vec2(180.0, 120.0);
 /// The distance in points from an outer edge of the area within which a dragged tab docks there.
-const OUTER_EDGE: f32 = 10.0;
-/// The same at the top edge, where the tabs are.
-const TOP_EDGE: f32 = 4.0;
+const OUTER_EDGE: f32 = 16.0;
 /// The most the translucent copy of a dragged panel measures, in points.
 const GHOST: egui::Vec2 = vec2(240.0, 160.0);
 /// The largest coordinate of a floating window, in logical points.
@@ -777,7 +775,10 @@ impl DockArea {
         let rect = ui.available_rect_before_wrap();
         // The root `Ui` of a pass paints no background, so the dock fills its own area.
         ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
-        let mut frame = Frame::default();
+        let mut frame = Frame {
+            floating: layout.floating.iter().map(|w| w.rect).collect(),
+            ..Frame::default()
+        };
         let root = layout.root.clone();
         if self.movable {
             groups(&root, &mut frame.groups);
@@ -787,7 +788,7 @@ impl DockArea {
             ui, &root, rect, &mut path, localize, title, content, &mut frame,
         );
         ui.allocate_rect(rect, Sense::hover());
-        self.drag(ui, layout, rect, title, &mut frame);
+        self.drag(ui, layout, rect, localize, title, &mut frame);
         for change in frame.changes {
             // A change that no longer applies (the panel moved meanwhile) is dropped.
             let _ = match change {
@@ -1034,9 +1035,16 @@ impl DockArea {
         let mut chosen = None;
         egui::Popup::context_menu(tab).show(|ui| {
             if ui.button(messages::DOCK_FLOAT.text(localize)).clicked() {
-                chosen = Some(Target::Float {
-                    rect: window_rect(ui.ctx(), rect),
-                });
+                let mut at = window_rect(ui.ctx(), rect);
+                // Each window from the menu stands a step off the ones already there.
+                let step = tokens(ui).metrics.tab_height;
+                let taken = |a: [f32; 4], w: &[f32; 4]| {
+                    (w[0] - a[0]).abs() < 1.0 && (w[1] - a[1]).abs() < 1.0
+                };
+                while frame.floating.iter().any(|w| taken(at, w)) {
+                    (at[0], at[1]) = (at[0] + step, at[1] + step);
+                }
+                chosen = Some(Target::Float { rect: at });
             }
             for (message, side) in [
                 (messages::DOCK_TO_LEFT, Side::Left),
@@ -1107,8 +1115,7 @@ impl DockArea {
             (pos.x - area.left(), Side::Left),
             (area.right() - pos.x, Side::Right),
             (area.bottom() - pos.y, Side::Bottom),
-            // Counted as if the band were as wide as the others.
-            ((pos.y - area.top()) * OUTER_EDGE / TOP_EDGE, Side::Top),
+            (pos.y - area.top(), Side::Top),
         ];
         if let Some((_, side)) = edges
             .into_iter()
@@ -1196,6 +1203,40 @@ impl DockArea {
             .map(|(_, rect)| rect)
     }
 
+    /// What a release at `target` does, in the words of the tab menu.
+    fn action(
+        self,
+        target: &Target,
+        panel: &str,
+        spots: &[Spot],
+        localize: &dyn Localize,
+        title: &dyn Fn(&str) -> String,
+    ) -> String {
+        let message = match target {
+            Target::Float { .. } => messages::DOCK_FLOAT,
+            Target::Root { side } => match self.logical(*side) {
+                Side::Left => messages::DOCK_TO_LEFT,
+                Side::Right => messages::DOCK_TO_RIGHT,
+                Side::Top => messages::DOCK_TO_TOP,
+                Side::Bottom => messages::DOCK_TO_BOTTOM,
+            },
+            Target::Split { side, .. } => match self.logical(*side) {
+                Side::Left => messages::DOCK_SPLIT_LEFT,
+                Side::Right => messages::DOCK_SPLIT_RIGHT,
+                Side::Top => messages::DOCK_SPLIT_UP,
+                Side::Bottom => messages::DOCK_SPLIT_DOWN,
+            },
+            Target::Tab { anchor, .. } => {
+                let group = spots.iter().find(|s| s.tabs.first() == Some(anchor));
+                let other = group.and_then(|s| s.tabs.iter().find(|p| *p != panel));
+                let name = title(other.map_or(panel, String::as_str));
+                let args = [("panel", Value::Text(name))];
+                return resolve(localize, messages::DOCK_JOIN.message_id, &args);
+            }
+        };
+        message.text(localize)
+    }
+
     /// While a tab of this area is dragged: shows where it goes, and moves it on release.
     #[allow(clippy::too_many_lines, reason = "one frame of the drag")]
     fn drag(
@@ -1203,6 +1244,7 @@ impl DockArea {
         ui: &Ui,
         layout: &DockLayout,
         area: Rect,
+        localize: &dyn Localize,
         title: &dyn Fn(&str) -> String,
         frame: &mut Frame,
     ) {
@@ -1248,14 +1290,22 @@ impl DockArea {
             ui.scope_id().with("drop"),
         ));
         let (accent, radius) = (t.colors.accent, t.metrics.radius_control);
-        if let Some(shade) = shade {
+        if let (Some(shade), Some(target)) = (shade, &target) {
             painter.rect(
-                shade.shrink(t.metrics.spacing / 2.0),
+                shade,
                 radius,
                 accent.gamma_multiply(0.2),
                 egui::Stroke::new(t.metrics.indicator, accent),
                 egui::StrokeKind::Inside,
             );
+            // The words of the action, on a ground of their own in the middle of the area.
+            let words = self.action(target, panel, &frame.spots, localize, title);
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let text = painter.layout_no_wrap(words, font, t.colors.text);
+            let pad = vec2(t.metrics.padding_x, t.metrics.spacing);
+            let ground = Rect::from_center_size(shade.center(), text.size() + pad * 2.0);
+            painter.rect_filled(ground, radius, t.colors.surface_raised);
+            painter.galley(ground.min + pad, text, t.colors.text);
         }
         // Between which tabs it goes.
         if let Some(Target::Tab {
@@ -1458,6 +1508,8 @@ struct Frame {
     spots: Vec<Spot>,
     /// The tab lists of the main tree, for the tab menus.
     groups: Vec<Vec<String>>,
+    /// The rectangles of the floating windows.
+    floating: Vec<[f32; 4]>,
 }
 
 /// A drawn group.
@@ -1515,20 +1567,21 @@ fn divide(
     }
 }
 
-/// The edge of `body` a drop at `pos` splits, or `None` for its center (join the group): the
-/// outer quarter on each side.
+/// The edge of `body` a drop at `pos` splits, or `None` for its center (join the group): a band
+/// on each side, a quarter of the body wide but 32 to 160 points.
 fn drop_zone(body: Rect, pos: egui::Pos2) -> Option<Side> {
-    let (w, h) = (body.width().max(1.0), body.height().max(1.0));
-    let (x, y) = ((pos.x - body.left()) / w, (pos.y - body.top()) / h);
+    let band = |length: f32| (length * 0.25).clamp(32.0, 160.0);
+    let (w, h) = (band(body.width()), band(body.height()));
+    // How deep into its band the pointer is, 0 at the edge and 1 at the inner border.
     let edges = [
-        (x, Side::Left),
-        (1.0 - x, Side::Right),
-        (y, Side::Top),
-        (1.0 - y, Side::Bottom),
+        ((pos.x - body.left()) / w, Side::Left),
+        ((body.right() - pos.x) / w, Side::Right),
+        ((pos.y - body.top()) / h, Side::Top),
+        ((body.bottom() - pos.y) / h, Side::Bottom),
     ];
     edges
         .into_iter()
-        .filter(|(d, _)| *d < 0.25)
+        .filter(|(d, _)| *d < 1.0)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, side)| side)
 }
@@ -1715,6 +1768,8 @@ mod tests {
         bodies: std::collections::BTreeMap<String, Rect>,
         /// The shapes of the drag layer in the last frame.
         shaded: Vec<Rect>,
+        /// The height of a tab strip.
+        header: f32,
     }
 
     impl Rig {
@@ -1725,6 +1780,7 @@ mod tests {
                 layout: DockLayout::new(root, Vec::new()).unwrap(),
                 bodies: std::collections::BTreeMap::new(),
                 shaded: Vec::new(),
+                header: 0.0,
             };
             rig.frame(vec![]);
             rig.frame(vec![]);
@@ -1740,9 +1796,11 @@ mod tests {
             let (layout, bodies) = (&mut self.layout, &mut self.bodies);
             bodies.clear();
             let mut accent = None;
+            let header = &mut self.header;
             let mut full = self.ctx.run_ui(input, |ui| {
                 let title = |p: &str| p.to_uppercase();
                 accent = Some(tokens(ui).colors.accent.gamma_multiply(0.2));
+                *header = tokens(ui).metrics.tab_height;
                 DockArea::default().show(ui, layout, &Ids, &title, &mut |ui, panel| {
                     bodies.insert(panel.to_owned(), ui.max_rect());
                 });
@@ -1803,18 +1861,26 @@ mod tests {
             assert_eq!(shaded.len(), 1, "one area at {to:?}");
             rig.release(to, Modifiers::NONE);
             let body = rig.bodies["a"];
+            // The shade is the group as it comes to lie, its tabs included, to the point.
+            let group = body.with_min_y(body.top() - rig.header);
             let shade = shaded[0];
-            // The shade covers the group with its tabs, set in by half the spacing.
-            assert!(shade.expand(4.0).contains_rect(body), "{shade:?} {body:?}");
-            assert!(
-                (shade.width() - body.width()).abs() < 9.0,
-                "{shade:?} {body:?}"
-            );
-            assert!(
-                (shade.bottom() - body.bottom()).abs() < 5.0,
-                "{shade:?} {body:?}"
-            );
+            let off = (shade.min - group.min).abs() + (shade.max - group.max).abs();
+            assert!(off.max_elem() < 0.5, "{shade:?} {group:?}");
         }
+    }
+
+    #[test]
+    fn a_split_band_is_a_quarter_of_the_group_within_its_limits() {
+        let side = |size, x, y| {
+            let body = Rect::from_min_size(egui::Pos2::ZERO, size);
+            drop_zone(body, egui::pos2(x, y))
+        };
+        let large = vec2(1200.0, 900.0);
+        assert_eq!(side(large, 159.0, 450.0), Some(Side::Left));
+        assert_eq!(side(large, 161.0, 450.0), None);
+        let small = vec2(100.0, 100.0);
+        assert_eq!(side(small, 31.0, 50.0), Some(Side::Left));
+        assert_eq!(side(small, 50.0, 50.0), None);
     }
 
     #[test]
@@ -1857,7 +1923,7 @@ mod tests {
         let (a, b) = (tabs(&["a"]), tabs(&["b"]));
         let (lo, hi) = fraction_bounds(rect, Axis::Horizontal, &a, &b, 3.0);
         assert!(
-            (lo - 0.12).abs() < 1e-6 && (hi - 0.88).abs() < 1e-6,
+            (lo - 0.18).abs() < 1e-6 && (hi - 0.82).abs() < 1e-6,
             "{lo} {hi}"
         );
         // Too small for both: in proportion to what each needs.
