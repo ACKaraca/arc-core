@@ -47,6 +47,8 @@ pub const MIN_FRACTION: f32 = 0.05;
 pub const MIN_PANE: egui::Vec2 = vec2(180.0, 120.0);
 /// The distance in points from an outer edge of the area within which a dragged tab docks there.
 const OUTER_EDGE: f32 = 16.0;
+/// The part of the top edge that still splits the window over a tab row.
+const OUTER_EDGE_OVER_TABS: f32 = 4.0;
 /// The most the translucent copy of a dragged panel measures, in points.
 const GHOST: egui::Vec2 = vec2(240.0, 160.0);
 /// The largest coordinate of a floating window, in logical points.
@@ -1111,6 +1113,9 @@ impl DockArea {
         if !area.contains(pos) {
             return None;
         }
+        // Over a tab row only the outermost points of the top edge split the window: the rest
+        // of the row orders its tabs.
+        let on_tabs = spots.iter().any(|s| s.header.contains(pos));
         let edges = [
             (pos.x - area.left(), Side::Left),
             (area.right() - pos.x, Side::Right),
@@ -1119,7 +1124,10 @@ impl DockArea {
         ];
         if let Some((_, side)) = edges
             .into_iter()
-            .filter(|(d, _)| *d < OUTER_EDGE)
+            .filter(|(d, side)| {
+                let over_tabs = on_tabs && *side == Side::Top;
+                *d < if over_tabs { OUTER_EDGE_OVER_TABS } else { OUTER_EDGE }
+            })
             .min_by(|a, b| a.0.total_cmp(&b.0))
         {
             return Some(Target::Root {
@@ -1866,6 +1874,27 @@ mod tests {
             let shade = shaded[0];
             let off = (shade.min - group.min).abs() + (shade.max - group.max).abs();
             assert!(off.max_elem() < 0.5, "{shade:?} {group:?}");
+        }
+    }
+
+    #[test]
+    fn a_top_tab_row_orders_tabs_except_in_its_first_points() {
+        for height in [2.0, 6.0, 10.0, 14.0, 17.0, 22.0, 27.0] {
+            let mut rig = Rig::new();
+            let from = rig.tab("a", false);
+            let top = rig.bodies["c"].top() - rig.header;
+            let to = egui::pos2(rig.tab("c", false).x, top + height);
+            rig.drag(from, to);
+            let shade = rig.shaded[0];
+            rig.release(to, Modifiers::NONE);
+            let body = rig.bodies["a"];
+            let group = body.with_min_y(body.top() - rig.header);
+            let off = (shade.min - group.min).abs() + (shade.max - group.max).abs();
+            assert!(off.max_elem() < 0.5, "{height}: {shade:?} {group:?}");
+            let mut after = Vec::new();
+            groups(rig.layout.root(), &mut after);
+            let joined = after.iter().any(|g| g.len() == 2 && g[1] == "c");
+            assert_eq!(joined, height >= OUTER_EDGE_OVER_TABS, "{height}: {after:?}");
         }
     }
 
