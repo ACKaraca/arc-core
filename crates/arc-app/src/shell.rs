@@ -984,8 +984,6 @@ fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> In
     out
 }
 
-/// The session a controller of `tab` runs commands in: the command line's session with the
-/// interface language set, without the `edit` permission on a read-only tab.
 /// What the command running in `view` asks for.
 fn current_prompt(view: &View) -> Option<arc_command::prompt::Prompt> {
     match view.interaction.as_deref() {
@@ -994,6 +992,8 @@ fn current_prompt(view: &View) -> Option<arc_command::prompt::Prompt> {
     }
 }
 
+/// The session a controller of `tab` runs commands in: the command line's session with the
+/// interface language set, without the `edit` permission on a read-only tab.
 fn controller_session(app: &Application, tab: TabId, language: &str) -> Session {
     let session = session(app, Surface::CommandLine);
     // A tag within the setting limits never fails; the session just lacks the language.

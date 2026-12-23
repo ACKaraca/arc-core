@@ -104,7 +104,7 @@ impl QuantityField {
         arc_solve::parse_quantity(text, &context, self.decimal_separator, self.dimension)
     }
 
-    /// `text` with the first number written like grouped thousands read as such: one to three
+    /// `text` with every number written like grouped thousands read as such: one to three
     /// digits, the separator that is not the decimal one and exactly three digits (`1,250` where
     /// the decimals follow a point). `None` when no number is written so.
     fn grouped(&self, text: &str) -> Option<String> {
@@ -113,18 +113,25 @@ impl QuantityField {
             ',' => '.',
             _ => return None,
         };
-        let run = text
-            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
-            .find(|run| {
-                let mut parts = run.split(group);
+        let outside = |c: char| !(c.is_ascii_digit() || c == '.' || c == ',');
+        let other: String = text
+            .split_inclusive(outside)
+            .map(|piece| {
+                let mut parts = piece.trim_end_matches(outside).split(group);
                 let head = parts.next().unwrap_or_default();
                 let three = |p: &str| p.chars().take_while(char::is_ascii_digit).count() == 3;
-                (1..=3).contains(&head.len())
+                let thousands = (1..=3).contains(&head.len())
                     && head.bytes().all(|b| b.is_ascii_digit())
                     && !head.starts_with('0')
-                    && parts.next().is_some_and(three)
-            })?;
-        Some(text.replacen(run, &run.replace(group, ""), 1))
+                    && parts.next().is_some_and(three);
+                if thousands {
+                    piece.replace(group, "")
+                } else {
+                    piece.to_owned()
+                }
+            })
+            .collect();
+        (other != text).then_some(other)
     }
 
     /// `text` as the parser reads it: the minus sign as a hyphen, no decimal mark left at the
@@ -652,6 +659,11 @@ mod tests {
             let line = field.echo(text, None, &Ids).unwrap();
             assert_eq!((line.text.as_str(), line.warning), (echo, true));
         }
+        // The other reading takes every number as grouped, not only the first.
+        assert_eq!(
+            comma.grouped("1.250+2.500 m").as_deref(),
+            Some("1250+2500 m")
+        );
         for text in ["0,125", "12,5", "1,2500", "1250", "4,"] {
             assert!(!point.echo(text, None, &Ids).unwrap().warning, "{text}");
         }

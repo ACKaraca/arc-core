@@ -850,7 +850,8 @@ impl ApplicationHandler for Handler {
                 None => {}
             }
         }
-        if self.shell.busy() {
+        // Without a device nothing is drawn: wait for the next attempt instead of polling.
+        if self.shell.busy() && !(self.reopen || self.gpu.is_lost()) {
             self.request_redraw_all();
             event_loop.set_control_flow(ControlFlow::Poll);
         } else if let Some(at) = next {
@@ -883,6 +884,8 @@ impl Handler {
             self.reopen = true;
             self.floating.clear();
             self.window = None;
+            // The new window starts with the default title.
+            self.shown_title.clear();
             self.gpu = gpu.clone();
             self.shell.replace_gpu(&self.app, gpu);
         }
