@@ -594,6 +594,16 @@ impl DockLayout {
         self.move_panel(panel, &Target::Root { side: Side::Right })
     }
 
+    /// Records where the window of floating tree `index` is; an unusable rectangle or an
+    /// unknown tree changes nothing.
+    pub fn set_floating_rect(&mut self, index: usize, rect: [f32; 4]) {
+        if check_rect(rect).is_ok()
+            && let Some(window) = self.floating.get_mut(index)
+        {
+            window.rect = rect;
+        }
+    }
+
     /// Sets the fraction of the split of the main tree reached by `path` (`false` steps into the
     /// first part, `true` into the second), clamped into the valid range. A path that does not
     /// end at a split changes nothing.

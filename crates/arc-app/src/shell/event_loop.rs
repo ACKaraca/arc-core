@@ -18,7 +18,7 @@ use arc_base::{Error, Result};
 use arc_gpu::{Gpu, wgpu};
 use arc_ui::egui;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
@@ -39,7 +39,7 @@ const FORWARD_POLL: Duration = Duration::from_millis(250);
 const MAX_WAKE: Duration = Duration::from_secs(60);
 /// The shortest time between two attempts to replace a lost graphics device.
 const DEVICE_RETRY: Duration = Duration::from_secs(2);
-use crate::window_state::{Monitor, Placement, WindowStates, rescale};
+use crate::window_state::{Monitor, Placement, WindowStates, clamp, rescale};
 
 /// The identifier of the main window in the window-state file.
 pub const MAIN_WINDOW: &str = "main";
@@ -234,6 +234,29 @@ fn monitors(event_loop: &ActiveEventLoop) -> (Vec<Monitor>, usize) {
     (monitors, at)
 }
 
+/// A window rectangle in logical points as physical pixels at `monitor`'s scale.
+fn placement(rect: [f32; 4], monitor: &Monitor) -> Placement {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "saturating, and clamped to a screen afterwards"
+    )]
+    let [x, y, w, h] = rect.map(|v| (f64::from(v) * monitor.scale) as i64);
+    let coordinate = |v: i64| i32::try_from(v).unwrap_or(0);
+    let side = |v: i64| u32::try_from(v).unwrap_or(0);
+    Placement {
+        position: [coordinate(x), coordinate(y)],
+        size: [side(w), side(h)],
+        maximized: false,
+    }
+}
+
+/// Physical pixels as logical points at `monitor`'s scale: what [`placement`] multiplies back.
+fn logical(pixels: [f64; 2], monitor: &Monitor) -> [f32; 2] {
+    #[allow(clippy::cast_possible_truncation, reason = "screen coordinates")]
+    pixels.map(|v| (v / monitor.scale) as f32)
+}
+
 /// The size of the main window when no placement was saved: 1440 by 900 points, at most nine
 /// tenths of the primary monitor.
 fn default_size(monitor: Option<&Monitor>) -> [f64; 2] {
@@ -263,16 +286,20 @@ impl Handler {
         let (list, primary) = monitors(event_loop);
         let key = model.map_or(MAIN_WINDOW, |m| m.id.as_str()).to_owned();
         let mut attributes = Window::default_attributes().with_title(self.title.clone());
-        if let Some(p) = self.states.restore(&list, primary, &key) {
+        let kept = self.states.restore(&list, primary, &key);
+        // A window placed only by its layout comes back into view too: the screens may differ
+        // from those the layout was made on.
+        let kept =
+            kept.or_else(|| clamp(placement(model?.rect, list.get(primary)?), &list, primary));
+        if let Some(p) = kept {
             attributes = attributes
                 .with_position(PhysicalPosition::new(p.position[0], p.position[1]))
                 .with_inner_size(PhysicalSize::new(p.size[0], p.size[1]))
                 .with_maximized(p.maximized);
         } else if let Some(m) = model {
-            let [x, y, w, h] = m.rect;
-            attributes = attributes
-                .with_position(LogicalPosition::new(x, y))
-                .with_inner_size(LogicalSize::new(w, h));
+            // No screen is known: the system places it.
+            let [_, _, w, h] = m.rect;
+            attributes = attributes.with_inner_size(LogicalSize::new(w, h));
         } else {
             let [w, h] = default_size(list.get(primary));
             attributes = attributes.with_inner_size(LogicalSize::new(w, h));
@@ -349,11 +376,25 @@ impl Handler {
 
     /// Saves the placement of window `id`, or of every window with `None`.
     fn save_placement(&mut self, event_loop: &ActiveEventLoop, id: Option<WindowId>) {
-        let (list, _) = monitors(event_loop);
+        let (list, primary) = monitors(event_loop);
         let windows = self.window.iter().chain(&self.floating);
         for w in windows.filter(|w| id.is_none_or(|id| w.window.id() == id)) {
-            let position = w.window.outer_position().unwrap_or_default();
+            // Some window systems do not say where a window is.
+            let at = w.window.outer_position().ok();
+            let position = at.unwrap_or_default();
             let size = w.window.inner_size();
+            // A minimized window reports a place that is no place.
+            if w.window.is_minimized() == Some(true) {
+                continue;
+            }
+            if w.key != MAIN_WINDOW
+                && !w.window.is_maximized()
+                && let Some(monitor) = list.get(primary)
+            {
+                let at = at.map(|p| logical([p.x.into(), p.y.into()], monitor));
+                let size = logical([size.width.into(), size.height.into()], monitor);
+                self.shell.place_window(&w.key, at, size);
+            }
             self.states.save(
                 &list,
                 &w.key,
@@ -379,6 +420,8 @@ impl Handler {
     fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
         for id in self.shell.take_floated() {
             self.states.forget(&id);
+            // An open window that has to move opens again where the layout has it.
+            self.floating.retain(|w| w.key != id);
         }
         let models = self.shell.windows();
         self.floating
@@ -904,6 +947,19 @@ impl Handler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_place_survives_the_way_to_the_layout_and_back() {
+        let monitor = Monitor {
+            position: [0, 0],
+            size: [3840, 2160],
+            scale: 1.5,
+        };
+        let [x, y] = logical([3000.0, 150.0], &monitor);
+        let [w, h] = logical([600.0, 450.0], &monitor);
+        let back = placement([x, y, w, h], &monitor);
+        assert_eq!((back.position, back.size), ([3000, 150], [600, 450]));
+    }
 
     #[test]
     fn a_refused_size_keeps_the_last_good_one_and_is_reported_once() {

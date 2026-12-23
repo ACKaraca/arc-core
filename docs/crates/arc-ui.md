@@ -323,6 +323,7 @@ Objects are listed as hyphenated identifier texts.
   command identifiers; names are unique within a workspace.
 - `Workspaces` holds 1 to 64 built-in workspaces, up to 64 saved ones and the active name. Saving
   under a built-in name replaces that built-in until `reset`; switching needs an existing name.
+  The user's own workspaces, not the built-in ones, are renamed (to a free name) and deleted.
 - Export writes `{ "format": "arc-workspace", "version": 1, "workspace": ... }` as JSON text;
   import reads at most 1 MiB, requires that format and version, and validates the workspace and
   its layout. The caller reads and writes files.

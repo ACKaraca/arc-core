@@ -314,6 +314,59 @@ impl Workspaces {
         Ok(())
     }
 
+    /// The saved workspaces, by name.
+    pub fn saved(&self) -> impl Iterator<Item = &Workspace> {
+        self.saved.values()
+    }
+
+    /// True when `name` is a built-in workspace, saved over or not.
+    #[must_use]
+    pub fn is_builtin(&self, name: &str) -> bool {
+        self.builtin.iter().any(|w| w.name == name)
+    }
+
+    /// Deletes the user's own workspace `name`; when it is active the first built-in one is
+    /// afterwards. A built-in workspace is reset, not deleted.
+    ///
+    /// # Errors
+    ///
+    /// `ui.workspace.unknown` when the user has no workspace of that name.
+    pub fn delete(&mut self, name: &str) -> Result<()> {
+        if self.is_builtin(name) || self.saved.remove(name).is_none() {
+            return Err(unknown(name));
+        }
+        if self.active == name {
+            self.active.clone_from(&self.first.name);
+        }
+        Ok(())
+    }
+
+    /// Renames the user's own workspace `from`, keeping it active when it is.
+    ///
+    /// # Errors
+    ///
+    /// `ui.workspace.unknown` when the user has no workspace `from`; `ui.workspace.invalid` for
+    /// a malformed name or one another workspace has.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        if self.is_builtin(from) {
+            return Err(unknown(from));
+        }
+        let workspace = self.saved.get(from).ok_or_else(|| unknown(from))?.clone();
+        if from == to {
+            return Ok(());
+        }
+        if self.get(to).is_some() {
+            return Err(invalid("duplicate_name"));
+        }
+        let workspace = workspace.renamed(to)?;
+        self.saved.remove(from);
+        self.saved.insert(to.to_owned(), workspace);
+        if self.active == from {
+            to.clone_into(&mut self.active);
+        }
+        Ok(())
+    }
+
     /// The export text of workspace `name`.
     ///
     /// # Errors
@@ -381,6 +434,31 @@ mod tests {
             }],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_the_users_own_workspaces_are_renamed_and_deleted() {
+        let mut all = Workspaces::new(vec![workspace("Default", &["tree"])]).unwrap();
+        all.save(workspace("Mine", &["props"])).unwrap();
+        all.switch("Mine").unwrap();
+        assert_eq!(
+            all.rename("Mine", "Default").unwrap_err().code(),
+            "ui.workspace.invalid"
+        );
+        assert_eq!(
+            all.rename("Mine", " ").unwrap_err().code(),
+            "ui.workspace.invalid"
+        );
+        assert_eq!(all.active().name(), "Mine");
+        all.rename("Mine", "Yours").unwrap();
+        assert_eq!(all.active().name(), "Yours");
+        assert_eq!(
+            all.delete("Default").unwrap_err().code(),
+            "ui.workspace.unknown"
+        );
+        all.delete("Yours").unwrap();
+        assert_eq!(all.names(), ["Default"]);
+        assert_eq!(all.active().name(), "Default");
     }
 
     #[test]

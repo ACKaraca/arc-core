@@ -27,6 +27,7 @@ pub mod platform;
 pub mod prefs;
 pub mod prompts;
 mod start;
+pub mod workspaces;
 
 pub use chrome::{
     ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
@@ -39,7 +40,7 @@ pub use interaction::{
 };
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,10 +65,12 @@ use arc_ui::{
     LineStatus, Localize, Lookup, Menu, Message, Notifications, OptionBar, PointerHandler,
     ProductInput, PropertyGrid, PropertyModel, PropertyObject, Severity, TreeCommands, TreeItem,
     TreeSource, TreeView, ViewCube, ViewCubeInput, ViewportCommands, ViewportInput, ViewportWidget,
+    Workspace, Workspaces,
 };
 use serde_json::{Map, Value as Json};
 
 use crate::application::{Application, TabId, session_for};
+use crate::codes;
 use crate::commands::{self, SelectMode, SelectParams};
 use crate::locale::Localizer;
 use crate::logging::LogRing;
@@ -76,6 +79,7 @@ use crate::settings::{Scope, SettingType, SettingValue};
 use crate::settings_editor;
 use interaction::Hook;
 use prompts::{Choice, RecoveryEntry};
+use workspaces::{DEFAULT_WORKSPACE, Question, WorkspaceAction, WorkspaceRows};
 
 /// Lines of a controller's history the command panel shows, most recent last.
 const MAX_SHOWN_HISTORY: usize = 500;
@@ -815,6 +819,19 @@ pub struct Shell {
     default_layout: DockLayout,
     /// Windows floated since [`Shell::take_floated`].
     floated: Vec<String>,
+    /// The workspaces; `None` when the default layout could not make the built-in one.
+    workspaces: Option<Workspaces>,
+    /// Entries of the workspace file this version cannot read, written back unchanged.
+    unread_workspaces: Vec<String>,
+    /// The workspace file could not be read, so it is not written over.
+    workspaces_unreadable: bool,
+    /// The workspace dialog that is open, and what is typed into it.
+    asking: Option<(Question, String)>,
+    /// The active workspace and arrangement as last written.
+    kept_arrangement: Option<(String, DockLayout)>,
+    workspaces_changed: bool,
+    /// A pointer button is down: a drag in progress is not written.
+    holding: bool,
     toolbar: Vec<ToolItem>,
     command_tabs: Vec<CommandTab>,
     quick_access: Vec<ToolItem>,
@@ -858,6 +875,11 @@ pub struct WindowModel {
     pub rect: [f32; 4],
     /// The panels of the tree, in tree order.
     pub panels: Vec<String>,
+}
+
+/// The file of the workspaces, beside the user settings file.
+fn workspace_file(files: &UserFiles) -> PathBuf {
+    files.settings.with_file_name("workspaces.toml")
 }
 
 /// The options strip of a tab whose tool or selection a controller drives: one row of fixed
@@ -1011,6 +1033,15 @@ impl Shell {
         }
         let (keymap, problems) = Keymap::build(&config.bindings, &product.headless().registry);
         errors.extend(problems);
+        let workspaces = Workspace::new(
+            DEFAULT_WORKSPACE,
+            config.layout.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .and_then(|built_in| Workspaces::new(vec![built_in]))
+        .map_err(|e| errors.push(e))
+        .ok();
         Self {
             panels,
             layout: config.layout.clone(),
@@ -1041,6 +1072,13 @@ impl Shell {
             recorder: None,
             default_layout: config.layout,
             floated: Vec::new(),
+            workspaces,
+            unread_workspaces: Vec::new(),
+            workspaces_unreadable: false,
+            asking: None,
+            kept_arrangement: None,
+            workspaces_changed: false,
+            holding: false,
             toolbar: config.toolbar,
             command_tabs: config.command_tabs,
             quick_access: config.quick_access,
@@ -1121,6 +1159,9 @@ impl Shell {
                 Err(e) => self.notify(Severity::Error, &e),
             }
         }
+        if let Some(files) = &files {
+            self.load_workspaces(&workspace_file(files));
+        }
         self.files = files;
         self.appearance = prefs::appearance(app.settings(), self.base_appearance);
         match app.recovery_offers() {
@@ -1189,10 +1230,182 @@ impl Shell {
         &mut self.layout
     }
 
+    /// The workspaces and which one is active.
+    #[must_use]
+    pub fn workspaces(&self) -> Option<&Workspaces> {
+        self.workspaces.as_ref()
+    }
+
+    /// Closes the panels of the layout that the product does not register; a layout left with
+    /// none of them is the default one again.
+    fn prune_layout(&mut self) {
+        for panel in self.layout.panels() {
+            if !self.panels.iter().any(|(id, _, _)| *id == panel) {
+                let _ = self.layout.close(&panel);
+            }
+        }
+        if self.layout.panels().is_empty() {
+            self.layout = self.default_layout.clone();
+        }
+    }
+
+    /// Loads the saved workspaces and the last arrangement from the file at `path`.
+    fn load_workspaces(&mut self, path: &Path) {
+        let Some(all) = self.workspaces.take() else {
+            return;
+        };
+        let loaded = workspaces::load(path, all);
+        for problem in &loaded.problems {
+            self.notify(Severity::Warning, problem);
+        }
+        if let Some(layout) = loaded.current {
+            self.layout = layout;
+            self.prune_layout();
+        }
+        self.unread_workspaces = loaded.unread;
+        self.workspaces_unreadable = loaded.unreadable;
+        let active = loaded.all.active().name().to_owned();
+        self.kept_arrangement = Some((active, self.layout.clone()));
+        self.workspaces = Some(loaded.all);
+    }
+
+    /// Writes the workspaces and the arrangement when they changed since the last write.
+    fn save_workspaces(&mut self) {
+        let (Some(files), Some(all)) = (&self.files, &self.workspaces) else {
+            return;
+        };
+        let state = (all.active().name().to_owned(), self.layout.clone());
+        let unchanged = !self.workspaces_changed && self.kept_arrangement.as_ref() == Some(&state);
+        if self.holding || self.workspaces_unreadable || unchanged {
+            return;
+        }
+        let path = workspace_file(files);
+        let saved = workspaces::save(&path, all, &self.layout, &self.unread_workspaces);
+        // A failed write is reported once; the next change tries again.
+        self.kept_arrangement = Some(state);
+        self.workspaces_changed = false;
+        if let Err(e) = saved {
+            self.error(e);
+        }
+    }
+
+    fn workspace_action(&mut self, action: WorkspaceAction) -> Result<()> {
+        let asked = self.asking.take();
+        let done = self.apply_workspace(action);
+        // A refused name or text stays in its dialog.
+        if done.is_err() {
+            self.asking = asked;
+        }
+        done
+    }
+
+    fn apply_workspace(&mut self, action: WorkspaceAction) -> Result<()> {
+        let Some(all) = &mut self.workspaces else {
+            return Ok(());
+        };
+        let active = all.active().name().to_owned();
+        if let WorkspaceAction::Ask(question) = action {
+            let text = match question {
+                Question::Rename | Question::Delete => active,
+                Question::SaveAs | Question::Import => String::new(),
+            };
+            self.asking = Some((question, text));
+            return Ok(());
+        }
+        // The arrangement as it is now, with the active workspace's toolbars and tool sets.
+        let now = |all: &Workspaces, name: &str| {
+            let active = all.active();
+            Workspace::new(
+                name,
+                self.layout.clone(),
+                active.toolbars().to_vec(),
+                active.tool_sets().to_vec(),
+            )
+        };
+        let show = match action {
+            WorkspaceAction::Switch(name) => {
+                all.switch(&name)?;
+                true
+            }
+            WorkspaceAction::Save => {
+                all.save(now(all, &active)?)?;
+                false
+            }
+            WorkspaceAction::SaveAs(name) => {
+                if all.get(&name).is_some() {
+                    return Err(Error::new(codes::WORKSPACE_NAME_REFUSED));
+                }
+                all.save(now(all, &name)?)?;
+                all.switch(&name)?;
+                false
+            }
+            WorkspaceAction::Rename(name) => {
+                if name != active && all.get(&name).is_some() {
+                    return Err(Error::new(codes::WORKSPACE_NAME_REFUSED));
+                }
+                all.rename(&active, &name)?;
+                false
+            }
+            WorkspaceAction::Delete => {
+                all.delete(&active)?;
+                true
+            }
+            WorkspaceAction::Reset => {
+                if all.is_builtin(&active) {
+                    all.reset(&active)?;
+                }
+                true
+            }
+            WorkspaceAction::Export => {
+                let one = Workspaces::new(vec![now(all, &active)?])?;
+                self.copy_text = Some(one.export(&active)?);
+                false
+            }
+            WorkspaceAction::Import(text) => {
+                // Nothing is replaced: a name in use gets a number.
+                let workspace = Workspaces::import(&text)?;
+                let name = workspaces::free_name(all, workspace.name());
+                let workspace = workspace.renamed(name.clone())?;
+                all.save(workspace)?;
+                all.switch(&name)?;
+                true
+            }
+            WorkspaceAction::Ask(_) | WorkspaceAction::Dismiss => return Ok(()),
+        };
+        if show {
+            self.layout = all.active().layout().clone();
+            self.prune_layout();
+            // Open windows move to where this arrangement has them.
+            self.floated = self.windows().into_iter().map(|w| w.id).collect();
+        }
+        self.workspaces_changed = true;
+        Ok(())
+    }
+
     /// The windows floated since the last call: their rectangle places them, not a saved
     /// placement.
     pub fn take_floated(&mut self) -> Vec<String> {
         std::mem::take(&mut self.floated)
+    }
+
+    /// Records that window `id` now stands at `rect` (screen rectangle in logical points), so
+    /// that the arrangement and the workspaces saved from it keep the place.
+    pub fn place_window(&mut self, id: &str, position: Option<[f32; 2]>, size: [f32; 2]) {
+        let windows = self.windows();
+        let Some((at, window)) = windows.iter().enumerate().find(|(_, w)| w.id == id) else {
+            return;
+        };
+        let [x, y, ..] = window.rect;
+        let [left, top] = position.unwrap_or([x, y]);
+        let rect = [left, top, size[0], size[1]];
+        if window
+            .rect
+            .iter()
+            .zip(rect)
+            .any(|(a, b)| (a - b).abs() >= 2.0)
+        {
+            self.layout.set_floating_rect(at, rect);
+        }
     }
 
     /// The secondary windows: one per floating dock tree.
@@ -1217,6 +1430,7 @@ impl Shell {
     /// Writes the recent files when they changed since the last write (after an open or a
     /// save) and at quit. Without files from [`Shell::start`] nothing is written.
     pub fn save_recent(&mut self, app: &Application) {
+        self.save_workspaces();
         let Some(files) = &self.files else {
             return;
         };
@@ -1711,6 +1925,16 @@ impl Shell {
             .filter(|(_, _, p)| !p.needs_document())
             .map(|(id, _, _)| id.clone())
             .collect();
+        self.holding = input
+            .raw
+            .events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::PointerButton { pressed, .. } => Some(*pressed),
+                _ => None,
+            })
+            .unwrap_or(self.holding);
         let floating: Vec<[f32; 4]> = self.layout.floating().iter().map(|f| f.rect).collect();
         let (floating_at, mut own) = self.own_layout(window);
         let mut choices: Vec<Choice> = Vec::new();
@@ -1841,10 +2065,21 @@ impl Shell {
             .as_deref()
             .map(|id| arc_ui::resolve(input.localize, id, &[]));
         let start_actions = self.start_actions(app, input.localize);
+        let workspace_rows = self
+            .workspaces
+            .as_ref()
+            .map(|all| WorkspaceRows {
+                names: all.names().into_iter().map(str::to_owned).collect(),
+                active: all.active().name().to_owned(),
+                own: !all.is_builtin(all.active().name()),
+                changed: all.active().layout() != &self.layout,
+            })
+            .unwrap_or_default();
         let chrome_frame = chrome::ChromeFrame {
             tabs: &tab_views,
             entries: &entries,
             rows: &rows,
+            workspaces: &workspace_rows,
             tools: &tools,
             toggles: &toggles,
             cursor: &cursor_text,
@@ -1860,6 +2095,7 @@ impl Shell {
             },
             localize: input.localize,
         };
+        let mut answered = None;
         let full = {
             let app_ref: &Application = app;
             let panels = &mut self.panels;
@@ -1870,6 +2106,7 @@ impl Shell {
             };
             let notifications = &mut self.notifications;
             let recovery = &self.recovery;
+            let asking = &mut self.asking;
             let closing = self.closing;
             let log_ring = self.log_ring.as_ref();
             let idle = &mut self.idle;
@@ -1901,6 +2138,12 @@ impl Shell {
                         .map(|t| t.title.as_str())
                     {
                         prompts::close_question(ui, title, input.localize, &mut choices);
+                    }
+                    if let Some((question, text)) = asking
+                        && let Some(action) =
+                            workspaces::dialog(ui, *question, text, input.localize)
+                    {
+                        answered = Some(action);
                     }
                 }
                 if main && notifications.active().next().is_some() {
@@ -1965,6 +2208,7 @@ impl Shell {
             view.line_view.take_focus = false;
         }
         self.idle.line_view.take_focus = false;
+        actions.extend(answered.map(|a| Action::Shell(ShellAction::Workspace(a))));
         self.finish(app, full, choices, actions)
     }
 
@@ -2494,6 +2738,7 @@ impl Shell {
                 chrome::show_panel(&mut self.layout, &self.default_layout, &panel)
             }
             ShellAction::HidePanel(panel) => self.layout.close(&panel),
+            ShellAction::Workspace(action) => self.workspace_action(action),
             ShellAction::ResetLayout => {
                 self.layout = self.default_layout.clone();
                 Ok(())

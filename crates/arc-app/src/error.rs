@@ -301,6 +301,19 @@ pub mod codes {
         message_id: "app-window-size-refused",
     };
 
+    /// The workspace file could not be read, so it is not written in this session.
+    pub const WORKSPACE_UNREADABLE: ErrorCode = ErrorCode {
+        code: "app.workspace.unreadable",
+        category: Category::FailedOperation,
+        message_id: "app-workspace-unreadable",
+    };
+    /// A workspace name another workspace has.
+    pub const WORKSPACE_NAME_REFUSED: ErrorCode = ErrorCode {
+        code: "app.workspace.name_refused",
+        category: Category::Conflict,
+        message_id: "app-workspace-name-refused",
+    };
+
     /// Every code of this crate, for the registry check.
     pub const ALL: &[ErrorCode] = &[
         SETTINGS_INVALID_KEY,
@@ -348,6 +361,8 @@ pub mod codes {
         WINDOW_FAILED,
         WINDOW_SURFACE_FAILED,
         WINDOW_SIZE_REFUSED,
+        WORKSPACE_UNREADABLE,
+        WORKSPACE_NAME_REFUSED,
     ];
 }
 
