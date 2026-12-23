@@ -116,7 +116,7 @@ pub use tree::{TreeCommands, TreeItem, TreeSource, TreeView};
 pub use view_cube::{CubeOutput, CubeTarget, ViewCube, ViewCubeInput, ViewIntent, orbit_by_drag};
 #[cfg(feature = "viewport")]
 pub use viewport::{
-    DynamicPanel, ProductInput, ScenePicker, ViewLink, ViewportDisplay, ViewportInput,
-    ViewportOutput, ViewportWidget, paint_crosshair,
+    DynamicPanel, ProductInput, ScenePicker, ScrollDevice, ViewLink, ViewportDisplay,
+    ViewportInput, ViewportOutput, ViewportWidget, paint_crosshair,
 };
 pub use workspace::{NamedToolbar, ToolSet, Workspace, Workspaces};

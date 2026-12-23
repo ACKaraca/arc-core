@@ -3451,6 +3451,7 @@ impl Panel for ViewportPanel {
                 work_plane: cx.work_plane,
             }),
         };
+        widget.scroll = prefs::scroll_device(cx.app.settings());
         widget.blocked = (!*locked).then(|| {
             ViewCube::rect(
                 ui.available_rect_before_wrap(),

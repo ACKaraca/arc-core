@@ -113,6 +113,7 @@ app-banner-take-over = Kilidi devral
 app-setting-ui-theme = Renk teması: light, dark, high_contrast_light veya high_contrast_dark.
 app-setting-ui-density = Kullanıcı arayüzünün aralıkları: compact, standard veya comfortable.
 app-setting-ui-scale = Kullanıcı arayüzünün yüzde olarak boyutu, 75 ile 300 arasında.
+app-setting-ui-scroll-device = Çizimi neyle kaydırdığınız: auto (otomatik), mouse (fare) veya touchpad (dokunmatik yüzey). Fare tekerleği yakınlaştırır, dokunmatik yüzey görünümü kaydırır; otomatik seçim aygıtınızı yanlış tanıyorsa birini seçin.
 
 app-settings-search = Ayarlarda ara
 app-settings-reset = Sıfırla

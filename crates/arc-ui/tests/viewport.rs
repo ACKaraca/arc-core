@@ -27,8 +27,8 @@ use arc_gpu::{
 use arc_mesh::TriMesh;
 use arc_ui::egui::{self, accesskit};
 use arc_ui::{
-    Intent, Localize, ScenePicker, ThemeId, UiScale, ViewLink, ViewPicker, ViewportCommands,
-    ViewportInput, ViewportOutput, ViewportWidget, object_list,
+    Intent, Localize, ScenePicker, ScrollDevice, ThemeId, UiScale, ViewLink, ViewPicker,
+    ViewportCommands, ViewportInput, ViewportOutput, ViewportWidget, object_list,
 };
 
 struct English;
@@ -450,4 +450,53 @@ fn the_viewport_exposes_its_name_role_selection_and_prompt() {
         prompting.description(),
         Some("0 objects selected. Pick the first point")
     );
+}
+
+#[test]
+fn a_touchpad_scroll_pans_both_ways_and_a_wheel_zooms() {
+    let link = ViewLink::new();
+    let mut views = Two {
+        widgets: [
+            ViewportWidget::linked(link.clone()),
+            ViewportWidget::linked(link),
+            ViewportWidget::new(),
+        ],
+        frames: [top(100.0), top(100.0), top(100.0)],
+    };
+    let ctx = egui::Context::default();
+    let origin = views.show(&ctx, vec![])[2].response.rect.min;
+    let mut scroll = |unit, x: f32, y: f32, modifiers, device| {
+        views.widgets[2].scroll = device;
+        views.frames[2] = top(100.0);
+        views.show(&ctx, vec![]);
+        views.show(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(origin + egui::vec2(40.0, 40.0)),
+                egui::Event::MouseWheel {
+                    unit,
+                    delta: egui::vec2(x, y),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers,
+                },
+            ],
+        );
+        let after = views.frames[2];
+        let zoomed = after.projection() != top(100.0).projection();
+        let moved = after.target() - top(100.0).target();
+        (zoomed, moved.x, moved.y)
+    };
+    use egui::{Modifiers as M, MouseWheelUnit::Line, MouseWheelUnit::Point};
+    // A wheel notch zooms.
+    assert!(scroll(Line, 0.0, 1.0, M::NONE, ScrollDevice::Auto).0);
+    // Points, a fraction of a notch and sideways scrolls pan: the content follows the fingers.
+    for (unit, x, y) in [(Point, 30.0, 20.0), (Line, 0.5, 0.25)] {
+        let (zoomed, dx, dy) = scroll(unit, x, y, M::NONE, ScrollDevice::Auto);
+        assert!(!zoomed && dx < 0.0 && dy > 0.0, "{dx} {dy}");
+    }
+    // With Ctrl it zooms, and the setting overrides what the event suggests.
+    assert!(scroll(Point, 0.0, 20.0, M::COMMAND, ScrollDevice::Auto).0);
+    assert!(scroll(Point, 0.0, 20.0, M::NONE, ScrollDevice::Mouse).0);
+    assert!(!scroll(Line, 0.0, 1.0, M::NONE, ScrollDevice::Touchpad).0);
 }

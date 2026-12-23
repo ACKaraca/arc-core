@@ -795,8 +795,9 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   button, and Escape stays with the command line.
 - Navigation uses `arc_gpu::navigation`: middle drag pans so the target follows the pointer;
   Shift with middle drag orbits about the target by 0.01 rad per point (`yaw = −dx·k`,
-  `pitch = −dy·k`); the wheel zooms by `exp(0.002 · points)` at the view-plane point under the
-  pointer (a line is 40 points, a page the viewport height), and a pinch by its factor; a
+  `pitch = −dy·k`); two fingers scrolling on a touchpad pan both ways, the content following; the
+  wheel, and any scroll with Ctrl (Command), zooms by `exp(0.002 · points)` at the view-plane point
+  under the pointer (a line is 40 points, a page the viewport height), and a pinch by its factor; a
   second middle press within the double-click time and drag distance zooms to the scene's
   extents. With focus, arrows orbit by 15°, Shift with arrows pans by a tenth of the image
   height, `+` and `-` zoom by 1.25 at the target and Home zooms to the extents. A camera change
@@ -812,6 +813,10 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   so this crate does not depend on `egui-wgpu`), and feeds its events to the state machine:
   presses inside the area, moves inside it or during a press, releases, the wheel and pinch
   while the pointer is over it, and keys while it has focus. A press gives it focus.
+- `ViewportWidget::scroll` (`ScrollDevice`) says what scrolls: `Auto` takes a scroll for a
+  touchpad when the platform says so, or, when it does not, when it comes in points, sideways or
+  as a fraction of a wheel notch (and for a quarter of a second after such an event). `Mouse` and
+  `Touchpad` override it for devices that report wrongly, such as a free-spinning wheel.
 - It returns the pixel size it wants (the area times the pixels-per-point factor, 1 to 65,535
   per side), the camera for `arc_gpu::Viewport::set_camera`, the pre-selected object for
   `set_highlight`, the rubber-band overlay for `set_overlay`, the selection intent, the prompt

@@ -1,9 +1,9 @@
 //! The settings the windowed shell applies without a restart (CORE-APP-010, CORE-APP-014):
-//! `ui.language` (built in) and the appearance settings `ui.theme`, `ui.density` and `ui.scale`,
-//! which [`register_settings`] adds to a product.
+//! `ui.language` (built in), the appearance settings `ui.theme`, `ui.density` and `ui.scale`,
+//! and `ui.scroll_device`, which [`register_settings`] adds to a product.
 
 use arc_base::Result;
-use arc_ui::{Appearance, Density, ThemeId, UiScale};
+use arc_ui::{Appearance, Density, ScrollDevice, ThemeId, UiScale};
 use serde_json::Value as Json;
 
 use crate::application::Application;
@@ -19,8 +19,11 @@ pub const THEME: &str = "ui.theme";
 pub const DENSITY: &str = "ui.density";
 /// The UI scale in percent, 75 to 300.
 pub const SCALE: &str = "ui.scale";
+/// What scrolls the viewport: `auto`, `mouse` or `touchpad`.
+pub const SCROLL_DEVICE: &str = "ui.scroll_device";
 
-/// Registers [`THEME`], [`DENSITY`] and [`SCALE`], each settable up to the user scope.
+/// Registers [`THEME`], [`DENSITY`], [`SCALE`] and [`SCROLL_DEVICE`], each settable up to the
+/// user scope.
 ///
 /// # Errors
 /// `app.settings.duplicate_key` when the product registered one of them already.
@@ -48,7 +51,24 @@ pub fn register_settings(builder: &mut ProductBuilder) -> Result<()> {
         default: SettingValue::Int(100),
         scope: Scope::User,
         message_id: "app-setting-ui-scale",
+    })?;
+    builder.setting(Setting {
+        key: SCROLL_DEVICE,
+        ty: SettingType::Choice(&["auto", "mouse", "touchpad"]),
+        default: SettingValue::Text("auto".into()),
+        scope: Scope::User,
+        message_id: "app-setting-ui-scroll-device",
     })
+}
+
+/// The scroll device of [`SCROLL_DEVICE`]; [`ScrollDevice::Auto`] when unset or unregistered.
+#[must_use]
+pub fn scroll_device(store: &SettingsStore) -> ScrollDevice {
+    match store.get(SCROLL_DEVICE).map(|e| e.value) {
+        Ok(SettingValue::Text(t)) if t == "mouse" => ScrollDevice::Mouse,
+        Ok(SettingValue::Text(t)) if t == "touchpad" => ScrollDevice::Touchpad,
+        _ => ScrollDevice::Auto,
+    }
 }
 
 /// A value set in some scope, so the product's own appearance is overridden only by a choice.
