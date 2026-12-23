@@ -68,6 +68,7 @@ app-setting-recent-max-entries = The number of unpinned files kept in the recent
 app-setting-ui-theme = The color theme: light, dark, high_contrast_light or high_contrast_dark.
 app-setting-ui-density = The spacing of the user interface: compact, standard or comfortable.
 app-setting-ui-scale = The size of the user interface in percent, from 75 to 300.
+app-setting-ui-scroll-device = What you scroll the drawing with: auto, mouse or touchpad. A mouse wheel zooms and a touchpad pans; choose one if auto takes your device for the other.
 
 app-settings-search = Search settings
 app-settings-reset = Reset

@@ -27,8 +27,8 @@ use arc_gpu::{
 };
 use egui::epaint::PathStroke;
 use egui::{
-    Color32, Event, Modifiers, MouseWheelUnit, Pos2, Rect, Response, Sense, TextureId, Ui,
-    WidgetInfo,
+    Color32, Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, Response, Sense,
+    TextureId, Ui, Vec2, WidgetInfo,
 };
 
 use crate::command::Intent;
@@ -218,6 +218,22 @@ impl Default for ViewportDisplay {
     }
 }
 
+/// How scrolling is read: a mouse wheel zooms, two fingers on a touchpad pan. With Ctrl (Command
+/// on macOS) a scroll zooms whatever the device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScrollDevice {
+    /// The device is told apart by what each event reports.
+    #[default]
+    Auto,
+    /// Every scroll comes from a mouse wheel: it zooms.
+    Mouse,
+    /// Every scroll comes from a touchpad: it pans.
+    Touchpad,
+}
+
+/// How long after an unmistakable touchpad event an ambiguous one still belongs to it.
+const TOUCHPAD_HOLD_SECONDS: f64 = 0.25;
+
 /// The least distance between neighboring grid lines of the automatic spacing, in points.
 pub const MIN_GRID_PIXELS: f64 = 14.0;
 /// The most grid lines drawn per direction.
@@ -233,6 +249,10 @@ pub struct ViewportWidget {
     /// A rectangle (the view cube) whose pointer presses and wheel turns belong to another
     /// widget: the viewport ignores them there.
     pub blocked: Option<Rect>,
+    /// What scroll events are taken to come from.
+    pub scroll: ScrollDevice,
+    /// Until this time an ambiguous scroll still comes from the touchpad.
+    touchpad_until: f64,
     /// The widget identifier of the viewport as of its last frame, so a host can tell whether
     /// the viewport holds keyboard focus.
     pub id: Option<egui::Id>,
@@ -275,6 +295,35 @@ impl ViewportWidget {
         &self.gestures
     }
 
+    /// Whether a scroll event pans (a touchpad) rather than zooms (a wheel).
+    fn pans(
+        &mut self,
+        time: f64,
+        unit: MouseWheelUnit,
+        delta: Vec2,
+        source: MouseWheelSource,
+    ) -> bool {
+        match self.scroll {
+            ScrollDevice::Mouse => false,
+            ScrollDevice::Touchpad => true,
+            ScrollDevice::Auto => match source {
+                MouseWheelSource::Trackpad | MouseWheelSource::Momentum => true,
+                MouseWheelSource::Wheel => false,
+                // Windows and X11 report touchpads in lines, as fractions or sideways; a wheel
+                // turns in whole vertical notches.
+                MouseWheelSource::Unknown => {
+                    let sure = unit == MouseWheelUnit::Point
+                        || (unit == MouseWheelUnit::Line
+                            && (delta.x != 0.0 || delta.y.fract() != 0.0));
+                    if sure {
+                        self.touchpad_until = time + TOUCHPAD_HOLD_SECONDS;
+                    }
+                    sure || time < self.touchpad_until
+                }
+            },
+        }
+    }
+
     /// Draws the viewport in the available space and handles its input.
     ///
     /// Each pointer event first goes to the product's [`PointerHandler`] (see [`crate::hooks`]).
@@ -313,6 +362,7 @@ impl ViewportWidget {
             ppp,
             input.time,
             self.gestures.is_pressed(),
+            |unit, delta, source| self.pans(input.time, unit, delta, source),
         );
         if events
             .iter()
@@ -803,6 +853,10 @@ fn announce(
 }
 
 /// The egui events of this frame that concern the viewport, in viewport pixels.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "what one frame's events are read against"
+)]
 fn collect_events(
     ui: &Ui,
     response: &Response,
@@ -811,6 +865,7 @@ fn collect_events(
     ppp: f64,
     time: f64,
     pressed: bool,
+    mut pans: impl FnMut(MouseWheelUnit, Vec2, MouseWheelSource) -> bool,
 ) -> Vec<ViewEvent> {
     // A menu, dialog or popup above the viewport takes the click: the viewport sees a press only
     // where its own layer is the topmost.
@@ -857,17 +912,29 @@ fn collect_events(
                     button,
                 }),
                 Event::PointerGone => Some(ViewEvent::Left),
-                Event::MouseWheel { unit, delta, .. } if hovered && pointer.is_none_or(free) => {
-                    let lines = f64::from(delta.y);
-                    let points = match unit {
-                        MouseWheelUnit::Point => lines,
-                        MouseWheelUnit::Line => lines * POINTS_PER_LINE,
-                        MouseWheelUnit::Page => lines * f64::from(rect.height()),
+                Event::MouseWheel {
+                    unit,
+                    delta,
+                    source,
+                    modifiers,
+                    ..
+                } if hovered && pointer.is_none_or(free) => {
+                    let step = match unit {
+                        MouseWheelUnit::Point => 1.0,
+                        MouseWheelUnit::Line => POINTS_PER_LINE,
+                        MouseWheelUnit::Page => f64::from(rect.height()),
                     };
-                    Some(ViewEvent::Wheel {
-                        at: to_px(pointer.unwrap_or(rect.center())),
-                        points,
-                    })
+                    let [x, y] = [f64::from(delta.x) * step, f64::from(delta.y) * step];
+                    if !(modifiers.command || modifiers.ctrl) && pans(unit, delta, source) {
+                        Some(ViewEvent::Pan {
+                            delta: [x * ppp, y * ppp],
+                        })
+                    } else {
+                        Some(ViewEvent::Wheel {
+                            at: to_px(pointer.unwrap_or(rect.center())),
+                            points: y,
+                        })
+                    }
                 }
                 Event::Zoom(factor) if hovered => Some(ViewEvent::Zoom {
                     at: to_px(pointer.unwrap_or(rect.center())),
@@ -1104,5 +1171,18 @@ mod tests {
                 .iter()
                 .all(|p| !matches!(p, OverlayPrimitive::Fill { .. }))
         );
+    }
+
+    #[test]
+    fn a_whole_step_right_after_a_touchpad_one_still_pans() {
+        let mut w = ViewportWidget::new();
+        let mut pans = |time, y| {
+            let step = Vec2::new(0.0, y);
+            w.pans(time, MouseWheelUnit::Line, step, MouseWheelSource::Unknown)
+        };
+        assert!(!pans(1.0, 1.0));
+        assert!(pans(2.0, 0.5));
+        assert!(pans(2.1, 1.0));
+        assert!(!pans(3.0, 1.0));
     }
 }

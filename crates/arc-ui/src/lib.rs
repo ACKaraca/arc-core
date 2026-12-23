@@ -101,7 +101,7 @@ pub use notify::{Notification, Notifications, Progress, ProgressView, Severity};
 pub use option_bar::{OptionBar, OptionControl, ParameterChoice, ParameterControl, PromptControls};
 pub use palette::{MatchKind, Palette, Ranked, Recent, rank, rank_in};
 pub use property::{GridContext, PropertyGrid, PropertyModel, PropertyObject, PropertyRow, Shown};
-pub use quantity::{QuantityField, QuantityInput};
+pub use quantity::{Echo, QuantityField, QuantityInput};
 pub use snap::{MarkerShape, Snap, SnapKind};
 pub use style::{Preview, StyleEntry, StyleKind, StylePicker};
 pub use table::{
@@ -116,7 +116,7 @@ pub use tree::{TreeCommands, TreeItem, TreeSource, TreeView};
 pub use view_cube::{CubeOutput, CubeTarget, ViewCube, ViewCubeInput, ViewIntent, orbit_by_drag};
 #[cfg(feature = "viewport")]
 pub use viewport::{
-    DynamicPanel, ProductInput, ScenePicker, ViewLink, ViewportDisplay, ViewportInput,
-    ViewportOutput, ViewportWidget, paint_crosshair,
+    DynamicPanel, ProductInput, ScenePicker, ScrollDevice, ViewLink, ViewportDisplay,
+    ViewportInput, ViewportOutput, ViewportWidget, paint_crosshair,
 };
 pub use workspace::{MAX_NAME_CHARS, NamedToolbar, ToolSet, Workspace, Workspaces};

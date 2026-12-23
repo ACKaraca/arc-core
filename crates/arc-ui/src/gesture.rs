@@ -38,7 +38,7 @@
 //!   that accepts no object is active, nothing is pre-selected.
 //! - **Navigation.** Middle drag pans (the target follows the pointer); Shift with middle drag
 //!   orbits about the target by [`ORBIT_RADIANS_PER_POINT`]: dragging right gives
-//!   `yaw = −dx·k`, dragging down `pitch = −dy·k`. The wheel zooms by
+//!   `yaw = −dx·k`, dragging down `pitch = −dy·k`. A touchpad scroll pans; the wheel zooms by
 //!   `exp(points · WHEEL_ZOOM_PER_POINT)` at the point under the pointer on the view plane;
 //!   a pinch zooms by its factor there. A second middle press within
 //!   [`DOUBLE_CLICK_SECONDS`] and [`DRAG_THRESHOLD`] of the first zooms to the extents of the
@@ -176,6 +176,11 @@ pub enum ViewEvent {
         at: [f64; 2],
         /// The scroll amount in points.
         points: f64,
+    },
+    /// Two fingers scrolling on a touchpad: the content follows by `delta` pixels.
+    Pan {
+        /// The movement, `x` to the right and `y` down.
+        delta: [f64; 2],
     },
     /// A pinch zoom factor; greater than 1 zooms in.
     Zoom {
@@ -417,6 +422,12 @@ impl Gestures {
                 let point = self.view_plane_point(view, at);
                 let factor = (points * WHEEL_ZOOM_PER_POINT).exp();
                 self.navigate(view, &mut out, |f| navigation::zoom_at(f, factor, &point?));
+            }
+            ViewEvent::Pan { delta } if finite(delta) => {
+                let (w, h) = (view.width, view.height);
+                self.navigate(view, &mut out, |f| {
+                    navigation::pan(f, delta, w, h, &f.target())
+                });
             }
             ViewEvent::Zoom { at, factor } if finite(at) && factor.is_finite() => {
                 let point = self.view_plane_point(view, at);

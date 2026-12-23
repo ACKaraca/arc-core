@@ -254,6 +254,7 @@ The codes `arc-ui` owns; messages are in `locales/en-US/arc-ui.ftl`.
 | `ui.workspace.version` | `unsupported` | An import text has another format name or a version other than 1 |
 | `ui.quantity.out_of_range` | `invalid_input` | An entered value is outside the field's range |
 | `ui.quantity.not_integer` | `invalid_input` | An entered value is not a whole number where one is needed |
+| `ui.quantity.no_current` | `invalid_input` | A change was entered where there is no single current value |
 | `ui.property.too_large` | `limit_exceeded` | The selected objects times their fields exceed 1,000,000 |
 | `ui.table.too_large` | `limit_exceeded` | Clipboard text for a table paste has more than 1 MiB of bytes or 1,000,000 cells |
 | `ui.table.column_out_of_range` | `invalid_input` | A table column index or a column move names a position the table does not draw |
@@ -378,20 +379,43 @@ Objects are listed as hyphenated identifier texts.
   focus with a changed text, and the committing Enter is consumed so it does not also reach the
   command line; Escape restores the shown value. Each commit returns exactly one
   intent for the grid's edit command with `objects`, `field` (the field path text) and `value`
-  (the value's canonical JSON form, quantities in SI base units).
+  (the value's canonical JSON form, quantities in SI base units). A change typed over differing
+  numbers (`+200` where the value cannot be negative) returns the intent with `change`, the amount
+  in place of `value`, which the product's command adds to each object's value in one step.
 
 ### Numeric and unit input (CORE-UI-011)
 
-- `QuantityField` reads text with `arc_solve::parse_quantity` in the field's dimension, with the
-  display unit as the unit of bare numbers and the user's decimal separator, then checks the
-  field's range and, for integer fields, that the value is whole. Values show through the
-  display format; without one, as the SI number.
+- `QuantityField::read` is the one reader of typed values, for the property grid, products' fields
+  and the dynamic input. It reads an expression with `arc_solve::parse_quantity` in the field's
+  dimension: each term may carry its own unit (`1 m + 20 cm`), a bare number takes the display
+  unit, and the value is checked against the range and, for integer fields, for being whole.
+- A comma between two digits reads as a decimal point in every locale; `;` separates the arguments
+  of a function. A number written like grouped thousands, one to three digits, the separator that
+  is not the decimal one and exactly three digits (`1,250` where decimals follow a point), is
+  read as its decimals, and the line below warns with the other reading
+  (`= 1.25 mm · or 1250 mm?`). The minus sign U+2212 reads as a hyphen, and a decimal mark at the
+  end is dropped (`4,`).
+- In a field whose range starts at zero or above, a leading `+` or `-` changes the current value by
+  what follows; without a single current value that is `ui.quantity.no_current`, unless the
+  values differ, when `QuantityInput::change` carries the amount. Elsewhere the sign belongs to
+  the value. Temperature fields on a scale with an offset take no changes.
+- `QuantityInput` shows the number only, with the unit beside it, and selects all of it when the
+  field gains the focus. While the user types, the line below echoes what the text reads as and
+  the value it replaces (`= 4.20 m (was 3.80 m)`; `QuantityField::echo`). A field the user did not change writes nothing, so a rounded
+  number is never written over the exact value.
+- When the display format rounds away more than the tolerance (`Tolerance::DEFAULT`), a `≈` mark
+  stands before the number; its hint gives the stored value and clicking it sets the value exactly
+  to what is shown. It takes no keyboard focus.
+- Mixed values show the mixed-value text; a value typed over them replaces all of them, and a
+  change is added to each.
 - Invalid text stays in the field, which keeps the focus after Enter, with the error's localized
   message below it in the error color; nothing is returned for it and the value is unchanged.
-  Escape ends the edit and does not reach the command line. A text that is no value says what is
+  Escape ends the edit and does not reach the command line. The rejected text is dropped when the
+  value or the selection it was typed over changes. A text that is no value says what is
   accepted (an example in the field's display unit and decimal separator, for example `3.5 m`
   or `3,5 m`); a value outside the range names the range and the field's readable label
   (`QuantityInput::label`; the property grid sets it from the row).
+  `QuantityField::error_message` gives products' own fields the same wording.
 - A handle (role spin button) beside the field scrubs the value by the step (one display unit by
   default) per logical point of drag, a tenth with Shift and ten times with Ctrl, clamped to the
   range, and returns the value once when the drag ends; focused, Up and Down step it.
@@ -664,10 +688,16 @@ Objects are listed as hyphenated identifier texts.
   that unit, and a typed number is read in it and converted to meters; a format whose unit does
   not measure length is ignored. Enter still emits `Relative` in meters and radians: the display
   unit changes what the fields show and read, never what the widget emits.
+- Each field holds the number only, with its unit beside it, and reads text as `QuantityField`
+  does (CORE-UI-011), with `DynamicInput::decimal_separator`; a line below echoes the reading, or
+  says why Enter did not take it.
 - Typing into a field locks it: a locked field emits its typed value. An unlocked field shows the
-  pointer-derived value and emits that exact value, not its displayed text. Clearing a field
-  unlocks it. Enter emits `Relative` (the point input relative to the last point), or nothing when
+  pointer-derived value, selected while it has the focus so that typing replaces it, and emits that
+  exact value, not its displayed text. Clearing a field unlocks it. Enter emits `Relative` (the point input relative to the last point), or nothing when
   a needed value is missing or not a number; the widget computes no geometry.
+- A product's own fields (`show_fields`, `DynamicField`) take the unit beside the field and a note
+  below it from the product, which gets both from `QuantityField` (`unit_symbol`, `echo`,
+  `error_message`); with `select_all` a field stays selected while the product does not hold it.
 - The distance field takes focus when the input starts. Tab moves between the two fields through
   egui's focus order, so from the angle field focus moves on to the next widget of the window.
 - Placement: right and below the pointer, flipped to the left or above when the panel would leave
@@ -808,8 +838,9 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   button, and Escape stays with the command line.
 - Navigation uses `arc_gpu::navigation`: middle drag pans so the target follows the pointer;
   Shift with middle drag orbits about the target by 0.01 rad per point (`yaw = −dx·k`,
-  `pitch = −dy·k`); the wheel zooms by `exp(0.002 · points)` at the view-plane point under the
-  pointer (a line is 40 points, a page the viewport height), and a pinch by its factor; a
+  `pitch = −dy·k`); two fingers scrolling on a touchpad pan both ways, the content following; the
+  wheel, and any scroll with Ctrl (Command), zooms by `exp(0.002 · points)` at the view-plane point
+  under the pointer (a line is 40 points, a page the viewport height), and a pinch by its factor; a
   second middle press within the double-click time and drag distance zooms to the scene's
   extents. With focus, arrows orbit by 15°, Shift with arrows pans by a tenth of the image
   height, `+` and `-` zoom by 1.25 at the target and Home zooms to the extents. A camera change
@@ -825,6 +856,10 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   so this crate does not depend on `egui-wgpu`), and feeds its events to the state machine:
   presses inside the area, moves inside it or during a press, releases, the wheel and pinch
   while the pointer is over it, and keys while it has focus. A press gives it focus.
+- `ViewportWidget::scroll` (`ScrollDevice`) says what scrolls: `Auto` takes a scroll for a
+  touchpad when the platform says so, or, when it does not, when it comes in points, sideways or
+  as a fraction of a wheel notch (and for a quarter of a second after such an event). `Mouse` and
+  `Touchpad` override it for devices that report wrongly, such as a free-spinning wheel.
 - It returns the pixel size it wants (the area times the pixels-per-point factor, 1 to 65,535
   per side), the camera for `arc_gpu::Viewport::set_camera`, the pre-selected object for
   `set_highlight`, the rubber-band overlay for `set_overlay`, the selection intent, the prompt
