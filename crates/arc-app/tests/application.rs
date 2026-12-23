@@ -757,11 +757,9 @@ fn recovery_offers_discard_a_new_document_that_holds_only_its_starting_record() 
     let mut crashed = Application::new(product_with_start(), config(1));
     let untouched = crashed.new_document().unwrap();
     assert!(!crashed.tab(untouched).unwrap().is_dirty());
-    // A kill keeps the journals; a clean drop would delete them.
-    let kept = dir.join("kept");
-    copy_tree(&data.join("recovery"), &kept);
+    // Dropping writes what is queued and keeps a journal that holds a record, as a kill after
+    // the write would; files copied while the storage thread still writes may miss it.
     drop(crashed);
-    copy_tree(&kept, &data.join("recovery"));
 
     let app = Application::new(product_with_start(), config(2));
     let before = app.recoverable().unwrap();
