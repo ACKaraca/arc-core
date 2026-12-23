@@ -13,10 +13,12 @@ use std::collections::VecDeque;
 use arc_base::error::Value;
 use arc_command::line::{Completion, MAX_LINE_BYTES};
 use arc_command::{CommandLine, Prompt};
-use egui::{Button, EventFilter, Key, Modifiers, TextEdit, Ui};
+use egui::{EventFilter, Key, Label, Modifiers, Role, Sense, TextEdit, TextStyle, Ui, WidgetInfo};
 
 use crate::command::Intent;
 use crate::text::{Direction, Localize, messages, resolve};
+use crate::theme::tokens;
+use crate::{controls, fonts};
 
 /// History entries kept.
 pub const MAX_HISTORY: usize = 200;
@@ -309,6 +311,10 @@ impl CommandLineView {
     /// with `keywords`, adds its keyword options as buttons; a product that shows the options in
     /// its own option bar passes `keywords: false`. Keys and actions are the same as
     /// [`CommandLineView::show`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one line with its keys and candidates"
+    )]
     pub fn show_with(
         &mut self,
         ui: &mut Ui,
@@ -387,7 +393,7 @@ impl CommandLineView {
                     .iter()
                     .any(|a| matches!(a, arc_command::prompt::Accept::Text { .. }))
             });
-        let field = self.input_row(ui, id, &label_text, direction);
+        let field = self.input_row(ui, id, &label_text, prompt.is_some(), direction);
         if field.changed() {
             self.highlighted = None;
             self.recall = None;
@@ -402,14 +408,24 @@ impl CommandLineView {
             }
         }
         if !self.input.is_empty() {
+            let t = tokens(ui);
+            let font = TextStyle::Monospace.resolve(ui.style());
+            let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
             for (index, candidate) in completion.candidates.iter().take(shown).enumerate() {
-                let button =
-                    Button::selectable(self.highlighted == Some(index), candidate.text.as_str());
-                if ui.add(button).clicked() {
+                let on = self.highlighted == Some(index);
+                let text = candidate.text.as_str();
+                let (rect, row) = controls::list_row(ui, on, Sense::click());
+                row.widget_info(|| WidgetInfo::selected(Role::Button, true, on, text));
+                let color = t.colors.text;
+                let galley =
+                    controls::elided(ui.painter(), text, font.clone(), color, rect.width());
+                controls::text_at_start(ui.painter(), rect, galley, direction.is_right_to_left());
+                if row.clicked() {
                     self.complete(completion, &candidate.text);
                     field.request_focus();
                 }
             }
+            ui.spacing_mut().item_spacing.y = gap;
         }
         action
     }
@@ -498,14 +514,27 @@ impl CommandLineView {
         ui: &mut Ui,
         id: egui::Id,
         label: &str,
+        asking: bool,
         direction: Direction,
     ) -> egui::Response {
         direction
             .row(ui, false, |ui| {
-                let label = ui.label(egui::RichText::new(label).strong());
+                // A prompt asks for something; the name of the idle line only labels it.
+                let label = if asking {
+                    // A long prompt is cut, with the whole in a tooltip, and leaves the field room.
+                    let width = ui.available_width() * 0.6;
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        ui.add(Label::new(fonts::title(label)).truncate())
+                    })
+                    .inner
+                } else {
+                    ui.weak(label)
+                };
                 ui.add(
                     TextEdit::singleline(&mut self.input)
                         .id(id)
+                        .font(TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
                         .align(direction.start_align())
                         // Escape and the vertical arrows belong to the command line, not to

@@ -1,8 +1,8 @@
 //! The platform side of menus and dialogs (CORE-APP-009) behind small traits, so tests use
 //! fakes: [`FileDialogs`] (native dialogs through `rfd` in [`NativeDialogs`]), [`NativeMenu`]
 //! (a `muda` menu bar on macOS in [`native_menu`], none elsewhere, where the shell draws the
-//! egui menu bar), [`carry_out`] for the shell's [`Request`]s, and [`system_font`] for the text
-//! font the shell loads from the operating system.
+//! egui menu bar), [`carry_out`] for the shell's [`Request`]s, and [`install_fonts`] for the
+//! interface fonts.
 
 use std::path::{Path, PathBuf};
 
@@ -354,8 +354,8 @@ fn close(
 /// The largest font file read.
 pub const MAX_FONT_BYTES: u64 = 32 << 20;
 
-/// Font files the shell tries, in order, per platform. None of them ships with this
-/// repository; a system without any of them shows text as boxes.
+/// Font files the shell tries, in order, per platform, for characters the bundled fonts lack. None
+/// of them ships with this repository; without any of them such a character shows as a box.
 const FONTS: &[&str] = &[
     #[cfg(target_os = "windows")]
     "C:\\Windows\\Fonts\\segoeui.ttf",
@@ -387,16 +387,8 @@ fn read_font(path: &Path) -> Option<(PathBuf, Vec<u8>)> {
     (u64::try_from(bytes.len()).ok()? <= MAX_FONT_BYTES).then(|| (path.to_path_buf(), bytes))
 }
 
-/// Installs `font` as the first font of every family of `ctx`.
-pub fn install_font(ctx: &arc_ui::egui::Context, font: Vec<u8>) {
-    use arc_ui::egui::{FontData, FontDefinitions, FontFamily};
-    let mut fonts = FontDefinitions::empty();
-    fonts.font_data.insert(
-        "system".into(),
-        std::sync::Arc::new(FontData::from_owned(font)),
-    );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        fonts.families.insert(family, vec!["system".into()]);
-    }
-    ctx.set_fonts(fonts);
+/// Installs the bundled fonts of `arc-ui` in `ctx`, with [`system_font`] behind them for the
+/// characters they lack.
+pub fn install_fonts(ctx: &arc_ui::egui::Context) {
+    arc_ui::fonts::install(ctx, system_font().map(|(_, bytes)| bytes));
 }

@@ -51,10 +51,12 @@ const DASH: f32 = 6.0;
 const GAP: f32 = 4.0;
 /// Dashes drawn per segment; a longer segment shows this many.
 const MAX_DASHES: usize = 512;
+/// The alpha of the tint of a selected area: about a tenth, so the drawing stays readable.
+const SELECTION_FILL_ALPHA: u8 = 26;
 /// The alpha of band fills.
 const BAND_FILL_ALPHA: u8 = 40;
 /// The opacity of the plate behind a text label, which keeps it readable over lines.
-const LABEL_PLATE_ALPHA: u8 = 150;
+const LABEL_PLATE_ALPHA: f32 = 0.88;
 
 /// The mapping between pixels of a `width × height` image and model coordinates, for one camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -191,6 +193,14 @@ pub enum OverlayColor {
     Muted,
     /// The theme's warning color.
     Warning,
+    /// The theme's error color.
+    Error,
+    /// The text color: the strokes and texts of a drawing.
+    Ink,
+    /// The color of selected objects.
+    Selection,
+    /// The color of datums: grids, levels and their names.
+    Datum,
     /// Red, green, blue and alpha, not premultiplied.
     Rgba([u8; 4]),
 }
@@ -203,13 +213,39 @@ impl OverlayColor {
             Self::Accent => colors.accent,
             Self::Muted => colors.text_muted,
             Self::Warning => colors.warning,
+            Self::Error => colors.error,
+            Self::Ink => colors.text,
+            Self::Selection => colors.viewport_selection,
+            Self::Datum => colors.viewport_datum,
             Self::Rgba([r, g, b, a]) => return Color32::from_rgba_unmultiplied(r, g, b, a),
         };
         if fill {
-            Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), FILL_ALPHA)
+            let alpha = if self == Self::Selection {
+                SELECTION_FILL_ALPHA
+            } else {
+                FILL_ALPHA
+            };
+            Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
         } else {
             base
         }
+    }
+}
+
+/// The width of a line in `color`: what answers the user (a preview, a selection, a warning) is
+/// drawn a little stronger than the lines of a drawing.
+fn line_width(color: Option<OverlayColor>) -> f32 {
+    match color {
+        None
+        | Some(
+            OverlayColor::Accent
+            | OverlayColor::Selection
+            | OverlayColor::Warning
+            | OverlayColor::Error,
+        ) => 1.5,
+        Some(
+            OverlayColor::Muted | OverlayColor::Ink | OverlayColor::Datum | OverlayColor::Rgba(_),
+        ) => 1.0,
     }
 }
 
@@ -401,6 +437,8 @@ pub fn paint_overlays(
         painter.add(egui::Shape::mesh(mesh));
     }
     let mut placed: Vec<Rect> = Vec::new();
+    let label_size = crate::theme::tokens(ui).metrics.text_small;
+    let plate_fill = colors.surface_raised.gamma_multiply(LABEL_PLATE_ALPHA);
     let mut labels = 0_usize;
     for overlay in overlays.iter().take(MAX_OVERLAYS) {
         let (color, Some(item)) = unstyled(overlay) else {
@@ -409,9 +447,10 @@ pub fn paint_overlays(
         match item {
             ProductOverlay::Line { from, to } => {
                 if let (Some(a), Some(b)) = (at(from), at(to)) {
+                    let width = line_width(color);
                     let color =
                         color.map_or(colors.viewport_preselection, |c| c.resolve(colors, false));
-                    painter.line_segment([a, b], Stroke::new(1.0, color));
+                    painter.line_segment([a, b], Stroke::new(width, color));
                 }
             }
             ProductOverlay::Band { start, end, kind } => {
@@ -423,9 +462,10 @@ pub fn paint_overlays(
                 points,
                 dashed: is_dashed,
             } => {
+                let width = line_width(color);
                 let color =
                     color.map_or(colors.viewport_preselection, |c| c.resolve(colors, false));
-                let stroke = Stroke::new(1.0, color);
+                let stroke = Stroke::new(width, color);
                 let take = points.len().min(MAX_POINTS);
                 if take > budget {
                     continue;
@@ -460,9 +500,9 @@ pub fn paint_overlays(
                     && let Some(position) = at(p)
                 {
                     labels += 1;
-                    let color =
-                        color.map_or(colors.viewport_selection, |c| c.resolve(colors, false));
-                    paint_label(&painter, color, position, text, &mut placed);
+                    let color = color.map_or(colors.text, |c| c.resolve(colors, false));
+                    let look = (color, plate_fill, label_size);
+                    paint_label(&painter, look, position, text, &mut placed);
                 }
             }
             ProductOverlay::AnchoredLabel {
@@ -492,7 +532,7 @@ pub fn paint_overlays(
                         text,
                         (*horizontal, *vertical),
                         points,
-                        *plate,
+                        plate.then_some(plate_fill),
                     );
                 }
             }
@@ -563,7 +603,7 @@ fn paint_anchored_label(
     text: &str,
     align: (HAlign, VAlign),
     points: f32,
-    plate: bool,
+    plate: Option<Color32>,
 ) {
     if !points.is_finite() || points < MIN_LABEL_POINTS {
         return;
@@ -580,7 +620,7 @@ fn paint_anchored_label(
         .and_then(|r| r.row.glyphs.first())
         .map_or(size.y * 0.8, |g| g.font_ascent.min(size.y));
     let origin = label_origin(anchor, size, baseline, align, angle);
-    if plate {
+    if let Some(fill) = plate {
         let rot = egui::emath::Rot2::from_angle(angle);
         let pad = 2.0;
         let corners = [
@@ -592,7 +632,7 @@ fn paint_anchored_label(
         .map(|(x, y)| origin + rot * egui::vec2(x, y));
         painter.add(egui::Shape::convex_polygon(
             corners.to_vec(),
-            Color32::from_black_alpha(LABEL_PLATE_ALPHA),
+            fill,
             Stroke::NONE,
         ));
     }
@@ -684,26 +724,22 @@ fn add_fill(
 /// project close together (levels seen from above) stay readable, in the order they were given.
 fn paint_label(
     painter: &egui::Painter,
-    color: Color32,
+    (color, fill, points): (Color32, Color32, f32),
     position: Pos2,
     text: &str,
     placed: &mut Vec<Rect>,
 ) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), color);
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(points), color);
     let size = galley.size();
     let mut rect = Rect::from_min_size(position + egui::vec2(8.0, -8.0 - size.y), size);
     for _ in 0..MAX_LABEL_STEPS {
-        if !placed.iter().any(|r| r.expand(1.0).intersects(rect)) {
+        if !placed.iter().any(|r| r.expand(2.5).intersects(rect)) {
             break;
         }
-        rect = rect.translate(egui::vec2(0.0, size.y + 2.0));
+        rect = rect.translate(egui::vec2(0.0, size.y + 6.0));
     }
     placed.push(rect);
-    painter.rect_filled(
-        rect.expand(2.0),
-        2.0,
-        Color32::from_black_alpha(LABEL_PLATE_ALPHA),
-    );
+    painter.rect_filled(rect.expand2(egui::vec2(5.0, 2.0)), 4.0, fill);
     painter.galley(rect.min, galley, color);
 }
 

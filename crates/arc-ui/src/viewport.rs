@@ -24,6 +24,7 @@ use arc_geom::view::ViewFrame;
 use arc_gpu::{
     Anchor, Overlay, OverlayPrimitive, PickHit, PickRegion, RenderSettings, Renderer, Scene,
 };
+use egui::epaint::PathStroke;
 use egui::{
     Color32, Event, Modifiers, MouseWheelUnit, Pos2, Rect, Response, Sense, TextureId, Ui,
     WidgetInfo,
@@ -584,6 +585,33 @@ fn faint(c: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
 }
 
+/// Where the grid of a tilted view starts to fade, as a share of the way from the center of the
+/// view to its edge.
+const FADE_FROM: f32 = 0.35;
+/// The pieces a fading line is drawn in; its color changes along each.
+const FADE_PIECES: u8 = 8;
+
+/// The part of the segment from `a` to `b` inside `rect`, if any.
+fn cut_to(rect: Rect, a: Pos2, b: Pos2) -> Option<[Pos2; 2]> {
+    let d = b - a;
+    let (mut from, mut to) = (0.0_f32, 1.0_f32);
+    for (start, delta, low, high) in [
+        (a.x, d.x, rect.left(), rect.right()),
+        (a.y, d.y, rect.top(), rect.bottom()),
+    ] {
+        if delta.abs() < f32::EPSILON {
+            if start < low || start > high {
+                return None;
+            }
+            continue;
+        }
+        let (s, t) = ((low - start) / delta, (high - start) / delta);
+        from = from.max(s.min(t));
+        to = to.min(s.max(t));
+    }
+    (from < to).then(|| [a + d * from, a + d * to])
+}
+
 /// Paints the grid on the plane `z = 0`, the axes and the origin marker under the scene.
 #[allow(
     clippy::cast_possible_truncation,
@@ -598,6 +626,11 @@ fn paint_grid(
     display: &ViewportDisplay,
 ) {
     if !display.grid && !display.axes {
+        return;
+    }
+    // Seen from the side, as in a section, the ground is one line: the drawing has its own.
+    let slope = projection.frame().forward().z.abs();
+    if slope < 0.01 {
         return;
     }
     let [w, h] = projection.size().map(f64::from);
@@ -621,9 +654,27 @@ fn paint_grid(
             )
         })
     };
-    let line = |a: (f64, f64), b: (f64, f64), stroke: egui::Stroke| {
-        if let (Some(a), Some(b)) = (to_screen(a.0, a.1), to_screen(b.0, b.1)) {
-            painter.line_segment([a, b], stroke);
+    // Seen at an angle the ground runs to the horizon: its lines fade out toward the edges of the
+    // view, so they lie around the model instead of across the window.
+    let tilted = slope < 0.999;
+    let fading = |color: Color32| {
+        let (center, half) = (rect.center(), rect.size() * 0.5);
+        PathStroke::new_uv(1.0, move |_, p| {
+            let d = (p - center) / half;
+            let t = ((d.length() - FADE_FROM) / (1.0 - FADE_FROM)).clamp(0.0, 1.0);
+            color.gamma_multiply(1.0 - t * t * (3.0 - 2.0 * t))
+        })
+    };
+    let line = |a: (f64, f64), b: (f64, f64), color: Color32, faded: &PathStroke| {
+        let (Some(a), Some(b)) = (to_screen(a.0, a.1), to_screen(b.0, b.1)) else {
+            return;
+        };
+        if !tilted {
+            painter.line_segment([a, b], egui::Stroke::new(1.0, color));
+        } else if let Some([a, b]) = cut_to(rect, a, b) {
+            let points =
+                (0..=FADE_PIECES).map(|i| a.lerp(b, f32::from(i) / f32::from(FADE_PIECES)));
+            painter.line(points.collect(), faded.clone());
         }
     };
     if display.grid
@@ -632,8 +683,13 @@ fn paint_grid(
             .filter(|s| *s > 0.0 && *s * ppu >= MIN_GRID_PIXELS / 4.0)
             .or_else(|| grid_spacing(ppu))
     {
-        let minor = egui::Stroke::new(1.0, faint(colors.text_muted, 38));
-        let major = egui::Stroke::new(1.0, faint(colors.text_muted, 80));
+        // Minor lines fade out as zooming brings them together, before a coarser step replaces them.
+        let room = ((step * ppu / MIN_GRID_PIXELS - 1.0) as f32).clamp(0.0, 1.0);
+        let minor = colors.grid_minor.gamma_multiply(0.4 + 0.6 * room);
+        let (minor, major) = (
+            (minor, fading(minor)),
+            (colors.grid_major, fading(colors.grid_major)),
+        );
         for axis in 0..2 {
             let first = (low[axis] / step).floor() as i64;
             let last = (high[axis] / step).ceil() as i64;
@@ -642,29 +698,22 @@ fn paint_grid(
             }
             for n in first..=last {
                 let at = n as f64 * step;
-                let stroke = if n % MAJOR_EVERY == 0 { major } else { minor };
+                let (color, faded) = if n % MAJOR_EVERY == 0 { &major } else { &minor };
                 if axis == 0 {
-                    line((at, low[1]), (at, high[1]), stroke);
+                    line((at, low[1]), (at, high[1]), *color, faded);
                 } else {
-                    line((low[0], at), (high[0], at), stroke);
+                    line((low[0], at), (high[0], at), *color, faded);
                 }
             }
         }
     }
     if display.axes {
-        line(
-            (low[0], 0.0),
-            (high[0], 0.0),
-            egui::Stroke::new(1.5, faint(colors.error, 210)),
-        );
-        line(
-            (0.0, low[1]),
-            (0.0, high[1]),
-            egui::Stroke::new(1.5, faint(colors.success, 210)),
-        );
+        let (x, y) = (colors.axis_x, colors.axis_y);
+        line((low[0], 0.0), (high[0], 0.0), x, &fading(x));
+        line((0.0, low[1]), (0.0, high[1]), y, &fading(y));
         if let Some(origin) = to_screen(0.0, 0.0) {
-            painter.circle_stroke(origin, 6.0, egui::Stroke::new(1.5, colors.text));
-            painter.circle_filled(origin, 1.5, colors.text);
+            painter.circle_stroke(origin, 4.0, egui::Stroke::new(1.0, colors.text_muted));
+            painter.circle_filled(origin, 1.0, colors.text_muted);
         }
     }
 }
@@ -673,7 +722,7 @@ fn paint_grid(
 /// in the text color. The pointer itself is hidden while it is over the viewport.
 pub fn paint_crosshair(ui: &Ui, rect: Rect, colors: &Colors, pointer: Pos2) {
     let painter = ui.painter_at(rect);
-    let stroke = egui::Stroke::new(1.0, faint(colors.text, 170));
+    let stroke = egui::Stroke::new(1.0, faint(colors.text, 100));
     let gap = 5.0;
     painter.line_segment(
         [

@@ -15,11 +15,16 @@
 //! edge to join or split it.
 
 use arc_base::{Error, Result};
-use egui::{Key, Modifiers, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
+use egui::{
+    CursorIcon, FontFamily, FontId, Key, Modifiers, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo,
+    vec2,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::codes;
 use crate::text::{Direction, Localize, messages};
+use crate::theme::{Theme, tokens};
+use crate::{controls, fonts};
 
 /// The most panels in one layout, over all trees.
 pub const MAX_PANELS: usize = 256;
@@ -720,7 +725,8 @@ struct TabDrag(String);
 /// Draws the main tree of a [`DockLayout`].
 #[derive(Debug, Clone, Copy)]
 pub struct DockArea {
-    /// The width of the separators between split parts, in logical points.
+    /// The width of the separators between split parts, in logical points; a hairline runs in
+    /// the middle. egui's interaction radius lets the pointer grab one from a few points beside it.
     pub separator: f32,
     /// The layout direction. Right to left puts the first part of a horizontal split at the
     /// right and orders the tabs of a group from the right (CORE-UI-025).
@@ -730,7 +736,7 @@ pub struct DockArea {
 impl Default for DockArea {
     fn default() -> Self {
         Self {
-            separator: 6.0,
+            separator: 3.0,
             direction: Direction::LeftToRight,
         }
     }
@@ -806,7 +812,13 @@ impl DockArea {
                 let (a, sep, b) = divide(rect, *axis, *fraction, self.separator, reversed);
                 self.draw_child(ui, first, a, path, false, localize, title, content, changes);
                 let id = ui.make_persistent_id(("arc-dock-separator", path.clone()));
-                let response = ui.interact(sep, id, Sense::drag());
+                let cursor = match axis {
+                    Axis::Horizontal => CursorIcon::ResizeHorizontal,
+                    Axis::Vertical => CursorIcon::ResizeVertical,
+                };
+                let response = ui
+                    .interact(sep, id, Sense::drag())
+                    .on_hover_and_drag_cursor(cursor);
                 response.widget_info(|| {
                     WidgetInfo::labeled(
                         Role::Splitter,
@@ -848,15 +860,22 @@ impl DockArea {
                         next = Some(fraction + KEY_STEP);
                     }
                 }
-                let visuals = ui.style().interact(&response);
-                ui.painter().rect_filled(sep, 0.0, visuals.bg_fill);
-                if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        sep,
-                        0.0,
-                        ui.visuals().selection.stroke,
-                        egui::StrokeKind::Inside,
-                    );
+                let t = tokens(ui);
+                let (color, width) = if response.has_focus() {
+                    (t.colors.focus, sep.width().min(sep.height()))
+                } else if response.dragged() || response.hovered() {
+                    (t.colors.accent, t.metrics.indicator)
+                } else {
+                    (t.colors.separator, t.metrics.stroke)
+                };
+                let line = egui::Stroke::new(width, color);
+                match axis {
+                    Axis::Horizontal => {
+                        ui.painter().vline(sep.center().x, sep.y_range(), line);
+                    }
+                    Axis::Vertical => {
+                        ui.painter().hline(sep.x_range(), sep.center().y, line);
+                    }
                 }
                 if let Some(f) = next {
                     changes.push(Change::Fraction(path.clone(), f));
@@ -887,7 +906,11 @@ impl DockArea {
         path.pop();
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one drawing step")]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "one drawing step"
+    )]
     fn draw_group(
         self,
         ui: &mut Ui,
@@ -901,35 +924,36 @@ impl DockArea {
     ) {
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        // Each group paints its own background and a visible border.
-        child
-            .painter()
-            .rect_filled(rect, 0.0, child.visuals().panel_fill);
-        child.painter().rect_stroke(
-            rect.shrink(0.5),
-            0.0,
-            child.visuals().widgets.noninteractive.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-        // A header bar behind the tabs, set off from the panel body by a line.
-        let header = Rect::from_min_size(
-            rect.min,
-            vec2(rect.width(), child.spacing().interact_size.y),
-        );
-        child
-            .painter()
-            .rect_filled(header, 0.0, child.visuals().extreme_bg_color);
-        child.painter().hline(
-            header.x_range(),
-            header.bottom(),
-            child.visuals().widgets.noninteractive.bg_stroke,
-        );
-        let bar = self.direction.row(&mut child, false, |ui| {
+        let t = tokens(&child);
+        child.painter().rect_filled(rect, 0.0, t.colors.surface);
+        // The tabs sit on the panel's own surface, set off from its content by a hairline.
+        let header = Rect::from_min_size(rect.min, vec2(rect.width(), t.metrics.tab_height));
+        // It reaches over the gap of the separators beside, so the lines meet.
+        let line = header.expand2(vec2(self.separator, 0.0));
+        controls::line_below(ui.painter(), line, &t);
+        let names: Vec<String> = tabs.iter().map(|p| title(p)).collect();
+        let widths: Vec<f32> = names.iter().map(|n| tab_width(&child, n, true)).collect();
+        let shown = fitting(&widths, active, header.width(), t.metrics.tab_height);
+        // The control for the tabs without room keeps the end of the strip, whatever is in front.
+        let (room, more) = if shown.len() == tabs.len() {
+            (header, None)
+        } else if self.direction.is_right_to_left() {
+            let (more, room) = header.split_left_right_at_x(header.left() + t.metrics.tab_height);
+            (room, Some(more))
+        } else {
+            let (room, more) = header.split_left_right_at_x(header.right() - t.metrics.tab_height);
+            (room, Some(more))
+        };
+        let mut strip = child.new_child(UiBuilder::new().max_rect(room));
+        strip.shrink_clip_rect(room);
+        self.direction.row(&mut strip, false, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (index, panel) in tabs.iter().enumerate() {
-                let name = title(panel);
+            for (index, (panel, name)) in tabs.iter().zip(&names).enumerate() {
+                if !shown.contains(&index) {
+                    continue;
+                }
                 let close = messages::DOCK_CLOSE.text(localize);
-                let (tab, x) = flat_tab(ui, &name, &name, active == index, &close, true);
+                let (tab, x) = flat_tab(ui, name, name, active == index, &close, true);
                 if tab.clicked() {
                     changes.push(Change::Activate(panel.clone()));
                 }
@@ -941,13 +965,19 @@ impl DockArea {
                 }
             }
         });
-        let body = Rect::from_min_max(
-            egui::pos2(rect.left(), bar.response.rect.bottom()),
-            rect.max,
-        );
+        if let Some(rect) = more {
+            let label = messages::DOCK_MORE.text(localize);
+            let hidden = (0..tabs.len()).filter(|i| !shown.contains(i));
+            if let Some(index) = more_tabs(&mut child, rect, &label, hidden, &names)
+                && let Some(panel) = tabs.get(index)
+            {
+                changes.push(Change::Activate(panel.clone()));
+            }
+        }
+        let body = Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
         if let Some(panel) = tabs.get(active) {
-            let mut inner = child.new_child(UiBuilder::new().max_rect(body.shrink(2.0)));
-            inner.set_clip_rect(body.shrink(1.0).intersect(child.clip_rect()));
+            let mut inner = child.new_child(UiBuilder::new().max_rect(body));
+            inner.set_clip_rect(body.intersect(child.clip_rect()));
             content(&mut inner, panel);
         }
         let Some(anchor) = tabs.first() else {
@@ -959,14 +989,35 @@ impl DockArea {
             Sense::hover(),
         );
         if let Some(pos) = drop.hover_pos()
-            && egui::DragAndDrop::has_payload_of_type::<TabDrag>(ui.ctx())
+            && let Some(dragged) = egui::DragAndDrop::payload::<TabDrag>(ui.ctx())
         {
-            let zone = drop_zone(body, pos);
-            ui.painter().rect_filled(
-                zone_rect(body, zone),
-                0.0,
-                ui.visuals().selection.bg_fill.gamma_multiply(0.4),
+            let zone = zone_rect(body, drop_zone(body, pos)).shrink(t.metrics.spacing);
+            let (accent, radius) = (t.colors.accent, t.metrics.radius_control);
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                ui.scope_id().with("drop"),
+            ));
+            painter.rect(
+                zone,
+                radius,
+                accent.gamma_multiply(0.2),
+                egui::Stroke::new(t.metrics.indicator, accent),
+                egui::StrokeKind::Inside,
             );
+            // The name of the dragged tab travels with the pointer.
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let name = painter.layout_no_wrap(title(&dragged.0), font, t.colors.text);
+            let at = pos + vec2(t.metrics.icon, t.metrics.spacing);
+            let label = Rect::from_min_size(at, name.size())
+                .expand2(vec2(t.metrics.padding_x, t.metrics.padding_y));
+            painter.rect(
+                label,
+                radius,
+                t.colors.surface_raised,
+                controls::hairline(&t),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(at, name, t.colors.text);
         }
         if let (Some(payload), Some(pos)) =
             (drop.dnd_release_payload::<TabDrag>(), drop.hover_pos())
@@ -984,6 +1035,67 @@ impl DockArea {
             changes.push(Change::Move(payload.0.clone(), target));
         }
     }
+}
+
+/// The tabs of `widths` a strip `room` wide shows: all when they fit, else as many from the start
+/// as fit beside the active one and a control of width `more` for the rest.
+fn fitting(widths: &[f32], active: usize, room: f32, more: f32) -> Vec<usize> {
+    if widths.iter().sum::<f32>() <= room {
+        return (0..widths.len()).collect();
+    }
+    let mut left = room - more - widths.get(active).copied().unwrap_or(0.0);
+    let mut full = false;
+    (0..widths.len())
+        .filter(|&i| {
+            if i == active {
+                return true;
+            }
+            left -= widths.get(i).copied().unwrap_or(0.0);
+            full |= left < 0.0;
+            !full
+        })
+        .collect()
+}
+
+/// The control in `rect` at the end of a strip that lists the `hidden` tabs of `names`; returns the one
+/// chosen.
+fn more_tabs(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    hidden: impl Iterator<Item = usize>,
+    names: &[String],
+) -> Option<usize> {
+    let t = tokens(ui);
+    let id = ui.next_auto_id().with("more-tabs");
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let open = egui::Popup::is_id_open(ui, egui::Popup::default_response_id(&response));
+    if response.hovered() || open {
+        ui.painter().rect_filled(rect, 0.0, t.colors.hover);
+    }
+    let color = if response.hovered() || open {
+        t.colors.text
+    } else {
+        t.colors.text_muted
+    };
+    let mark = Rect::from_center_size(rect.center(), vec2(t.metrics.icon, t.metrics.icon));
+    controls::chevron(ui.painter(), mark, true, false, color);
+    controls::focus_ring(ui.painter(), &response, rect, &t);
+    let mut chosen = None;
+    egui::Popup::menu(&response).show(|ui| {
+        for index in hidden {
+            if let Some(name) = names.get(index)
+                && ui.button(name).clicked()
+            {
+                chosen = Some(index);
+            }
+        }
+    });
+    if !open {
+        response.on_hover_text(label);
+    }
+    chosen
 }
 
 enum Change {
@@ -1066,11 +1178,43 @@ fn zone_rect(body: Rect, zone: Option<Side>) -> Rect {
     }
 }
 
-/// Draws one flat tab of the token row height: `label` (the tab's name, its modified mark
-/// included), an accent line on top when `active`, and, when `closable`, an unboxed "×" inside the
-/// tab that shows only while the tab is active or hovered (its space is always reserved, so
-/// nothing shifts). Returns the tab and the close control; `close` and `name` give the close
-/// button its accessible name. Without `closable` the second response never clicks.
+fn tab_padding(t: &Theme) -> f32 {
+    t.metrics.padding_x * 1.25
+}
+
+fn close_side(t: &Theme) -> f32 {
+    (t.metrics.icon + t.metrics.spacing).min(t.metrics.tab_height)
+}
+
+/// The width of a [`flat_tab`] with `label`: that of the label in its wider weight, so a tab does
+/// not change when it becomes active, and of the close control.
+#[must_use]
+pub fn tab_width(ui: &Ui, label: &str, closable: bool) -> f32 {
+    let t = tokens(ui);
+    let text = [FontFamily::Proportional, fonts::semibold()]
+        .map(|family| {
+            let font = FontId::new(t.metrics.text_body, family);
+            let color = egui::Color32::PLACEHOLDER;
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+            galley.size().x
+        })
+        .into_iter()
+        .fold(0.0, f32::max);
+    let end = if closable {
+        t.metrics.spacing + close_side(&t)
+    } else {
+        tab_padding(&t)
+    };
+    tab_padding(&t) + text + end
+}
+
+/// Draws one flat tab of the token tab height: `label` (the tab's name, its modified mark
+/// included), when `active` in the semibold weight over an accent line, and, when `closable`, an
+/// unboxed close mark inside the tab that shows only while the tab is active or hovered. The
+/// space of the mark and of the semibold label is always reserved, so nothing shifts. The tab has
+/// no fill of its own at rest and sits on any surface. Returns the tab and the close control;
+/// `close` and `name` give the close button its accessible name. Without `closable` the second
+/// response never clicks.
 pub fn flat_tab(
     ui: &mut Ui,
     label: &str,
@@ -1079,16 +1223,25 @@ pub fn flat_tab(
     close: &str,
     closable: bool,
 ) -> (egui::Response, egui::Response) {
-    let pad = ui.spacing().button_padding.x;
-    let height = ui.spacing().interact_size.y;
-    let side = height;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let strong = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), strong);
+    let t = tokens(ui);
+    let (c, m) = (&t.colors, &t.metrics);
+    let pad = tab_padding(&t);
+    let color = if active { c.text } else { c.text_muted };
+    let galley = |ui: &Ui, family: FontFamily| {
+        let font = FontId::new(m.text_body, family);
+        ui.painter().layout_no_wrap(label.to_owned(), font, color)
+    };
+    let shown = if active {
+        galley(ui, fonts::semibold())
+    } else {
+        galley(ui, FontFamily::Proportional)
+    };
+    // The close control is as tall as the tab; its mark and hover fill are a square in it, which
+    // stands in the padding at the end.
+    let side = close_side(&t);
     let close_space = if closable { side } else { 0.0 };
-    let size = vec2(pad * 2.0 + galley.size().x + close_space, height);
+    let size = vec2(tab_width(ui, label, closable), m.tab_height);
+    let text_width = size.x - pad - close_space - if closable { m.spacing } else { pad };
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let tab_rect = Rect::from_min_max(
         rect.min,
@@ -1104,7 +1257,7 @@ pub fn flat_tab(
         vec2(side, side),
     );
     let x = ui.interact(
-        x_rect,
+        Rect::from_min_max(egui::pos2(tab_rect.right(), rect.top()), rect.max),
         tab.id.with("close"),
         if closable {
             Sense::click()
@@ -1122,48 +1275,34 @@ pub fn flat_tab(
         || tab.has_focus()
         || x.has_focus()
         || ui.rect_contains_pointer(rect);
-    let visuals = ui.visuals();
-    let accent = visuals.hyperlink_color;
-    let weak = visuals.weak_text_color();
-    if active {
-        ui.painter().rect_filled(rect, 0.0, visuals.panel_fill);
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top() + 1.0,
-            egui::Stroke::new(2.0, accent),
-        );
-    } else if hot {
-        ui.painter()
-            .rect_filled(rect, 0.0, visuals.widgets.hovered.bg_fill);
+    let painter = ui.painter();
+    if hot && !active {
+        painter.rect_filled(rect, 0.0, c.hover);
     }
-    let focus = visuals.widgets.active.bg_stroke;
-    for focused in [&tab, &x].into_iter().filter(|r| r.has_focus()) {
-        ui.painter()
-            .rect_stroke(focused.rect, 0.0, focus, egui::StrokeKind::Inside);
-    }
-    let color = if active { strong } else { weak };
-    ui.painter().galley(
-        egui::pos2(rect.left() + pad, rect.center().y - galley.size().y * 0.5),
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), color),
-        color,
+    let text = Rect::from_min_size(
+        egui::pos2(rect.left() + pad, rect.center().y - shown.size().y * 0.5),
+        shown.size(),
     );
+    if active {
+        controls::tab_indicator(
+            painter,
+            Rect::from_x_y_ranges(
+                rect.left() + pad..=rect.left() + pad + text_width,
+                rect.y_range(),
+            ),
+            &t,
+        );
+    }
+    painter.galley(text.min, shown, color);
     if closable && (active || hot) {
         if x.hovered() {
-            ui.painter().rect_filled(
-                x_rect.shrink(side * 0.2),
-                ui.visuals().widgets.hovered.corner_radius,
-                ui.visuals().widgets.active.bg_fill,
-            );
+            painter.rect_filled(x_rect, m.radius_control, c.control_hover);
         }
-        let c = x_rect.center();
-        let r = side * 0.14;
-        let stroke = egui::Stroke::new(1.3, if x.hovered() { strong } else { weak });
-        ui.painter()
-            .line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
-        ui.painter()
-            .line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+        let mark = if x.hovered() { c.text } else { c.text_muted };
+        controls::cross(painter, x_rect, mark);
     }
+    controls::focus_ring(painter, &tab, tab_rect, &t);
+    controls::focus_ring(painter, &x, x_rect, &t);
     (tab, x)
 }
 
@@ -1171,6 +1310,15 @@ pub fn flat_tab(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_strip_without_room_keeps_the_active_tab_and_lists_the_rest() {
+        let widths = [50.0, 60.0, 70.0, 80.0];
+        assert_eq!(fitting(&widths, 3, 260.0, 20.0), [0, 1, 2, 3]);
+        assert_eq!(fitting(&widths, 0, 200.0, 20.0), [0, 1, 2]);
+        assert_eq!(fitting(&widths, 3, 200.0, 20.0), [0, 3]);
+        assert_eq!(fitting(&widths, 2, 10.0, 20.0), [2]);
+    }
 
     #[test]
     fn a_focused_close_control_of_an_inactive_tab_is_drawn() {

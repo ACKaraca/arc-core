@@ -12,10 +12,12 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
-use egui::{Button, Key, Modifiers, Ui};
+use egui::{Key, Modifiers, Role, Sense, TextStyle, Ui, WidgetInfo};
 
 use crate::command::{CommandView, Intent};
+use crate::controls;
 use crate::text::{Localize, fold_case, messages};
+use crate::theme::tokens;
 
 /// Query characters taken into account.
 pub const MAX_QUERY_CHARS: usize = 64;
@@ -173,16 +175,14 @@ impl Palette {
         recent: &Recent,
         localize: &dyn Localize,
     ) -> Option<Intent> {
-        let label = ui.label(messages::PALETTE_SEARCH.text(localize));
-        let field = ui
-            .text_edit_singleline(&mut self.query)
-            .labelled_by(label.id);
+        let name = messages::PALETTE_SEARCH.text(localize);
+        let field = controls::search_field(ui, &mut self.query, &name);
         if field.changed() {
             self.selected = 0;
         }
         let ranked = rank_in(&self.language, &self.query, commands, recent, MAX_SHOWN);
         if ranked.is_empty() {
-            ui.label(messages::PALETTE_NO_RESULTS.text(localize));
+            ui.weak(messages::PALETTE_NO_RESULTS.text(localize));
             return None;
         }
         let (down, up, enter) = ui.input_mut(|i| {
@@ -201,19 +201,45 @@ impl Palette {
             self.selected.min(last)
         };
         let mut intent = None;
+        let t = tokens(ui);
+        let rtl = ui.layout().prefer_right_to_left();
+        let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
         for (row, ranked) in ranked.iter().enumerate() {
             let Some(view) = commands.get(ranked.index) else {
                 continue;
             };
-            let mut button = Button::selectable(row == self.selected, view.label.as_str());
+            let selected = row == self.selected;
+            let (mut rect, response) = controls::list_row(ui, selected, Sense::click());
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::Button, true, selected, view.label.as_str())
+            });
             if let Some(binding) = &view.binding {
-                button = button.shortcut_text(binding.as_str());
+                let font = TextStyle::Small.resolve(ui.style());
+                let keys = binding.as_str();
+                let color = t.colors.text_muted;
+                let keys = controls::elided(ui.painter(), keys, font, color, rect.width() * 0.4);
+                let width = keys.size().x + t.metrics.margin;
+                let end = if rtl {
+                    rect.with_max_x(rect.left() + keys.size().x)
+                } else {
+                    rect.with_min_x(rect.right() - keys.size().x)
+                };
+                controls::text_at_start(ui.painter(), end, keys, rtl);
+                if rtl {
+                    rect.min.x += width;
+                } else {
+                    rect.max.x -= width;
+                }
             }
-            let clicked = ui.add(button).clicked();
-            if clicked || (enter && row == self.selected) {
+            let font = TextStyle::Body.resolve(ui.style());
+            let label = view.label.as_str();
+            let label = controls::elided(ui.painter(), label, font, t.colors.text, rect.width());
+            controls::text_at_start(ui.painter(), rect, label, rtl);
+            if response.clicked() || (enter && selected) {
                 intent = Some(Intent::new(view.id.clone()));
             }
         }
+        ui.spacing_mut().item_spacing.y = gap;
         intent
     }
 }

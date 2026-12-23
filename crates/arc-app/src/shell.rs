@@ -26,10 +26,12 @@ mod over_viewport;
 pub mod platform;
 pub mod prefs;
 pub mod prompts;
+mod start;
 
 pub use chrome::{
-    ButtonSize, ChoiceState, CommandGroup, CommandTab, ContextProbe, DisplayProbe, InitialView,
-    OverlayProbe, ShellAction, StatusProbe, StatusToggle, TabView, ToolItem, WorkPlaneProbe,
+    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
+    InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice, StatusItem, StatusProbe,
+    StatusToggle, TabView, ToolItem, WorkPlaneProbe,
 };
 pub use interaction::{
     ContextEntry, DynamicOutput, Interaction, InteractionContext, InteractionOutput, KeyInput,
@@ -55,6 +57,7 @@ use arc_gpu::extract::{ExtractionDriver, Extractor as ExtractFn, ExtractorRegist
 use arc_gpu::{Gpu, PickHit, PickRegion, Viewport, ViewportConfig};
 use arc_ui::egui::{self, TextureId, Ui};
 use arc_ui::gesture::ViewPicker;
+use arc_ui::theme::tokens;
 use arc_ui::{
     Appearance, Binding, ChordResolver, Colors, CommandLineView, DiagnosticsPanel, Dock, DockArea,
     DockLayout, DynamicPanel, GridContext, Intent, Keymap, LineAction, LineCommands, LineContext,
@@ -99,6 +102,177 @@ impl Localize for Localizer {
     }
 }
 
+const STATUS_KEYS: Message = Message {
+    message_id: "app-status-keys",
+};
+/// Work that lasts longer than this many seconds shows in the status bar.
+const PROGRESS_AFTER: f64 = 0.3;
+
+/// The frame of a panel that does not draw up to its edges.
+fn panel_frame(ui: &Ui) -> egui::Frame {
+    let t = tokens(ui);
+    egui::Frame::new()
+        .fill(t.colors.surface)
+        .inner_margin(egui::Margin::from(t.metrics.margin))
+}
+
+/// Shows the notifications over the top of the space below the chrome, in its middle, so that
+/// they move nothing.
+fn show_notifications(
+    ui: &Ui,
+    notifications: &mut Notifications,
+    colors: &Colors,
+    localize: &dyn Localize,
+    actions: &mut Vec<Action>,
+) {
+    let t = tokens(ui);
+    let room = ui.available_rect_before_wrap();
+    let at = room.center_top() + egui::vec2(0.0, t.metrics.tab_height + t.metrics.margin * 2.0);
+    egui::Area::new(egui::Id::unique("arc-app-notifications"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(at)
+        .show(ui.ctx(), |ui| {
+            ui.set_max_width((room.width() * 0.6).min(t.metrics.row_height * 24.0));
+            if let Some(intent) = notifications.show(ui, colors, localize) {
+                actions.push(Action::Intent(intent));
+            }
+        });
+}
+
+/// The document tabs: unsaved documents get the shell's name, numbered when there are several.
+fn document_tabs(app: &Application, localize: &dyn Localize) -> Vec<TabView> {
+    let untitled: Vec<TabId> = app
+        .tabs()
+        .iter()
+        .filter(|t| t.title().is_none())
+        .map(crate::application::Tab::id)
+        .collect();
+    app.tabs()
+        .iter()
+        .map(|t| TabView {
+            id: t.id(),
+            title: t.title().unwrap_or_else(|| {
+                let name = prompts::UNTITLED.text(localize);
+                match untitled.iter().position(|u| *u == t.id()) {
+                    Some(n) if untitled.len() > 1 => format!("{name} {}", n + 1),
+                    _ => name,
+                }
+            }),
+            modified: t.is_dirty(),
+            active: app.active() == Some(t.id()),
+        })
+        .collect()
+}
+
+/// Draws a panel of the dock, with a margin unless it draws up to its edges.
+fn draw_panel(ui: &mut Ui, panel: &mut dyn Panel, cx: &mut PanelContext<'_>) {
+    if panel.flush() {
+        panel.show(ui, cx);
+    } else {
+        egui::Frame::new()
+            .inner_margin(panel_frame(ui).inner_margin)
+            .show(ui, |ui| panel.show(ui, cx));
+    }
+}
+
+/// `dock` with only the panels of `free`, `None` when it has none of them. A group whose panel in
+/// front is left out shows its first one.
+fn free_dock(dock: &Dock, free: &[String]) -> Option<Dock> {
+    match dock {
+        Dock::Tabs { tabs, active } => {
+            let front = tabs.get(*active);
+            let tabs: Vec<String> = tabs.iter().filter(|t| free.contains(t)).cloned().collect();
+            let active = tabs.iter().position(|t| Some(t) == front).unwrap_or(0);
+            (!tabs.is_empty()).then_some(Dock::Tabs { tabs, active })
+        }
+        Dock::Split {
+            axis,
+            fraction,
+            first,
+            second,
+        } => match (free_dock(first, free), free_dock(second, free)) {
+            (Some(first), Some(second)) => Some(Dock::Split {
+                axis: *axis,
+                fraction: *fraction,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
+            (one, other) => one.or(other),
+        },
+    }
+}
+
+/// The panel in front of each group of `dock`.
+fn fronts(dock: &Dock, out: &mut Vec<String>) {
+    match dock {
+        Dock::Tabs { tabs, active } => out.extend(tabs.get(*active).cloned()),
+        Dock::Split { first, second, .. } => {
+            fronts(first, out);
+            fronts(second, out);
+        }
+    }
+}
+
+/// Where the height of the panels below the start screen is kept.
+fn free_panels_height() -> egui::Id {
+    egui::Id::unique("arc-app-start-panels-height")
+}
+
+/// Draws `add` in the space above the panels that [`show_free_panels`] draws after it, which take
+/// the height they had in the last frame.
+fn show_above_panels(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let below = ui
+        .data(|d| d.get_temp::<f32>(free_panels_height()))
+        .unwrap_or_default();
+    let mut rect = ui.available_rect_before_wrap();
+    rect.max.y = (rect.max.y - below).max(rect.min.y);
+    let mut above = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    above.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add(&mut above);
+}
+
+/// Shows the panels that need no document at the bottom of the window, while the start screen
+/// takes the place of the dock. Tab clicks and closed tabs change `layout`; moved separators and
+/// panels do not.
+fn show_free_panels(
+    ui: &mut Ui,
+    layout: &mut DockLayout,
+    free: &[String],
+    localize: &dyn Localize,
+    title: &dyn Fn(&str) -> String,
+    content: &mut dyn FnMut(&mut Ui, &str),
+) {
+    let Some(Ok(mut strip)) =
+        free_dock(layout.root(), free).map(|dock| DockLayout::new(dock, Vec::new()))
+    else {
+        return;
+    };
+    let (panels, mut before, mut after) = (strip.panels(), Vec::new(), Vec::new());
+    fronts(strip.root(), &mut before);
+    let t = tokens(ui);
+    let shown = egui::Panel::bottom("arc-app-start-panels")
+        .frame(egui::Frame::new().fill(t.colors.surface))
+        .resizable(true)
+        .default_size((t.metrics.row_height * 7.0).max(ui.available_height() * 0.2))
+        .show(ui, |ui| {
+            DockArea::default().show(ui, &mut strip, localize, title, content);
+        });
+    let height = shown.response.rect.height();
+    if ui.data(|d| d.get_temp::<f32>(free_panels_height())) != Some(height) {
+        ui.data_mut(|d| d.insert_temp(free_panels_height(), height));
+        ui.ctx().request_repaint();
+    }
+    fronts(strip.root(), &mut after);
+    // Neither fails: every panel shown here is in the layout.
+    for closed in panels.iter().filter(|p| !strip.contains(p)) {
+        let _ = layout.close(closed);
+    }
+    for front in after.iter().filter(|p| !before.contains(p)) {
+        let _ = layout.activate(front);
+    }
+}
+
 /// What a panel draws with.
 pub struct PanelContext<'a> {
     /// The application, read-only: changes go through intents.
@@ -123,6 +297,8 @@ pub struct PanelContext<'a> {
     pub actions: &'a mut Vec<Action>,
     /// The recent log records, when the platform keeps them.
     pub log: Option<&'a LogRing>,
+    /// The icons of the starter set and of the product, when the atlas built.
+    pub icons: Option<&'a arc_ui::Icons>,
     /// What the product draws over the active tab's viewport (see [`OverlayProbe`]).
     pub overlays: &'a [arc_ui::ProductOverlay],
     /// The plane the active tab's point input lands on (see [`WorkPlaneProbe`]).
@@ -168,6 +344,24 @@ pub enum Action {
 pub trait Panel: Send {
     /// Draws the panel's content.
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>);
+
+    /// The title of the panel's tab while it shows something with a name of its own, such as a
+    /// view; `None` keeps the registered title.
+    fn title(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether the panel works on a document; one that does not stays below the start screen
+    /// while no document is open.
+    fn needs_document(&self) -> bool {
+        true
+    }
+
+    /// Whether the panel draws up to its edges, as a viewport does; the shell gives every other
+    /// panel a margin.
+    fn flush(&self) -> bool {
+        false
+    }
 }
 
 /// The factory value of a panel: what a product's panel factory returns.
@@ -292,6 +486,11 @@ pub struct ShellConfig {
     pub work_plane: Option<WorkPlaneProbe>,
     /// The view a new tab starts in; `None` looks straight down the z axis.
     pub initial_view: Option<InitialView>,
+    /// The message identifier of the product's name, the heading of the start screen that shows
+    /// while no document is open; `None` shows none.
+    pub start_title: Option<String>,
+    /// The product's own ways to start a document, on the start screen after New and Open.
+    pub start_items: Vec<StartItem>,
     /// The seed of invocation seeds: each command-line step uses the next value of a sequence
     /// from it, so identifiers that commands generate differ between steps. Pass entropy (the
     /// clock and the process), or a fixed value for a reproducible session.
@@ -429,6 +628,8 @@ pub struct View {
     console: Vec<(u64, ConsoleEntry)>,
     /// The prompt the history last showed, so a change of prompt adds one line.
     shown_prompt: Option<arc_command::prompt::Prompt>,
+    /// The command started last; it runs while a prompt shows.
+    started: Option<String>,
     /// Where the viewport was drawn in the last frame, in logical points: keys and typing go
     /// to the controller while the pointer is over it.
     viewport_rect: Option<egui::Rect>,
@@ -597,6 +798,8 @@ pub struct Shell {
     closing: Option<PendingClose>,
     /// Requests that running a command after a file dialog produced; the next frame returns them.
     pending: Vec<Request>,
+    /// Since when a drawing has been prepared without a pause.
+    working_since: Option<f64>,
     files: Option<UserFiles>,
     recent_written: Option<Vec<RecentEntry>>,
     log_ring: Option<LogRing>,
@@ -619,6 +822,11 @@ pub struct Shell {
     overlays: Option<OverlayProbe>,
     work_plane: Option<WorkPlaneProbe>,
     initial_view: Option<InitialView>,
+    start_title: Option<String>,
+    start_items: Vec<StartItem>,
+    /// What the document created last starts with, once its view is there.
+    after_new: Option<Intent>,
+    start: start::StartState,
     /// The active language tag of the last frame, which names a new document's content.
     language: String,
 }
@@ -776,6 +984,7 @@ impl Shell {
             recovery: Vec::new(),
             closing: None,
             pending: Vec::new(),
+            working_since: None,
             files: None,
             recent_written: None,
             log_ring: None,
@@ -795,6 +1004,10 @@ impl Shell {
             overlays: config.overlays,
             work_plane: config.work_plane,
             initial_view: config.initial_view,
+            start_title: config.start_title,
+            start_items: config.start_items,
+            after_new: None,
+            start: start::StartState::default(),
             language: String::new(),
         }
     }
@@ -814,24 +1027,26 @@ impl Shell {
                 .command_tabs
                 .iter()
                 .any(|t| t.groups.iter().any(|g| uses(&g.items)));
+        // The UI scale enlarges the icons like the platform's scale factor does.
         let ppp = ctx.pixels_per_point();
+        let built = ppp * self.appearance.scale.factor();
         if !icon_atlas_due(
             any,
             self.icons_failed,
             self.icons.as_ref().map(|(p, _)| *p),
-            ppp,
+            built,
         ) {
             return;
         }
-        let edge = arc_ui::IconAtlas::edge_for(32.0, ppp);
+        let edge = arc_ui::IconAtlas::edge_for(self.appearance.tokens().metrics.icon_large, ppp);
         match arc_ui::IconAtlas::build(&merged_icons(&self.product_icons), edge) {
-            Ok(atlas) => self.icons = Some((ppp, atlas.upload(ctx))),
+            Ok(atlas) => self.icons = Some((built, atlas.upload(ctx))),
             Err(e) => {
                 tracing::error!(
                     code = e.code(),
                     "icon atlas failed; labels are drawn as text"
                 );
-                self.icons_failed = Some(ppp);
+                self.icons_failed = Some(built);
                 self.icons = None;
             }
         }
@@ -1200,6 +1415,7 @@ impl Shell {
             settle: std::cell::Cell::new(0),
             console: Vec::new(),
             shown_prompt: None,
+            started: None,
             viewport_rect: None,
             display: over_viewport::DisplayState::default(),
         })
@@ -1243,7 +1459,9 @@ impl Shell {
                         errors.push(e);
                     }
                 } else {
-                    view.pending = true;
+                    // Only the tab in front gets a viewport in the next frame; the others wait
+                    // until they are shown and ask for no frames.
+                    view.pending = app.active() == Some(*id);
                 }
             }
             if let (Some(timeout), Some(viewport)) = (wait, &view.viewport)
@@ -1270,11 +1488,12 @@ impl Shell {
     pub fn busy(&self) -> bool {
         self.views.values().any(|v| {
             // A frame the render thread is still drawing (it took the dirty reasons when it
-            // started) counts too: its image must reach the screen without further input.
+            // started) counts too: its image must reach the screen without further input. So does
+            // the one at full quality that follows when the camera has come to rest.
             let working = v.pending
                 || v.viewport
                     .as_ref()
-                    .is_some_and(|vp| vp.dirty().any() || !vp.caught_up());
+                    .is_some_and(|vp| vp.dirty().any() || !vp.caught_up() || vp.settling());
             if working {
                 v.settle.set(4);
                 true
@@ -1369,6 +1588,11 @@ impl Shell {
             .chain(input.menu_intents)
             .map(Action::Start)
             .collect();
+        actions.extend(
+            self.after_new
+                .take()
+                .map(|i| Action::Line(LineAction::Invoke(i))),
+        );
         // Escape that closes a menu or a popup closes only that: it is not also the viewport's or
         // the command line's Escape (which would clear the selection).
         if egui::Popup::is_any_open(ctx) {
@@ -1406,6 +1630,20 @@ impl Shell {
             .iter()
             .map(|(id, message, _)| (id.clone(), arc_ui::resolve(input.localize, message, &[])))
             .collect();
+        // What a tab says; the View menu keeps the registered titles.
+        let tab_titles: BTreeMap<String, String> = self
+            .panels
+            .iter()
+            .filter_map(|(id, _, p)| {
+                Some((id.clone(), p.title().or_else(|| titles.get(id).cloned())?))
+            })
+            .collect();
+        let free: Vec<String> = self
+            .panels
+            .iter()
+            .filter(|(_, _, p)| !p.needs_document())
+            .map(|(id, _, _)| id.clone())
+            .collect();
         let (floating_at, mut own) = self.own_layout(window);
         let mut choices: Vec<Choice> = Vec::new();
         let main = window.is_none();
@@ -1420,28 +1658,8 @@ impl Shell {
             })
             .collect();
         let rows = chrome::panel_rows(&self.layout, &panel_titles);
-        let tab_views: Vec<TabView> = if main {
-            let untitled: Vec<TabId> = app
-                .tabs()
-                .iter()
-                .filter(|t| t.title().is_none())
-                .map(crate::application::Tab::id)
-                .collect();
-            app.tabs()
-                .iter()
-                .map(|t| TabView {
-                    id: t.id(),
-                    title: t.title().unwrap_or_else(|| {
-                        let name = prompts::UNTITLED.text(input.localize);
-                        match untitled.iter().position(|u| *u == t.id()) {
-                            Some(n) if untitled.len() > 1 => format!("{name} {}", n + 1),
-                            _ => name,
-                        }
-                    }),
-                    modified: t.is_dirty(),
-                    active: active == Some(t.id()),
-                })
-                .collect()
+        let tab_views = if main {
+            document_tabs(app, input.localize)
         } else {
             Vec::new()
         };
@@ -1456,15 +1674,30 @@ impl Shell {
             }
             _ => None,
         };
-        let tools = if chrome::flat_toolbar_shown(!self.command_tabs.is_empty(), main) {
-            chrome::tool_views(&self.toolbar, app, active, input.localize)
+        // While a command asks for something its button is active and the status bar says what.
+        let (running, hint) = self.running(app, active, input.localize);
+        let running = running.as_deref();
+        // The start screen stands in for the tools and the panels, which work on a document.
+        let starting = main && active.is_none();
+        self.start.keep(starting || !main);
+        let tools = if chrome::flat_toolbar_shown(!self.command_tabs.is_empty(), main) && !starting
+        {
+            chrome::tool_views(&self.toolbar, app, active, running, input.localize)
         } else {
             Vec::new()
         };
-        let quick = chrome::tool_views(&self.quick_access, app, active, input.localize);
-        let commands = if main {
+        let quick = chrome::tool_views(&self.quick_access, app, active, None, input.localize);
+        let commands = if main && !starting {
             let id = egui::Id::NULL.with(("arc-command-tabs", window));
-            chrome::command_bar(ctx, id, &self.command_tabs, app, active, input.localize)
+            chrome::command_bar(
+                ctx,
+                id,
+                &self.command_tabs,
+                app,
+                active,
+                running,
+                input.localize,
+            )
         } else {
             None
         };
@@ -1531,6 +1764,15 @@ impl Shell {
                 self.idle.line_view.take_focus = true;
             }
         }
+        let pointing = active
+            .and_then(|t| self.views.get(&t))
+            .is_some_and(|v| v.cursor.is_some());
+        let working = main && self.works_long(input.time);
+        let start_title = self
+            .start_title
+            .as_deref()
+            .map(|id| arc_ui::resolve(input.localize, id, &[]));
+        let start_actions = self.start_actions(app, input.localize);
         let chrome_frame = chrome::ChromeFrame {
             tabs: &tab_views,
             entries: &entries,
@@ -1538,7 +1780,10 @@ impl Shell {
             tools: &tools,
             toggles: &toggles,
             cursor: &cursor_text,
+            pointing,
             status_text: &status_text,
+            hint: hint.as_deref(),
+            working,
             commands: commands.as_ref(),
             quick: &quick,
             look: chrome::Look {
@@ -1560,6 +1805,8 @@ impl Shell {
             let closing = self.closing;
             let log_ring = self.log_ring.as_ref();
             let idle = &mut self.idle;
+            let start_state = &mut self.start;
+            let icons = self.icons.as_ref().map(|(_, icons)| icons);
             let mut view = active.and_then(|t| self.views.get_mut(&t));
             if let (Some(v), Some(gpu)) = (view.as_deref_mut(), gpu.as_ref())
                 && v.viewport.is_none()
@@ -1574,15 +1821,8 @@ impl Shell {
                     chrome::show_frame(ui, &chrome_frame, &mut actions);
                 }
                 if main {
-                    if notifications.active().next().is_some() {
-                        egui::Panel::top("arc-app-notifications").show(ui, |ui| {
-                            if let Some(intent) = notifications.show(ui, &colors, input.localize) {
-                                actions.push(Action::Intent(intent));
-                            }
-                        });
-                    }
                     if let Some(tab) = active.and_then(|t| app_ref.tab(t).ok()) {
-                        prompts::banners(ui, tab, input.localize, &mut choices);
+                        prompts::banners(ui, tab, icons, input.localize, &mut choices);
                     }
                     prompts::recovery(ui, recovery, input.localize, &mut choices);
                     if let Some(title) = closing
@@ -1592,11 +1832,14 @@ impl Shell {
                         prompts::close_question(ui, title, input.localize, &mut choices);
                     }
                 }
+                if main && notifications.active().next().is_some() {
+                    show_notifications(ui, notifications, &colors, input.localize, &mut actions);
+                }
                 let Some(layout) = layout.as_deref_mut() else {
                     return;
                 };
-                let title = |id: &str| titles.get(id).cloned().unwrap_or_else(|| id.to_owned());
-                DockArea::default().show(ui, layout, input.localize, &title, &mut |ui, id| {
+                let title = |id: &str| tab_titles.get(id).cloned().unwrap_or_else(|| id.to_owned());
+                let mut content = |ui: &mut Ui, id: &str| {
                     let Some((_, _, p)) = panels.iter_mut().find(|(pid, _, _)| pid == id) else {
                         return;
                     };
@@ -1612,11 +1855,29 @@ impl Shell {
                         time: input.time,
                         actions: &mut actions,
                         log: log_ring,
+                        icons,
                         overlays: &overlays,
                         work_plane,
                     };
-                    p.show(ui, &mut cx);
-                });
+                    draw_panel(ui, p.as_mut(), &mut cx);
+                };
+                if starting {
+                    let start = start::StartInput {
+                        title: start_title.as_deref(),
+                        recent: app_ref.recent(),
+                        actions: &start_actions,
+                        icons,
+                        version: &app_ref.product().headless().version,
+                        localize: input.localize,
+                    };
+                    // Drawn before the panels below it, so that the focus reaches it first.
+                    let mut chosen = Vec::new();
+                    show_above_panels(ui, |ui| start::show(ui, start_state, &start, &mut chosen));
+                    show_free_panels(ui, layout, &free, input.localize, &title, &mut content);
+                    actions.append(&mut chosen);
+                } else {
+                    DockArea::default().show(ui, layout, input.localize, &title, &mut content);
+                }
             })
         };
         if let (Some(at), Some(own)) = (floating_at, own) {
@@ -1628,6 +1889,78 @@ impl Shell {
         }
         self.idle.line_view.take_focus = false;
         self.finish(app, full, choices, actions)
+    }
+
+    /// The command that asks for something in `tab`, and the short note about it for the status
+    /// bar; the command line has the whole prompt.
+    fn running(
+        &self,
+        app: &Application,
+        tab: Option<TabId>,
+        localize: &dyn Localize,
+    ) -> (Option<String>, Option<String>) {
+        let view = tab.and_then(|t| self.views.get(&t));
+        let Some(view) = view.filter(|v| v.shown_prompt.is_some()) else {
+            return (None, None);
+        };
+        let registry = &app.product().headless().registry;
+        let name = view.started.as_deref().and_then(|c| registry.get(c));
+        let keys = STATUS_KEYS.text(localize);
+        let note = name.map_or(keys.clone(), |spec| {
+            let tool = arc_ui::resolve(localize, spec.label(), &[]);
+            format!("{tool} \u{b7} {keys}")
+        });
+        (view.started.clone(), Some(note))
+    }
+
+    /// Whether a drawing has been prepared for longer than the time after which work shows.
+    fn works_long(&mut self, time: f64) -> bool {
+        if !self.views.values().any(|v| v.pending) {
+            self.working_since = None;
+            return false;
+        }
+        time - *self.working_since.get_or_insert(time) > PROGRESS_AFTER
+    }
+
+    /// The commands of the start screen (none while a document is open), with the icons their quick access buttons have.
+    fn start_actions(&self, app: &Application, localize: &dyn Localize) -> Vec<start::StartAction> {
+        if app.active().is_some() {
+            return Vec::new();
+        }
+        let registry = &app.product().headless().registry;
+        let lookup = Lookup {
+            registry,
+            localize,
+            state: &arc_ui::AllEnabled,
+            keymap: Some(&self.keymap),
+        };
+        let icon = |command: &str| {
+            self.quick_access.iter().find_map(|item| match item {
+                ToolItem::IconButton { line, icon, .. } if line == command => Some(icon.clone()),
+                _ => None,
+            })
+        };
+        let commands = [commands::FILE_NEW, commands::FILE_OPEN]
+            .into_iter()
+            .filter_map(|command| {
+                let view = lookup.view(command).ok()?;
+                let description = registry.get(command)?.description();
+                Some(start::StartAction {
+                    action: start::StartWith::Command(command),
+                    description: arc_ui::resolve(localize, description, &[]),
+                    label: view.label,
+                    icon: icon(command),
+                    binding: view.binding,
+                })
+            });
+        let items = self.start_items.iter().map(|item| start::StartAction {
+            action: start::StartWith::Document(item.intent.clone()),
+            description: arc_ui::resolve(localize, &item.description, &[]),
+            label: arc_ui::resolve(localize, &item.label, &[]),
+            icon: Some(item.icon.clone()),
+            binding: None,
+        });
+        commands.chain(items).collect()
     }
 
     /// Offers the text typed in the active tab's command line to its controller, which may
@@ -1904,6 +2237,11 @@ impl Shell {
                 .map(str::to_owned),
             _ => None,
         };
+        if let (Some(command), Some(view)) =
+            (&command, app.active().and_then(|t| self.views.get_mut(&t)))
+        {
+            view.started = Some(command.clone());
+        }
         let before = command
             .filter(|c| self.ends_prompt(app, c))
             .and_then(|_| Some((app.active()?, self.asking(app)?)));
@@ -2081,6 +2419,14 @@ impl Shell {
                 self.layout = self.default_layout.clone();
                 Ok(())
             }
+            ShellAction::NewWith(intent) => {
+                self.shell_command(app, commands::FILE_NEW, Map::new(), requests)?;
+                self.after_new = Some(intent);
+                Ok(())
+            }
+            ShellAction::PinRecent(path, true) => app.recent_mut().pin(&path),
+            ShellAction::PinRecent(path, false) => app.recent_mut().unpin(&path),
+            ShellAction::ForgetRecent(path) => app.recent_mut().remove(&path),
             ShellAction::ZoomExtents => {
                 if let Some(view) = app.active().and_then(|t| self.views.get_mut(&t)) {
                     view.zoom_extents = true;
@@ -2650,12 +2996,30 @@ fn viewport_config(camera: ViewFrame, colors: &Colors) -> ViewportConfig {
 }
 
 /// The render settings of a viewport in the shading mode `mode`: a transparent background, so the
-/// widget's grid and axes show through under the drawing.
-fn render_settings(_colors: &Colors, mode: arc_gpu::ShadingMode) -> arc_gpu::RenderSettings {
+/// widget's grid and axes show through under the drawing, soft light, and the highlight and the
+/// ink of drawings from the theme.
+fn render_settings(colors: &Colors, mode: arc_gpu::ShadingMode) -> arc_gpu::RenderSettings {
+    let color = |c: egui::Color32, alpha: f32| {
+        let c = arc_base::Color::from_srgb8([c.r(), c.g(), c.b(), 255]);
+        arc_base::Color::new(c.r, c.g, c.b, alpha)
+    };
+    let light = arc_ui::theme::relative_luminance(colors.viewport) > 0.5;
     arc_gpu::RenderSettings {
         mode,
-        // The egui renderer samples the frame as premultiplied: transparent black adds nothing.
-        background: arc_base::Color::from_srgb8([0, 0, 0, 0]),
+        lighting: arc_gpu::Lighting::Soft,
+        ink: if light {
+            arc_gpu::Ink::OnLight
+        } else {
+            arc_gpu::Ink::OnDark
+        },
+        // The egui renderer samples the frame as premultiplied: a transparent color adds nothing,
+        // and what masks out in a drawing is painted with it.
+        background: color(colors.viewport, 0.0),
+        edge_color: arc_base::Color::new(0.0, 0.0, 0.0, 0.5),
+        // At rest and on a hardware adapter only; the viewport lowers it otherwise.
+        sample_count: 4,
+        selection_color: color(colors.viewport_selection, 1.0),
+        hover_color: color(colors.viewport_preselection, 1.0),
         ..arc_gpu::RenderSettings::DEFAULT
     }
 }
@@ -2734,6 +3098,9 @@ fn point_at(rect: egui::Rect, px: [f64; 2], ppp: f64) -> egui::Pos2 {
     )
 }
 
+/// The narrow margin around a rectangle a [`ViewRequest::Facing`] or [`ViewRequest::Plan`] frames,
+/// as a factor on its size.
+pub const FACING_MARGIN: f64 = 1.05;
 /// How far above a plan drawing a [`ViewRequest::Plan`] camera stands at least, in model units:
 /// the projection is orthographic, so the distance only keeps the drawing between near and far.
 const PLAN_EYE: f64 = 100.0;
@@ -2775,7 +3142,7 @@ fn facing(
 ) -> Result<ViewFrame> {
     let [w, h] = size;
     // The rectangle fills the viewport in its tighter direction, with a narrow margin.
-    let height = (h.max(w / aspect) * 1.05).max(Tolerance::DEFAULT.linear);
+    let height = (h.max(w / aspect) * FACING_MARGIN).max(Tolerance::DEFAULT.linear);
     let distance = height.max(PLAN_EYE);
     // A zero `forward` puts the eye on the target, which the frame refuses.
     let back = forward
@@ -2986,6 +3353,10 @@ impl ViewportPanel {
 }
 
 impl Panel for ViewportPanel {
+    fn flush(&self) -> bool {
+        true
+    }
+
     #[allow(clippy::too_many_lines, reason = "one frame of the viewport")]
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let Some(view) = cx.view.as_deref_mut() else {
@@ -3198,7 +3569,7 @@ impl Panel for ViewportPanel {
             .filter(|_| out.pointer_model.is_some())
             .and_then(|[x, y]| out.projection.model_to_pixel(&Point3::new(x, y, 0.0)))
             .map(|px| point_at(out.response.rect, px, ppp));
-        cube_and_crosshair(
+        *zoom_extents |= cube_and_crosshair(
             ui,
             &out.response.rect,
             (camera, *locked),
@@ -3249,7 +3620,8 @@ impl Panel for ViewportPanel {
 
 /// Draws the view cube and the crosshair over the viewport at `rect` and applies what the cube
 /// asked for: a click snaps the camera to that view at once (the shell has no animation tick, so
-/// the end frame of the transition is `interpolate` at t = 1), a drag orbits it.
+/// the end frame of the transition is `interpolate` at t = 1), a drag orbits it. Returns whether
+/// the home control asks to frame the whole model.
 fn cube_and_crosshair(
     ui: &mut Ui,
     rect: &egui::Rect,
@@ -3258,7 +3630,7 @@ fn cube_and_crosshair(
     at: Option<egui::Pos2>,
     icon: Option<egui::CursorIcon>,
     actions: &mut Vec<Action>,
-) {
+) -> bool {
     let cube = ViewCubeInput {
         frame: camera,
         localize,
@@ -3271,7 +3643,8 @@ fn cube_and_crosshair(
     } else {
         ViewCube.show_over_dragged(ui, *rect, &cube)
     };
-    if let Some(intent) = out.intent {
+    let home = out.home.then_some(arc_ui::CubeTarget::HOME);
+    if let Some(intent) = out.intent.or(home.map(arc_ui::ViewIntent::new)) {
         match intent
             .frame_from(camera)
             .and_then(|end| arc_gpu::navigation::interpolate(camera, &end, 1.0))
@@ -3296,6 +3669,7 @@ fn cube_and_crosshair(
             None => arc_ui::paint_crosshair(ui, *rect, colors, pointer),
         }
     }
+    home.is_some()
 }
 
 /// Hands the frame's size, camera, highlight and overlay to the viewport; failures become
@@ -3695,6 +4069,10 @@ fn command_panel(
 pub struct CommandLinePanel;
 
 impl Panel for CommandLinePanel {
+    fn needs_document(&self) -> bool {
+        false
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the controlled line, then the shell's own"
@@ -3864,6 +4242,28 @@ const SETTINGS_SEARCH: Message = Message {
 const SETTINGS_RESET: Message = Message {
     message_id: "app-settings-reset",
 };
+/// The sections of the settings panel and the first words of the keys each takes; the last one
+/// takes the rest, the product's own settings.
+const SETTINGS_SECTIONS: [(Message, &[&str]); 3] = [
+    (
+        Message {
+            message_id: "app-settings-section-interface",
+        },
+        &["ui"],
+    ),
+    (
+        Message {
+            message_id: "app-settings-section-files",
+        },
+        &["log", "recent"],
+    ),
+    (
+        Message {
+            message_id: "app-settings-section-product",
+        },
+        &[],
+    ),
+];
 const LOG_EMPTY: Message = Message {
     message_id: "app-log-empty",
 };
@@ -3915,7 +4315,11 @@ impl SettingsPanel {
         localize: &dyn Localize,
         actions: &mut Vec<Action>,
     ) {
+        let start = ui.cursor().left();
         let label = ui.label(row.key);
+        // The values of all rows start at the same place.
+        let row_height = tokens(ui).metrics.row_height;
+        ui.add_space((start + row_height * 9.0 - ui.cursor().left()).max(0.0));
         let mut edit = |value: Option<SettingValue>| {
             actions.push(Action::Setting {
                 key: row.key.to_owned(),
@@ -3973,22 +4377,42 @@ impl SettingsPanel {
 }
 
 impl Panel for SettingsPanel {
+    fn needs_document(&self) -> bool {
+        false
+    }
+
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
-        let search = ui.label(SETTINGS_SEARCH.text(cx.localize));
-        ui.text_edit_singleline(&mut self.query)
-            .labelled_by(search.id);
+        let search = SETTINGS_SEARCH.text(cx.localize);
+        arc_ui::controls::search_field(ui, &mut self.query, &search);
         let store = cx.app.settings();
         let query = self.query.trim().to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("arc-app-settings-rows")
             .show(ui, |ui| {
-                for row in settings_editor::rows(store) {
+                let section = |key: &str| {
+                    let word = key.split('.').next().unwrap_or(key);
+                    SETTINGS_SECTIONS
+                        .iter()
+                        .position(|(_, words)| words.contains(&word))
+                        .unwrap_or(SETTINGS_SECTIONS.len() - 1)
+                };
+                let mut rows = settings_editor::rows(store);
+                rows.sort_by_key(|row| section(row.key));
+                let mut last = None;
+                for row in rows {
                     let description = arc_ui::resolve(cx.localize, row.message_id, &[]);
                     if !query.is_empty()
                         && !row.key.contains(&query)
                         && !description.to_lowercase().contains(&query)
                     {
                         continue;
+                    }
+                    let at = section(row.key);
+                    if last != Some(at) {
+                        last = Some(at);
+                        if let Some((title, _)) = SETTINGS_SECTIONS.get(at) {
+                            arc_ui::controls::section_header(ui, &title.text(cx.localize), None);
+                        }
                     }
                     let Some(setting) = store.registry().get(row.key) else {
                         continue;
@@ -4014,6 +4438,10 @@ impl Panel for SettingsPanel {
 pub struct LogPanel;
 
 impl Panel for LogPanel {
+    fn needs_document(&self) -> bool {
+        false
+    }
+
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let Some(ring) = cx.log.filter(|r| !r.is_empty()) else {
             ui.label(LOG_EMPTY.text(cx.localize));

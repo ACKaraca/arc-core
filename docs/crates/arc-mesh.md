@@ -315,6 +315,9 @@ angle between their normals, with one reversed if they run the edge the same way
 threshold (an angle equal to the threshold is not sharp; a threshold outside [0, π] fails with
 `mesh.crease.invalid`). A box has 12 sharp edges for any threshold below π/2 and none at or
 above it. Triangles degenerate at the linear tolerance are ignored.
+`features::outline_edges` gives the same edges as vertex pairs for display, without the seams of
+touching bodies in one mesh: along each line the faces of all bodies are taken together, faces
+that lie on each other cancel, and a stretch where one flat face is left is no edge.
 
 ### Simplification
 

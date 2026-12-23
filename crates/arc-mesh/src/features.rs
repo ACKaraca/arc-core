@@ -4,6 +4,9 @@
 //! for normals or texture seams gives the same edges as the welded mesh. Triangles that are
 //! degenerate at the linear tolerance have no normal and are ignored.
 
+use std::collections::HashMap;
+
+use arc_base::math::{Point3, Vector3};
 use arc_base::{Error, Limits, Result, Tolerance};
 
 use crate::TriMesh;
@@ -100,6 +103,214 @@ pub fn feature_edges(
         }
     }
     Ok(out)
+}
+
+/// The most edges of one line that are compared; more are given as they are.
+const MAX_COLLINEAR: usize = 64;
+
+/// A face at an edge: its normal, and the direction in it away from the edge.
+#[derive(Debug, Clone, Copy)]
+struct Side {
+    normal: Vector3,
+    inward: Vector3,
+}
+
+/// An edge along its line, from `from` to `to`, with the vertices there and its faces.
+struct Run {
+    from: f64,
+    to: f64,
+    ends: [u32; 2],
+    sides: Vec<Side>,
+}
+
+/// The edges of `mesh` to draw, as vertex pairs in increasing order: the boundary, sharp and
+/// non-manifold edges of [`feature_edges`], without the seams of bodies that touch.
+///
+/// A mesh may hold several closed bodies that share faces or parts of faces, such as a wall raised
+/// in bands. Where edges lie on one line, the faces at each stretch of it are taken together: two
+/// faces of touching bodies that lie on each other cancel out, and what is left is no edge when it
+/// is one flat face. An edge may therefore be given in parts; every part ends at vertices.
+///
+/// # Errors
+///
+/// As [`feature_edges`].
+pub fn outline_edges(
+    mesh: &TriMesh,
+    threshold: f64,
+    tolerance: &Tolerance,
+    limits: &Limits,
+) -> Result<Vec<[u32; 2]>> {
+    let found = feature_edges(mesh, threshold, tolerance, limits)?;
+    let mut out = Vec::new();
+    // Edges by the line they lie on, rounded: its direction and its point nearest the origin of
+    // the mesh. Lines that round apart are not compared, which leaves a seam and loses no edge.
+    let origin = mesh.positions.first().map_or_else(Point3::origin, |p| *p);
+    let mut lines: HashMap<[i64; 6], (Vector3, Vec<[u32; 2]>)> = HashMap::new();
+    for e in found
+        .boundary
+        .iter()
+        .chain(&found.sharp)
+        .chain(&found.non_manifold)
+    {
+        let [a, b] = e.vertices.map(|v| mesh.positions.get(v as usize));
+        let (Some(a), Some(b)) = (a, b) else { continue };
+        let along = b - a;
+        let length = along.norm();
+        if !length.is_finite() || length <= tolerance.linear {
+            out.push(e.vertices);
+            continue;
+        }
+        let mut d = along / length;
+        if [d.x, d.y, d.z]
+            .into_iter()
+            .find(|c| c.abs() > 1e-9)
+            .is_some_and(|c| c < 0.0)
+        {
+            d = -d;
+        }
+        let r = a - origin;
+        let foot = r - d * r.dot(&d);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a rounded key; a cast of a larger value saturates"
+        )]
+        let key = [d.x, d.y, d.z, foot.x, foot.y, foot.z].map(|c| (c * 1e5).round() as i64);
+        lines
+            .entry(key)
+            .or_insert_with(|| (d, Vec::new()))
+            .1
+            .push(e.vertices);
+    }
+    if lines.values().all(|(_, edges)| edges.len() < 2) && found.non_manifold.is_empty() {
+        out.extend(lines.into_values().flat_map(|(_, edges)| edges));
+        out.sort_unstable();
+        return Ok(out);
+    }
+    let sides = sides_of(mesh, tolerance);
+    for (direction, edges) in lines.into_values() {
+        let compared = edges.len() > 1 || edges.iter().any(|e| sides_at(&sides, *e).len() > 2);
+        if !compared || edges.len() > MAX_COLLINEAR {
+            out.extend(edges);
+            continue;
+        }
+        let at = |v: u32| {
+            mesh.positions
+                .get(v as usize)
+                .map_or(0.0, |p| (p - origin).dot(&direction))
+        };
+        let runs: Vec<Run> = edges
+            .iter()
+            .map(|&[a, b]| {
+                let (ta, tb) = (at(a), at(b));
+                let (from, to, ends) = if ta <= tb {
+                    (ta, tb, [a, b])
+                } else {
+                    (tb, ta, [b, a])
+                };
+                Run {
+                    from,
+                    to,
+                    ends,
+                    sides: sides_at(&sides, [a, b]).to_vec(),
+                }
+            })
+            .collect();
+        stretches(&runs, threshold, tolerance.linear, &mut out);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// The faces at every edge of the welded mesh, by its end vertices.
+fn sides_of(mesh: &TriMesh, tolerance: &Tolerance) -> HashMap<[u32; 2], Vec<Side>> {
+    let canon = exact_canon(&mesh.positions);
+    let mut out: HashMap<[u32; 2], Vec<Side>> = HashMap::new();
+    for &t in &mesh.triangles {
+        let Some(face) = normals::face(&mesh.positions, t, tolerance.linear) else {
+            continue;
+        };
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let (Some(&a), Some(&b)) = (t.get(i), t.get(j)) else {
+                continue;
+            };
+            let (Some(pa), Some(pb)) = (
+                mesh.positions.get(a as usize),
+                mesh.positions.get(b as usize),
+            ) else {
+                continue;
+            };
+            let (ca, cb) = (get(&canon, a as usize), get(&canon, b as usize));
+            let inward = face.normal.cross(&(pb - pa));
+            out.entry([ca.min(cb), ca.max(cb)]).or_default().push(Side {
+                normal: face.normal,
+                inward: inward / inward.norm().max(f64::MIN_POSITIVE),
+            });
+        }
+    }
+    out
+}
+
+fn sides_at(sides: &HashMap<[u32; 2], Vec<Side>>, [a, b]: [u32; 2]) -> &[Side] {
+    sides.get(&[a.min(b), a.max(b)]).map_or(&[], Vec::as_slice)
+}
+
+/// Adds the stretches of the line of `runs` that are edges.
+fn stretches(runs: &[Run], threshold: f64, linear: f64, out: &mut Vec<[u32; 2]>) {
+    let mut cuts: Vec<(f64, u32)> = runs
+        .iter()
+        .flat_map(|r| [(r.from, r.ends[0]), (r.to, r.ends[1])])
+        .collect();
+    cuts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    cuts.dedup_by(|b, a| b.0 - a.0 <= linear);
+    let mut open: Option<[u32; 2]> = None;
+    for pair in cuts.windows(2) {
+        let [(from, a), (to, b)] = *pair else {
+            continue;
+        };
+        let middle = f64::midpoint(from, to);
+        let mut left: Vec<Side> = runs
+            .iter()
+            .filter(|r| r.from < middle && middle < r.to)
+            .flat_map(|r| r.sides.iter().copied())
+            .collect();
+        let drawn = !left.is_empty() && {
+            cancel(&mut left);
+            is_edge(&left, threshold)
+        };
+        if drawn {
+            open = Some(open.map_or([a, b], |[start, _]| [start, b]));
+        } else {
+            out.extend(open.take());
+        }
+    }
+    out.extend(open);
+}
+
+/// Removes the pairs of faces that lie on each other and look opposite ways.
+fn cancel(sides: &mut Vec<Side>) {
+    let mut i = 0;
+    while let Some(&a) = sides.get(i) {
+        let other = sides.iter().skip(i + 1).position(|b| {
+            a.normal.dot(&b.normal) < -0.999_999 && a.inward.dot(&b.inward) > 0.999_999
+        });
+        if let Some(k) = other {
+            sides.swap_remove(i + 1 + k);
+            sides.swap_remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Whether the faces left at a stretch make an edge: none do when they are gone or when two of
+/// them go on flat.
+fn is_edge(sides: &[Side], threshold: f64) -> bool {
+    match sides {
+        [] => false,
+        [a, b] => a.inward.dot(&b.inward) > 0.0 || angle_between(&a.normal, &b.normal) > threshold,
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -222,5 +433,42 @@ mod tests {
                 .code(),
             "mesh.tolerance.invalid"
         );
+    }
+
+    /// `parts` as one mesh of several bodies.
+    fn together(parts: &[TriMesh]) -> TriMesh {
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for p in parts {
+            let first = u32::try_from(positions.len()).unwrap();
+            positions.extend_from_slice(p.positions());
+            triangles.extend(p.triangles().iter().map(|t| t.map(|v| v + first)));
+        }
+        TriMesh::new(positions, triangles, &LIMITS).unwrap()
+    }
+
+    #[test]
+    fn touching_bodies_have_no_seam_and_keep_the_edge_where_only_one_is() {
+        let edges = |m: &TriMesh| outline_edges(m, 0.5, &TOL, &LIMITS).unwrap();
+        let block = |lo, hi| crate::boolean::tests::cuboid(lo, hi);
+        assert_eq!(edges(&cube()).len(), 12);
+        // Two blocks on each other are one block, whose upright edges come in two parts each.
+        let low = block([0.0, 0.0, 0.0], [4.0, 1.0, 1.0]);
+        let high = block([0.0, 0.0, 1.0], [4.0, 1.0, 2.0]);
+        let whole = together(&[low.clone(), high]);
+        let at_seam = |m: &TriMesh| -> Vec<(f64, f64)> {
+            edges(m)
+                .into_iter()
+                .map(|e| e.map(|v| m.positions()[v as usize]))
+                .filter(|[a, b]| a.z == 1.0 && b.z == 1.0 && a.y == 0.0 && b.y == 0.0)
+                .map(|[a, b]| (a.x.min(b.x), a.x.max(b.x)))
+                .collect()
+        };
+        assert_eq!(edges(&whole).len(), 12);
+        assert_eq!(at_seam(&whole), []);
+        // A block over a part of the long one: the seam goes, the rest of the edge stays.
+        let part = together(&[low, block([1.0, 0.0, 1.0], [2.5, 1.0, 2.0])]);
+        let mut seam = at_seam(&part);
+        seam.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(seam, [(0.0, 1.0), (2.5, 4.0)]);
     }
 }

@@ -116,6 +116,9 @@ app-setting-ui-scale = Kullanıcı arayüzünün yüzde olarak boyutu, 75 ile 30
 
 app-settings-search = Ayarlarda ara
 app-settings-reset = Sıfırla
+app-settings-section-interface = Arayüz
+app-settings-section-files = Dosyalar ve günlük
+app-settings-section-product = Ürün
 
 app-log-empty = Henüz günlük kaydı yok.
 
@@ -140,3 +143,22 @@ app-file-closed = { $name } kapatıldı
 app-file-closed-new = Belge kapatıldı.
 app-file-kept-open = Belge, kaydedilmemiş değişiklikleri olduğu için kapatılmadı.
 app-tab-close = Bu belgeyi kapat
+app-status-working = Çizim hazırlanıyor…
+app-status-keys = Enter: onayla, Esc: vazgeç
+app-ribbon-fold = Araçları gizle (Ctrl+F1)
+app-ribbon-unfold = Araçları göster (Ctrl+F1)
+
+app-start-recent = Son belgeler
+app-start-recent-none = Son belge yok
+app-start-recent-none-hint = Açtığınız veya kaydettiğiniz belgeler burada listelenir. Pencereye dosya da bırakabilirsiniz.
+app-start-pin = Üste sabitle
+app-start-unpin = Sabitlemeyi kaldır
+app-start-forget = Listeden çıkar
+app-start-missing = Dosya bulunamadı
+app-start-modified-now = Az önce
+app-start-modified-minutes = { $count } dakika önce
+app-start-modified-hours = { $count } saat önce
+app-start-modified-days = { $count ->
+    [one] Dün
+   *[other] { $count } gün önce
+}

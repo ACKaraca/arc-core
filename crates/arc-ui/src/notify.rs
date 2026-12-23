@@ -8,12 +8,13 @@
 use std::collections::VecDeque;
 
 use arc_base::error::Value;
-use egui::{Button, ProgressBar, Ui};
+use egui::{Align, Layout, ProgressBar, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::command::Intent;
 use crate::text::{Localize, Message, messages, resolve};
-use crate::theme::Colors;
+use crate::theme::{Colors, tokens};
+use crate::{controls, fonts};
 
 pub use arc_command::PROGRESS_DELAY_MILLIS;
 
@@ -159,25 +160,47 @@ impl Notifications {
     ) -> Option<Intent> {
         let mut intent = None;
         let mut dismissed = Vec::new();
+        let t = tokens(ui);
+        let m = &t.metrics;
         for n in self.active() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(n.severity.color(colors), n.severity.name().text(localize));
-                    ui.label(resolve(localize, &n.message, &n.args));
-                    for action in &n.actions {
-                        if ui.button(resolve(localize, &action.label, &[])).clicked() {
-                            intent = Some(action.intent.clone());
+            let color = n.severity.color(colors);
+            let shown = egui::Frame::new()
+                .fill(colors.surface_raised)
+                .stroke(controls::hairline(&t))
+                .corner_radius(m.radius_control)
+                .inner_margin(egui::Margin::symmetric(
+                    egui::Margin::from(m.margin * 1.5).left,
+                    egui::Margin::from(m.spacing).top,
+                ))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        // The close mark keeps the end of the first line, however the text wraps.
+                        let width = ui.available_width() - m.row_height - m.margin;
+                        let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
+                        ui.allocate_ui_with_layout(vec2(width, m.row_height), row, |ui| {
+                            ui.set_min_width(width);
+                            let severity = n.severity.name().text(localize);
+                            ui.label(fonts::title(severity).color(color));
+                            ui.label(resolve(localize, &n.message, &n.args));
+                            for action in &n.actions {
+                                if ui.button(resolve(localize, &action.label, &[])).clicked() {
+                                    intent = Some(action.intent.clone());
+                                    dismissed.push(n.id);
+                                }
+                            }
+                        });
+                        let dismiss = messages::NOTIFICATION_DISMISS.text(localize);
+                        if controls::close_button(ui, &dismiss).clicked() {
                             dismissed.push(n.id);
                         }
-                    }
-                    if ui
-                        .add(Button::new(messages::NOTIFICATION_DISMISS.text(localize)))
-                        .clicked()
-                    {
-                        dismissed.push(n.id);
-                    }
+                    });
                 });
-            });
+            // The severity also colors the edge at the start, for a glance.
+            let edge = shown
+                .response
+                .rect
+                .with_max_x(shown.response.rect.left() + m.indicator);
+            ui.painter().rect_filled(edge, 0.0, color);
         }
         for id in dismissed {
             self.dismiss(id);
@@ -245,16 +268,22 @@ impl Progress {
         // The cancel button is placed first, from the right, so the bar takes the rest of the
         // width instead of pushing the button out of the row.
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let cancelled = view.show_cancel
                     && ui
                         .button(messages::PROGRESS_CANCEL.text(localize))
                         .clicked();
                 let bar = match view.fraction {
-                    Some(f) => ProgressBar::new(f).show_percentage(),
+                    Some(f) => ProgressBar::new(f),
                     None => ProgressBar::new(0.0).animate(ui.style().animation_time > 0.0),
                 };
-                ui.add(bar);
+                let c = tokens(ui).colors;
+                // The track needs to show on a white panel too.
+                ui.visuals_mut().extreme_bg_color = c.control_hover;
+                ui.add(
+                    bar.fill(c.accent)
+                        .desired_height(ui.spacing().scroll.bar_width),
+                );
                 cancelled
             })
             .inner

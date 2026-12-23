@@ -9,7 +9,7 @@ struct View {
     light: vec4<f32>,
     // width, height, paper factor, line smoothing.
     viewport: vec4<f32>,
-    // x: 1 lit, 0 unlit; y: face opacity; z: 1 when edges use `edge_color`; w: pick tolerance.
+    // x: 0 unlit, 1 headlight, 2 soft light; y: face opacity; z: 1 when edges use `edge_color`; w: pick tolerance.
     shading: vec4<f32>,
     edge_color: vec4<f32>,
     // The tint color; alpha is the tint strength.
@@ -19,7 +19,7 @@ struct View {
     background: vec4<f32>,
     paper: vec4<f32>,
     // x: 1 when lineweights are displayed; y: pixels per item unit at clip w = 1; z: 1 for a
-    // perspective view.
+    // perspective view; w: the ink of drawings (0 as authored, 1 on dark, 2 on light).
     draft: vec4<f32>,
     // Section: x plane count, y 1 when the box clips, z 1 when caps are drawn, w 1 when the caps
     // are hatched.
@@ -128,6 +128,22 @@ fn transform(in: VertexIn) -> VertexOut {
     return out;
 }
 
+// The color of a drawing's line, adapted to the background: the lightness (in display values) is
+// turned over on a light one, and on both a gain keeps the middle tones away from the strongest.
+fn ink(color: vec4<f32>, kind: f32) -> vec4<f32> {
+    if (kind < 0.5) {
+        return color;
+    }
+    let c = pow(max(color.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let lightness = 0.5 * (max(c.r, max(c.g, c.b)) + min(c.r, min(c.g, c.b)));
+    let light = kind > 1.5;
+    let t = select(lightness, 1.0 - lightness, light);
+    let k = select(1.8, 0.35, light);
+    let target_lightness = t / (t + k * (1.0 - t));
+    let adapted = clamp(c + vec3<f32>(target_lightness - lightness), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(pow(adapted, vec3<f32>(2.2)), color.a);
+}
+
 // Whether a fragment at `relative` is removed by the section planes or box.
 fn clipped(relative: vec3<f32>) -> bool {
     let count = u32(view.section.x);
@@ -150,23 +166,40 @@ fn vs_main(in: VertexIn) -> VertexOut {
     // edge allowance so that coplanar lines drawn over them win on every backend: mesh and line
     // positions are computed by different shaders and need not agree to the last bit. Fills of
     // drawings are moved back by half of it (lines win, masks stay behind), and glyphs of
-    // outline text toward the eye by all of it, so text wins over the fills it lies on.
-    if ((in.misc.y & (PAINT_BACKGROUND | PAINT_PAPER)) != 0u) {
+    // outline text toward the eye by all of it, so text wins over the fills it lies on. Ground
+    // is moved back like a mask, so what lies on it in the same plane wins.
+    if ((in.misc.y & (PAINT_BACKGROUND | PAINT_PAPER | GROUND)) != 0u) {
         out.clip.z = out.clip.z / EDGE_DEPTH_SCALE;
     } else if ((in.misc.y & DRAFT_FILL) != 0u) {
         out.clip.z = out.clip.z / FILL_DEPTH_SCALE;
     } else if ((in.misc.y & DRAFT_TEXT) != 0u) {
         out.clip.z = min(out.clip.z * EDGE_DEPTH_SCALE, out.clip.w);
     }
+    // Fills of drawings only turn over: on dark they are already quieter than the lines.
+    if ((in.misc.y & DRAFT_TEXT) != 0u
+        || ((in.misc.y & DRAFT_FILL) != 0u && view.draft.w > 1.5)) {
+        out.color = ink(out.color, view.draft.w);
+    }
     return out;
+}
+
+// The depth of an edge: moved toward the eye by the relative allowance and by one and a half
+// pixels of the image, so a face at a slant, whose depth changes from pixel to pixel, does not cut
+// its own edge into dots. Never in front of the near plane.
+fn edge_depth(clip: vec4<f32>) -> f32 {
+    let pixel = 1.5 / max(view.draft.y, 1e-6);
+    // Reversed-Z: nearer is greater. The depth is linear in the distance for a parallel view and
+    // its inverse in perspective.
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let near = select(clip.z + length(along) * pixel, clip.z * (1.0 + pixel), view.draft.z > 0.5);
+    return min(max(clip.z * EDGE_DEPTH_SCALE, near), clip.w);
 }
 
 @vertex
 fn vs_edge(in: VertexIn) -> VertexOut {
     var out = transform(in);
     out.instance = in.instance;
-    // Reversed-Z: nearer is greater; never in front of the near plane.
-    out.clip.z = min(out.clip.z * EDGE_DEPTH_SCALE, out.clip.w);
+    out.clip.z = edge_depth(out.clip);
     return out;
 }
 
@@ -202,13 +235,30 @@ fn vs_silhouette(in: SilhouetteIn) -> VertexOut {
     let c1 = vec3<f32>(in.row0.y, in.row1.y, in.row2.y);
     let c2 = vec3<f32>(in.row0.z, in.row1.z, in.row2.z);
     out.other = in.other.x * cross(c1, c2) + in.other.y * cross(c2, c0) + in.other.z * cross(c0, c1);
-    out.clip.z = min(out.clip.z * EDGE_DEPTH_SCALE, out.clip.w);
+    out.clip.z = edge_depth(out.clip);
     return out;
 }
 
-// The headlight model with two-sided Lambert shading plus an ambient term; shading modes set
-// whether it is lit and the face opacity.
+// The soft light: sky from above, a key light over the viewer's left shoulder, a little from the
+// eye. Each face of a corner gets its own tone, the darkest about two thirds of the lightest.
+fn soft(normal: vec3<f32>) -> f32 {
+    let eye = view.light.xyz;
+    let n = select(normal, -normal, dot(normal, eye) < 0.0);
+    // Toward the viewer's right, level; seen from straight above, along x.
+    let across = vec3<f32>(-eye.y, eye.x, 0.0);
+    let reach = length(across);
+    let right = select(vec3<f32>(1.0, 0.0, 0.0), across / max(reach, 1e-6), reach > 1e-3);
+    let key = normalize(0.55 * eye - 0.6 * right + vec3<f32>(0.0, 0.0, 0.75));
+    let sky = 0.5 + 0.5 * n.z;
+    return 0.46 + 0.2 * sky + 0.14 * dot(n, eye) + 0.28 * max(dot(n, key), 0.0);
+}
+
+// The headlight model with two-sided Lambert shading plus an ambient term, or the soft light;
+// shading modes set whether it is lit and the face opacity.
 fn shade(base: vec4<f32>, normal: vec3<f32>) -> vec4<f32> {
+    if (view.shading.x > 1.5) {
+        return vec4<f32>(min(base.rgb * soft(normal), vec3<f32>(1.0)), base.a * view.shading.y);
+    }
     let lambert = abs(dot(normal, view.light.xyz));
     let ambient = view.light.w;
     let lit = base.rgb * (ambient + (1.0 - ambient) * lambert);
@@ -225,6 +275,8 @@ const PAINT_PAPER: u32 = 2u;
 // Bit 2 marks a fill of a drawing and bit 3 a glyph of outline text; they only move the depth.
 const DRAFT_FILL: u32 = 4u;
 const DRAFT_TEXT: u32 = 8u;
+// Bit 5 marks ground that coplanar faces lie on.
+const GROUND: u32 = 32u;
 
 // The face color: the section cap color for a back face of a closed solid that the section
 // cut open, otherwise the shaded color. `faded` selects the pass of faces with an override

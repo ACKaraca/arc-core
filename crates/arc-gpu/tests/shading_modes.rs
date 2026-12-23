@@ -14,8 +14,10 @@ mod support;
 
 use arc_base::Color;
 use arc_base::math::Point3;
+use arc_gpu::draft::{DRAFT_FILL, GROUND};
 use arc_gpu::{
-    Image, MeshInstance, MeshItem, RenderItem, RenderSettings, Scene, ShadingMode, WriteCounters,
+    Image, Ink, Lighting, LineItem, LinePath, LineStyle, LineWidth, MeshInstance, MeshItem,
+    RenderItem, RenderSettings, Scene, ShadingMode, WriteCounters,
 };
 use support::{ids, linear, setup, square, top_view};
 
@@ -185,4 +187,130 @@ fn edges_are_uploaded_once_with_the_geometry() {
         .unwrap();
     // 12 triangles (36 indices) and the cube's 12 feature edges (24 indices).
     assert_eq!(scene.pending_writes().index, (36 + 24) * 4);
+}
+
+/// Renders squares of side 20 around the origin, one object each in the order given, and a wide
+/// line of 80 % gray above them, and returns the pixels at the center and on the line.
+fn center_and_line(instances: &[MeshInstance], settings: &RenderSettings) -> [[u8; 4]; 2] {
+    let (_, mut scene, mut renderer) = setup();
+    let geometry = scene.add_geometry(&square(), &Point3::origin()).unwrap();
+    let id = ids(instances.len() + 1);
+    let mut updates: Vec<_> = instances
+        .iter()
+        .zip(&id)
+        .map(|(instance, id)| {
+            let mesh = MeshItem {
+                geometry,
+                origin: Point3::origin(),
+                instances: vec![*instance],
+            };
+            (*id, vec![RenderItem::Mesh(mesh)])
+        })
+        .collect();
+    let line = LineItem {
+        origin: Point3::origin(),
+        paths: vec![LinePath {
+            points: vec![[-20.0, 25.0, 0.0], [20.0, 25.0, 0.0]],
+            closed: false,
+        }],
+        style: LineStyle::round(LineWidth::Screen(6.0)),
+        color: Color::new(0.8, 0.8, 0.8, 1.0),
+    };
+    updates.push((*id.last().unwrap(), vec![RenderItem::Lines(line)]));
+    scene.update(updates).unwrap();
+    let frame = top_view(Point3::origin(), f64::from(SIZE));
+    let image = renderer
+        .render_to_image(&mut scene, &frame, SIZE, SIZE, settings)
+        .unwrap();
+    [
+        image.pixel(48, 48).unwrap(),
+        image.pixel(48, 48 - 25).unwrap(),
+    ]
+}
+
+#[test]
+fn soft_light_keeps_a_tilted_face_lighter_than_the_headlight() {
+    let gray = Color::new(0.5, 0.5, 0.5, 1.0);
+    let tilted = [square_at(Point3::origin(), 10.0, 75.0, gray)];
+    let [head, _] = center_and_line(&tilted, &RenderSettings::DEFAULT);
+    let soft = RenderSettings {
+        lighting: Lighting::Soft,
+        ..RenderSettings::DEFAULT
+    };
+    let [soft, _] = center_and_line(&tilted, &soft);
+    let facing = [square_at(Point3::origin(), 10.0, 0.0, gray)];
+    let [full, _] = center_and_line(&facing, &RenderSettings::DEFAULT);
+    assert!(head[0] < soft[0] && soft[0] < full[0], "{head:?} {soft:?}");
+}
+
+#[test]
+fn ink_on_light_turns_drawings_over_and_leaves_the_faces_of_the_model() {
+    let white = square_at(Point3::origin(), 10.0, 0.0, Color::WHITE);
+    let mut fill = white;
+    fill.flags = DRAFT_FILL;
+    let light = RenderSettings {
+        ink: Ink::OnLight,
+        ..RenderSettings::DEFAULT
+    };
+    let [face, line] = center_and_line(&[white], &light);
+    assert_eq!(face, [255; 4]);
+    assert!(line[0] < 90, "a light line is dark on light: {line:?}");
+    let [filled, _] = center_and_line(&[fill], &light);
+    assert_eq!(filled, BLACK);
+    let [filled, line] = center_and_line(&[fill], &RenderSettings::DEFAULT);
+    assert!(filled[0] == 255 && line[0] > 200, "{filled:?} {line:?}");
+}
+
+#[test]
+fn a_face_in_the_plane_of_the_ground_shows_over_it() {
+    let red = square_at(Point3::origin(), 10.0, 0.0, Color::new(1.0, 0.0, 0.0, 1.0));
+    let mut ground = square_at(Point3::origin(), 20.0, 0.0, Color::new(0.0, 1.0, 0.0, 1.0));
+    ground.flags = GROUND;
+    for order in [[ground, red], [red, ground]] {
+        let [center, _] = center_and_line(&order, &RenderSettings::DEFAULT);
+        assert_eq!(center, RED);
+    }
+}
+
+/// Red pixels of a field of ten by ten squares, side by side, each of side `2 · scale`.
+fn red_of_a_field(scale: f32, mode: ShadingMode) -> usize {
+    let (_, mut scene, mut renderer) = setup();
+    let geometry = scene.add_geometry(&square(), &Point3::origin()).unwrap();
+    let step = f64::from(scale) * 2.0;
+    let instances = (0..100)
+        .map(|i| {
+            let at = Point3::new(f64::from(i % 10) * step, f64::from(i / 10) * step, 0.0);
+            square_at(at, scale, 0.0, Color::new(1.0, 0.0, 0.0, 1.0))
+        })
+        .collect();
+    let mesh = MeshItem {
+        geometry,
+        origin: Point3::origin(),
+        instances,
+    };
+    scene
+        .update(vec![(ids(1)[0], vec![RenderItem::Mesh(mesh)])])
+        .unwrap();
+    let settings = RenderSettings {
+        mode,
+        ..RenderSettings::DEFAULT
+    };
+    let frame = top_view(Point3::origin(), f64::from(SIZE));
+    let image = renderer
+        .render_to_image(&mut scene, &frame, SIZE, SIZE, &settings)
+        .unwrap();
+    (0..SIZE * SIZE)
+        .filter(|i| image.pixel(i % SIZE, i / SIZE) == Some(RED))
+        .count()
+}
+
+#[test]
+fn edges_closer_than_the_pixels_leave_a_lit_face_its_color() {
+    let lit = ShadingMode::ShadedWithEdges;
+    // Sides of 1.4 pixels: edges on every pixel would hide the whole field of 14 by 14.
+    assert!(red_of_a_field(0.7, lit) > 150);
+    // Sides of 4 pixels keep their edges.
+    assert!(red_of_a_field(2.0, lit) < 1400);
+    // Edges alone are all a wireframe has.
+    assert!(red_of_a_field(0.7, ShadingMode::Wireframe) > 0);
 }

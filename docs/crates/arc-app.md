@@ -983,8 +983,8 @@ needs no window:
 
 - Each frame drops input events with non-finite positions, deltas or factors, or with
   magnitudes above 10^6 points (egui sums wheel deltas, which overflows from finite input),
-  resolves the key bindings and takes the native menu's intents, draws the egui menu bar (unless a native menu
-  bar shows the menu), the toolbar, the document tab strip and the dock with the product's panels, then carries out what the panels
+  resolves the key bindings and takes the native menu's intents, draws the title row, the
+  command tabs or the toolbar, the status bar and the dock with the product's panels, then carries out what the panels
   asked for, in order.
 - A key is handled once. The keymap takes the key presses its bindings match (a completed
   binding or a stroke of a pending chord) out of the frame's events before any widget sees them,
@@ -993,29 +993,50 @@ needs no window:
   strokes without Ctrl, Alt or Command are the field's and no binding takes them (a product can
   bind Delete without a rename deleting objects). The command line handles Ctrl+Z, Ctrl+Y and
   Ctrl+Shift+Z whenever no text field has the focus, so a product needs no binding for them.
+- The title row holds the menu bar (unless a native one shows it), the quick access buttons and the
+  document tabs, one per open document with its name, a mark while it has unsaved changes and a
+  close control; the tabs scroll sideways when they do not fit, and a middle click closes one.
 - Command tabs (`ShellConfig::command_tabs`) replace the flat toolbar strip when given. A row of
-  tab labels (real, keyboard-reachable tabs, each padded 12 points either side, highlighted on
-  hover, outlined while focused, the current one reported as selected to assistive technology)
-  sits under the menu bar: the current tab has an accent underline, a double click on it folds the panel away or back (kept per window), and
-  picking another tab while folded expands it. Below the row a fixed-height panel lays the
-  current tab's groups out left to right in a horizontal scroll area, without wrapping, with a thin
-  scroll bar that shows whenever the groups are wider than the window. The vertical wheel over the
-  panel scrolls it sideways (the setting is local to the panel, so the viewport and vertical scroll
-  areas keep the wheel). The panel is as high as one group (72 points of items, a gap and the label)
-  plus the bar's track, which is kept when the bar is not shown, so the content below does not move
-  when the tab changes or the window is resized across the width of the groups: each
-  group draws its items, its label centered underneath in the muted text color, and a thin
-  separator divides groups. `ToolItem::IconButton` is large (a 32 point icon above a label of up
-  to two lines, 64 points wide) or small (a 16 point icon beside the label; consecutive small
-  buttons stack three to a column); `Choice` and `ZoomExtents` draw as in the flat strip; `ZoomExtentsIcon` is the zoom-extents
-  request drawn like an `IconButton` (large or small). A
+  tab labels (real, keyboard-reachable tabs, the current one reported as selected to assistive
+  technology and underlined with the accent) sits under the title row. A double click on the
+  current tab, Ctrl+F1 or the button at the end of the row folds the panel away or back (kept per
+  window), and picking a tab while folded expands it. Below the row a fixed-height panel lays the
+  current tab's groups out left to right in a horizontal scroll area, without wrapping. While
+  there are more groups beyond an end, an arrow stands there and scrolls them; the vertical wheel
+  over the panel scrolls it sideways too (the setting is local to the panel, so the viewport and
+  vertical scroll areas keep the wheel). The panel has the same height for every tab: three small
+  tools, or a large one with a label of two lines, and the group's label centered underneath in
+  the muted text color; a hairline separates groups. All sizes come from the metric tokens, so
+  they follow the density and the UI scale. `ToolItem::IconButton` is large (the large icon above
+  its label, as wide as the longest word needs) or small (the small icon beside the label;
+  consecutive small buttons stack three to a column and are equally wide); `Choice` and
+  `ZoomExtents` draw as in the flat strip; `ZoomExtentsIcon` is the zoom-extents request drawn
+  like an `IconButton` (large or small). While a command asks for something, the button that
+  submits it is active: subtle accent fill, accent icon and a line below. A
   contextual tab (`CommandTab::context`, a probe of the application and the active document
   tab) is shown only while the probe is true, in the accent color; it becomes current when it
   appears and the tab chosen before returns when it goes. Labels and hints are message
   identifiers like `ToolItem::Button`, and a click submits the item's `line`.
-- `ShellConfig::quick_access` items draw as icon-only buttons in the menu bar row after the
-  menus, with the label and hint as the tooltip. `ShellConfig::status_text` returns strings
-  drawn right-aligned in the status bar, separated by dividers, after the toggles.
+- `ShellConfig::quick_access` items draw as icon-only buttons in the title row after the
+  menus, with the label and hint as the tooltip.
+- The status bar shows the cursor coordinates (a pale placeholder while the pointer is outside a
+  view), the toggles (a lamp, filled while the mode is on), the name of the running command with its
+  keys, a note while a drawing takes longer than 0.3 s to prepare, and at the end the items of
+  `ShellConfig::status_text`, separated by hairlines. An item with `StatusItem::choices` is a button
+  that opens them as a list; choosing one carries out its intent.
+- The shell gives each panel a margin; a panel that draws up to its edges (`Panel::flush`), as the
+  viewport does, gets none. `Panel::title` replaces the registered title in the panel's tab while
+  the panel shows something with a name of its own.
+- While no document is open the start screen stands in for the command tabs and the dock: the
+  product's name (`ShellConfig::start_title`) and version, New and Open with their key bindings, the
+  product's own entries (`ShellConfig::start_items`, each creates a document and carries out an
+  intent on it), and the twelve most recent documents with folder and time of the last change (read
+  on a thread of its own), to open, pin or take off the list. The panels that need no document
+  (`Panel::needs_document`: the command line, the settings and the log) stay below it. An
+  application that starts without a file starts here; `Startup::problems` are the errors its window
+  tells first.
+- An edit lock or another state of the document (`Tab::banners`) shows as a strip under the command
+  tabs, with an icon and at most one action.
 - Product icons (`ShellConfig::icons`, name and SVG source) join the starter set in one atlas,
   built at the scale's pixel edge and rebuilt when the scale changes. A name that is unknown, or
   an atlas that failed to build (logged once), shows the label as text. Products check their set
@@ -1123,7 +1144,8 @@ needs no window:
   lists `Application::recovery_offers()` in the recovery prompt (sessions without records are
   discarded, not listed); a failure to list is an error
   notification.
-- Notifications (`arc_ui::Notifications`) are drawn at the top of the main window.
+- Notifications (`arc_ui::Notifications`) float over the top of the main window's dock or start
+  screen and move nothing.
 - The recovery prompt is a modal over the main window while sessions are listed. Each entry
   shows its file name (or "untitled") and record count, with recover, compare and discard; an
   entry that cannot be read offers discard only. Compare shows what `Application::compare`
@@ -1202,9 +1224,10 @@ needs no window:
   the window-state file under the window's identifier, else the tree's rectangle) and closes
   the windows of trees that are gone; each secondary window has its own surface, egui state,
   renderer and textures, and closing it docks its panels back. Dropped files reach the frame
-  through `egui-winit`. The text font is
-  loaded at start from a short list of system font files (DejaVu Sans, Noto Sans or Liberation
-  Sans on Linux, Segoe UI or Arial on Windows, Helvetica or Arial on macOS), at most 32 MiB.
+  through `egui-winit`. The text fonts are the ones `arc-ui` bundles; behind them, for the
+  characters they lack, one font is loaded at start from a short list of system font files
+  (DejaVu Sans, Noto Sans or Liberation Sans on Linux, Segoe UI or Arial on Windows, Helvetica
+  or Arial on macOS), at most 32 MiB.
 
 ### What runs where
 
@@ -1231,9 +1254,8 @@ needs no window:
 
 - No native menu bar on Windows: `muda` attaches one only through an `unsafe` function, which
   the workspace lints forbid outside the FFI crates. Windows shows the egui menu bar.
-- No bundled font: egui's fonts are under a license outside the allowlist. Without one of the
-  listed system fonts, text shows as boxes; a font under an allowed license, or a font
-  lookup crate, would remove this.
+- egui's own fonts stay off: they are under a license outside the allowlist. Without one of the
+  listed system fonts, a character the bundled fonts lack shows as a box.
 - The egui clipboard integration and Wayland window title text are off: each brings dependency
   trees not reviewed for this change.
 - The AccessKit platform adapter (`egui-winit` feature `accesskit`, screen readers) is off. It

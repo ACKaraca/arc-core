@@ -34,7 +34,7 @@ use arc_base::Result;
 use arc_base::error::Value;
 use arc_base::math::{Point3, Vector3};
 use arc_geom::view::ViewFrame;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, TextStyle, Ui, WidgetInfo};
+use egui::{Align2, FontId, Pos2, Rect, Sense, Shape, Stroke, TextStyle, Ui, WidgetInfo};
 
 use crate::text::{Localize, Message, messages, resolve};
 use crate::theme::Colors;
@@ -70,6 +70,9 @@ impl CubeTarget {
         let valid = direction.iter().all(|c| (-1..=1).contains(c)) && direction != [0; 3];
         valid.then_some(Self(direction))
     }
+
+    /// The corner the home control looks from: the front, the right and the top in sight.
+    pub const HOME: Self = Self([1, -1, 1]);
 
     /// All 26 targets: faces first, then edges, then corners.
     #[must_use]
@@ -375,8 +378,57 @@ pub struct CubeOutput {
     pub intent: Option<ViewIntent>,
     /// The movement of the pointer in points, while the cube is dragged: x right, y down.
     pub drag: Option<[f32; 2]>,
-    /// The pointer is over the cube.
+    /// The pointer is over the cube or its home control.
     pub over: bool,
+    /// The home control was activated: the caller shows the whole model from [`CubeTarget::HOME`].
+    pub home: bool,
+}
+
+/// The home control beside the top left corner of the cube at `cube`: it is drawn while the pointer
+/// is over the cube or over it, or while it has the keyboard focus.
+fn home(ui: &Ui, cube: Rect, input: &ViewCubeInput<'_>, out: &mut CubeOutput) {
+    let t = crate::theme::tokens(ui);
+    let side = t.metrics.row_height;
+    if cube.left() - side < ui.clip_rect().left() {
+        return;
+    }
+    let rect = Rect::from_min_size(
+        Pos2::new(cube.left() - side, cube.top()),
+        egui::vec2(side, side),
+    );
+    let id = ui.make_persistent_id("arc-view-cube-home");
+    let response = ui.interact(rect, id, Sense::click());
+    let name = messages::VIEW_HOME.text(input.localize);
+    response
+        .widget_info(|| WidgetInfo::labeled(egui::accesskit::Role::Button, true, name.as_str()));
+    out.home = response.clicked();
+    let hovered = response.hovered();
+    if !(out.over || hovered || response.has_focus()) {
+        return;
+    }
+    out.over |= hovered;
+    let c = input.colors;
+    let painter = ui.painter();
+    if hovered {
+        painter.rect_filled(rect, t.metrics.radius_control, c.control_hover);
+    }
+    // A house: the roof over an open box.
+    let r = t.metrics.icon * 0.4;
+    let at = |x: f32, y: f32| rect.center() + egui::vec2(x, y) * r;
+    let stroke = Stroke::new(
+        t.metrics.stroke * 1.25,
+        if hovered { c.text } else { c.text_muted },
+    );
+    painter.line(vec![at(-1.0, 0.0), at(0.0, -0.9), at(1.0, 0.0)], stroke);
+    painter.line(
+        vec![at(-0.7, -0.1), at(-0.7, 0.9), at(0.7, 0.9), at(0.7, -0.1)],
+        stroke,
+    );
+    crate::controls::focus_ring(painter, &response, rect, &t);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        response.on_hover_text(name);
+    }
 }
 
 /// The view cube widget.
@@ -421,7 +473,9 @@ impl ViewCube {
     ) -> CubeOutput {
         let rect = Self::rect(viewport, input.size);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        self.show(&mut child, rect, input)
+        let mut out = self.show(&mut child, rect, input);
+        home(ui, rect, input, &mut out);
+        out
     }
 
     #[allow(
@@ -466,7 +520,7 @@ impl ViewCube {
                 .text_styles
                 .get(&TextStyle::Small)
                 .map_or(11.0, |f| f.size),
-            egui::FontFamily::Proportional,
+            crate::fonts::semibold(),
         );
         for axis in 0..3 {
             for sign in [-1_i8, 1] {
@@ -478,12 +532,16 @@ impl ViewCube {
                 }
                 let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                     .map(|(u, v)| to_screen(project(input.frame, face_point(axis, sign, u, v))));
-                let hovered = hover.is_some_and(|h| h.axis == axis && h.sign == sign);
-                let fill = if hovered { c.control_hover } else { c.control };
+                // Lit from above: the faces read as a solid without an outline of their own.
+                let fill = match axis {
+                    0 => c.control_active,
+                    1 => c.control,
+                    _ => c.control_hover,
+                };
                 painter.add(Shape::convex_polygon(
                     corners.to_vec(),
                     fill,
-                    Stroke::new(1.0, c.border),
+                    Stroke::new(1.0, c.border.gamma_multiply(0.6)),
                 ));
                 if facing >= LABEL_FACING {
                     let mut dir = [0_i8; 3];
@@ -504,8 +562,8 @@ impl ViewCube {
             let points = region(input.frame, h).map(to_screen).to_vec();
             painter.add(Shape::convex_polygon(
                 points,
-                Color32::TRANSPARENT,
-                Stroke::new(2.0, c.accent),
+                c.accent.gamma_multiply(0.3),
+                Stroke::new(1.0, c.accent),
             ));
         }
 
@@ -550,7 +608,12 @@ impl ViewCube {
         } else if over {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
-        CubeOutput { intent, drag, over }
+        CubeOutput {
+            intent,
+            drag,
+            over,
+            home: false,
+        }
     }
 }
 

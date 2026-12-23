@@ -5,6 +5,8 @@
 //!
 //! - theme tokens, the four shipped themes, contrast checks and reduced motion (CORE-UI-021,
 //!   CORE-UI-028, [`theme`]);
+//! - the bundled interface fonts ([`fonts`]);
+//! - the style of controls and the pieces widgets share ([`controls`]);
 //! - density and UI scale as token transforms (CORE-UI-022, [`theme`]);
 //! - project-drawn vector icons rasterized into an atlas and recolored by tokens (CORE-UI-023,
 //!   [`icons`]);
@@ -39,12 +41,14 @@
 
 pub mod command;
 pub mod command_line;
+pub mod controls;
 pub mod diagnostics;
 pub mod dock;
 pub mod dynamic_input;
 pub mod error;
 #[cfg(feature = "viewport")]
 mod fill;
+pub mod fonts;
 #[cfg(feature = "viewport")]
 pub mod gesture;
 #[cfg(feature = "viewport")]
@@ -78,7 +82,7 @@ pub use command_line::{
     CommandLineView, History, LineAction, LineCommands, LineContext, LineStatus, prompt_text,
 };
 pub use diagnostics::{DiagnosticsFilter, DiagnosticsPanel, filter_in};
-pub use dock::{Axis, Dock, DockArea, DockLayout, Floating, Side, Target, flat_tab};
+pub use dock::{Axis, Dock, DockArea, DockLayout, Floating, Side, Target, flat_tab, tab_width};
 pub use dynamic_input::{DynamicEvent, DynamicField, DynamicInput, Relative, show_fields};
 pub use error::codes;
 #[cfg(feature = "viewport")]

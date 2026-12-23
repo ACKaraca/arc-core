@@ -258,6 +258,7 @@ fn start() -> Result<(), String> {
             recent: recent_path,
         }),
         os_locales,
+        problems: Vec::new(),
         log_dir: Some(dir.join("logs")),
         instance,
         automation_dir: run.map(|run| run.join("automation")),

@@ -71,6 +71,9 @@ app-setting-ui-scale = The size of the user interface in percent, from 75 to 300
 
 app-settings-search = Search settings
 app-settings-reset = Reset
+app-settings-section-interface = Interface
+app-settings-section-files = Files and log
+app-settings-section-product = Product
 
 app-log-empty = No log records yet.
 
@@ -138,3 +141,28 @@ app-file-closed = Closed { $name }
 app-file-closed-new = Closed the document.
 app-file-kept-open = The document was not closed because it has unsaved changes.
 app-tab-close = Close this document
+app-status-working = Preparing the drawing…
+app-status-keys = Enter: accept, Esc: cancel
+app-ribbon-fold = Hide the tools (Ctrl+F1)
+app-ribbon-unfold = Show the tools (Ctrl+F1)
+
+app-start-recent = Recent documents
+app-start-recent-none = No recent documents
+app-start-recent-none-hint = Documents you open or save are listed here. You can also drop a file on the window.
+app-start-pin = Pin to the top
+app-start-unpin = Unpin
+app-start-forget = Take off the list
+app-start-missing = File not found
+app-start-modified-now = Just now
+app-start-modified-minutes = { $count ->
+    [one] { $count } minute ago
+   *[other] { $count } minutes ago
+}
+app-start-modified-hours = { $count ->
+    [one] { $count } hour ago
+   *[other] { $count } hours ago
+}
+app-start-modified-days = { $count ->
+    [one] Yesterday
+   *[other] { $count } days ago
+}

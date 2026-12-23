@@ -924,7 +924,7 @@ fn assemble(pool: &Pool, triangles: Vec<[u32; 3]>, limits: &Limits) -> Result<Tr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::measure::volume;
 

@@ -37,7 +37,7 @@ use std::ops::Range;
 use arc_base::error::Value;
 use arc_base::{Error, Result};
 use egui::{
-    CursorIcon, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, Pos2, Rect, Role, Sense,
+    CursorIcon, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, Rect, Role, Sense, Stroke,
     StrokeKind, TextEdit, TextStyle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
@@ -45,6 +45,8 @@ use crate::command::Intent;
 use crate::error::codes;
 use crate::table_model::{self, MAX_SORT_KEYS};
 use crate::text::{Direction, Localize, Message, messages, resolve};
+use crate::theme::tokens;
+use crate::{controls, fonts};
 
 /// The most columns shown; the columns beyond are not drawn.
 pub const MAX_COLUMNS: usize = 256;
@@ -790,23 +792,41 @@ impl TableView {
             }
             self.reorder_by_drag(ui, g, index, &response);
 
+            let t = tokens(ui);
             let painter = ui.painter().with_clip_rect(visible);
-            painter.rect_filled(cell, 0.0, ui.visuals().widgets.inactive.weak_bg_fill);
-            painter.text(
-                text_point(cell, g.rtl, cell.center().y),
-                self.text_align(g),
-                shown,
-                TextStyle::Body.resolve(ui.style()),
-                ui.visuals().strong_text_color(),
-            );
+            if response.hovered() && info.sortable {
+                painter.rect_filled(cell, 0.0, t.colors.hover);
+            }
+            let mut text = cell.shrink2(vec2(t.metrics.padding_x, 0.0));
+            if let Some((_, key)) = key {
+                // The direction stands at the logical end, so names stay aligned with their cells.
+                let side = t.metrics.icon;
+                let (mark, rest) = if g.rtl {
+                    text.split_left_right_at_x(text.left() + side)
+                } else {
+                    let (rest, mark) = text.split_left_right_at_x(text.right() - side);
+                    (mark, rest)
+                };
+                text = rest;
+                let up = key.direction == SortDirection::Ascending;
+                controls::sort_mark(&painter, mark, up, t.colors.accent);
+            }
+            let font = FontId::new(t.metrics.text_body, fonts::semibold());
+            let galley = controls::elided(&painter, shown, font, t.colors.text, text.width());
+            controls::text_at_start(&painter, text, galley, g.rtl);
+            // A short hairline at the end shows where a column can be resized.
+            let x = if g.rtl { cell.left() } else { cell.right() } - t.metrics.stroke * 0.5;
+            let tick = cell.shrink2(vec2(0.0, cell.height() * 0.25));
+            painter.vline(x, tick.y_range(), controls::hairline(&t));
             self.resize_grip(ui, g, at, index, cell, id);
         }
+        controls::line_below(ui.painter(), g.header, &tokens(ui));
         self.draw_drop_line(ui, g);
         intent
     }
 
-    /// The accessible name and the shown text of a header: the name, then the sort direction
-    /// arrow and, with several keys, the key's position. When `position` is given, the name also
+    /// The accessible name, which states the sort, and the shown text of a header: the name and,
+    /// with several keys, the key's position. When `position` is given, the name also
     /// states the column's place in the drawn order.
     fn header_texts(
         &self,
@@ -847,19 +867,10 @@ impl TableView {
             }
             None => name.to_owned(),
         };
+        // The direction itself is a drawn mark; with several keys the rank follows the name.
         let shown = match key {
-            Some((rank, key)) => {
-                let arrow = match key.direction {
-                    SortDirection::Ascending => "▲",
-                    SortDirection::Descending => "▼",
-                };
-                if self.sort.len() > 1 {
-                    format!("{name} {arrow} {}", rank + 1)
-                } else {
-                    format!("{name} {arrow}")
-                }
-            }
-            None => name.to_owned(),
+            Some((rank, _)) if self.sort.len() > 1 => format!("{name} {}", rank + 1),
+            _ => name.to_owned(),
         };
         if let Some((at, count)) = position {
             spoken = resolve(
@@ -919,6 +930,9 @@ impl TableView {
         }
         if handle.hovered() || handle.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            let t = tokens(ui);
+            let line = Stroke::new(t.metrics.indicator, t.colors.accent);
+            ui.painter().vline(end_x, g.header.y_range(), line);
         }
     }
 
@@ -928,22 +942,14 @@ impl TableView {
         if let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
             && self.reorder.is_some()
         {
-            let stroke = ui.visuals().selection.stroke;
+            let t = tokens(ui);
+            let stroke = Stroke::new(t.metrics.indicator, t.colors.accent);
             let from = pos2(pointer.x, g.header.top());
             ui.painter()
                 .line_segment([from, pos2(pointer.x, g.body.bottom())], stroke);
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.reorder = None;
-        }
-    }
-
-    /// The alignment of cell text: from the logical start.
-    fn text_align(&self, g: &Geometry) -> egui::Align2 {
-        if g.rtl {
-            Direction::RightToLeft.start_align()
-        } else {
-            Direction::LeftToRight.start_align()
         }
     }
 
@@ -965,7 +971,12 @@ impl TableView {
         let font: FontId = TextStyle::Body.resolve(ui.style());
         let selection = self.selection();
         let cursor = self.cursor;
-        let visuals = ui.visuals().clone();
+        let t = tokens(ui);
+        let focused = ui.memory(|m| m.has_focus(id));
+        // The row under the pointer, unless something floats over the table.
+        let pointer = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|_| self.editing.is_none() && ui.rect_contains_pointer(g.body));
         let mut clicked = None;
         let mut double = None;
         for row in window.clone() {
@@ -974,6 +985,12 @@ impl TableView {
             if y + g.row_height < g.body.top() || y > g.body.bottom() {
                 continue;
             }
+            let band = Rect::from_x_y_ranges(g.body.x_range(), y..=y + g.row_height);
+            let painter = ui.painter().with_clip_rect(g.body);
+            if pointer.is_some_and(|p| band.y_range().contains(p.y)) {
+                painter.rect_filled(band, 0.0, t.colors.hover);
+            }
+            controls::line_below(&painter, band, &t);
             for at in (0..g.frozen).chain(scroll.clone()) {
                 let text = if at < g.frozen {
                     cell_text(&frozen_cells, line, at)
@@ -1001,25 +1018,34 @@ impl TableView {
                 }
                 let painter = ui.painter().with_clip_rect(visible);
                 if selection.as_ref().is_some_and(|s| s.contains(target)) {
-                    painter.rect_filled(cell, 0.0, visuals.selection.bg_fill);
+                    painter.rect_filled(cell, 0.0, t.colors.accent_subtle);
                 }
                 let shown: String = text.chars().take(MAX_CELL_CHARS).collect();
-                painter.text(
-                    text_point(cell, g.rtl, cell.center().y),
-                    self.text_align(g),
-                    shown,
-                    font.clone(),
-                    visuals.text_color(),
-                );
+                let area = cell.shrink2(vec2(t.metrics.padding_x, 0.0));
+                let galley =
+                    controls::elided(&painter, shown, font.clone(), t.colors.text, area.width());
+                controls::text_at_start(&painter, area, galley, g.rtl);
                 if cursor == Some(target) {
-                    painter.rect_stroke(
-                        cell.shrink(1.0),
-                        0.0,
-                        visuals.selection.stroke,
-                        StrokeKind::Inside,
-                    );
+                    // The cursor cell is outlined; the ring is strong while the table has the keys.
+                    let stroke = if focused {
+                        Stroke::new(t.metrics.focus_stroke, t.colors.focus)
+                    } else {
+                        Stroke::new(t.metrics.stroke, t.colors.accent)
+                    };
+                    painter.rect_stroke(cell, 0.0, stroke, StrokeKind::Inside);
                 }
             }
+        }
+        if g.frozen > 0 && g.scroll_width > 0.0 {
+            // Frozen columns end at a stronger line than the rows have.
+            let x = if g.rtl {
+                g.body.right() - g.frozen_width
+            } else {
+                g.body.left() + g.frozen_width
+            };
+            let line = Stroke::new(t.metrics.stroke, t.colors.border);
+            ui.painter()
+                .vline(x, g.header.top()..=g.body.bottom(), line);
         }
         if let Some(cell) = clicked {
             let extend = ui.input(|i| i.modifiers.shift);
@@ -1130,8 +1156,17 @@ impl TableView {
     /// Draws the vertical scroll bar at the right edge and the horizontal one at the bottom, and
     /// moves the view when they are clicked or dragged.
     fn scrollbars(&mut self, ui: &mut Ui, g: &Geometry, id: Id, localize: &dyn Localize) {
-        let track_color = ui.visuals().widgets.inactive.weak_bg_fill;
-        let thumb_color = ui.visuals().widgets.inactive.bg_fill;
+        // Bars without a track, like the scroll bars of every other list.
+        let t = tokens(ui);
+        let thumb = |response: &egui::Response, rect: Rect| {
+            let hot = response.hovered() || response.dragged();
+            let color = if hot {
+                t.colors.border
+            } else {
+                t.colors.control_hover
+            };
+            (rect.shrink(BAR_WIDTH * 0.2), BAR_WIDTH, color)
+        };
         let rect = g.rect;
 
         // Vertical: the track is the height of the body.
@@ -1151,14 +1186,14 @@ impl TableView {
             self.scroll_offset = 0.0;
             self.settle(g);
         }
-        ui.painter().rect_filled(vtrack, 0.0, track_color);
         if g.rows > g.rows_fit() {
             let shown = to_f32(g.rows_fit()) / to_f32(g.rows);
             let length = thumb_length(vtrack.height(), shown);
             let position = ratio_of(self.scroll_row, max_row);
             let top = vtrack.top() + position * (vtrack.height() - length);
-            let thumb = Rect::from_min_size(pos2(vtrack.left(), top), vec2(vtrack.width(), length));
-            ui.painter().rect_filled(thumb, 0.0, thumb_color);
+            let bar = Rect::from_min_size(pos2(vtrack.left(), top), vec2(vtrack.width(), length));
+            let (bar, radius, color) = thumb(&response, bar);
+            ui.painter().rect_filled(bar, radius, color);
         }
 
         // Horizontal: the track is the width of the body, and the thumb starts at the logical
@@ -1179,16 +1214,15 @@ impl TableView {
             let ratio = if g.rtl { 1.0 - ratio } else { ratio };
             self.scroll_x = clamp_offset(ratio * max_x, max_x);
         }
-        ui.painter().rect_filled(htrack, 0.0, track_color);
         if max_x > 0.0 {
             let shown = g.scroll_width / g.scrollable_width().max(1.0);
             let length = thumb_length(htrack.width(), shown);
             let position = self.scroll_x / max_x;
             let position = if g.rtl { 1.0 - position } else { position };
             let left = htrack.left() + position * (htrack.width() - length);
-            let thumb =
-                Rect::from_min_size(pos2(left, htrack.top()), vec2(length, htrack.height()));
-            ui.painter().rect_filled(thumb, 0.0, thumb_color);
+            let bar = Rect::from_min_size(pos2(left, htrack.top()), vec2(length, htrack.height()));
+            let (bar, radius, color) = thumb(&response, bar);
+            ui.painter().rect_filled(bar, radius, color);
         }
     }
 
@@ -1480,16 +1514,6 @@ fn fetch(source: &dyn TableSource, rows: Range<usize>, columns: &[usize]) -> Vec
         }
     }
     lines
-}
-
-/// The point where a cell's text starts: inside the left edge, or the right edge in a
-/// right-to-left layout, at height `y`.
-fn text_point(cell: Rect, rtl: bool, y: f32) -> Pos2 {
-    if rtl {
-        pos2(cell.right() - 6.0, y)
-    } else {
-        pos2(cell.left() + 6.0, y)
-    }
 }
 
 /// Removes the navigation key presses from the input, in order, and returns them with whether

@@ -279,6 +279,8 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         overlays: None,
         work_plane: None,
         initial_view: None,
+        start_title: Some(TITLE.message_id.into()),
+        start_items: Vec::new(),
         seed,
     })
 }

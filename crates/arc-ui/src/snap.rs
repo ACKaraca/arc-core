@@ -8,6 +8,7 @@
 use egui::{Color32, FontId, Pos2, Shape, Stroke, Ui, Vec2, pos2, vec2};
 
 use crate::text::{Localize, Message, messages, resolve};
+use crate::theme::tokens;
 
 /// The most tracking segments drawn in one frame.
 pub const MAX_TRACKING: usize = 16;
@@ -135,7 +136,8 @@ pub fn paint(ui: &Ui, localize: &dyn Localize, snap: Option<&Snap>, tracking: &[
         return;
     };
     let painter = ui.painter();
-    let stroke = ui.visuals().selection.stroke;
+    let t = tokens(ui);
+    let stroke = Stroke::new(t.metrics.focus_stroke, t.colors.viewport_preselection);
     for segment in tracking.iter().take(MAX_TRACKING) {
         for (from, to) in fade_pieces(*segment, snap.position) {
             let strength =
@@ -147,12 +149,12 @@ pub fn paint(ui: &Ui, localize: &dyn Localize, snap: Option<&Snap>, tracking: &[
 
     let name = resolve(localize, snap.kind.message().message_id, &[]);
     let font: FontId = egui::TextStyle::Small.resolve(ui.style());
-    let galley = painter.layout_no_wrap(name, font, stroke.color);
+    let galley = painter.layout_no_wrap(name, font, t.colors.text);
     let at = snap.position + vec2(MARKER_RADIUS + 4.0, -MARKER_RADIUS - 4.0);
     let size: Vec2 = galley.size() + vec2(8.0, 4.0);
     let rect = egui::Rect::from_min_size(pos2(at.x, at.y - size.y), size);
-    painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
-    painter.galley(rect.min + vec2(4.0, 2.0), galley, stroke.color);
+    painter.rect_filled(rect, t.metrics.radius_control, t.colors.surface_raised);
+    painter.galley(rect.min + vec2(4.0, 2.0), galley, t.colors.text);
 }
 
 /// The strength of a tracking line `distance` screen points from the snapped point: the full
