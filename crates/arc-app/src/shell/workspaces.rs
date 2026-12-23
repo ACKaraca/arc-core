@@ -7,10 +7,10 @@ use std::path::Path;
 use arc_base::Result;
 use arc_ui::egui::{self, Ui};
 use arc_ui::theme::tokens;
-use arc_ui::{DockLayout, Localize, Message, Workspace, Workspaces};
+use arc_ui::{DockLayout, Localize, MAX_NAME_CHARS, Message, Workspace, Workspaces};
 use toml::{Table, Value};
 
-use crate::settings_file;
+use crate::{codes, settings_file};
 
 /// The name of the built-in workspace, which the menu shows translated.
 pub const DEFAULT_WORKSPACE: &str = "Default";
@@ -47,6 +47,9 @@ const NAME: Message = Message {
 };
 const TEXT: Message = Message {
     message_id: "app-workspace-text",
+};
+const ASK_DELETE: Message = Message {
+    message_id: "app-workspace-ask-delete",
 };
 const OK: Message = Message {
     message_id: "app-workspace-ok",
@@ -89,6 +92,8 @@ pub enum Question {
     Rename,
     /// The text of [`WorkspaceAction::Import`].
     Import,
+    /// Whether [`WorkspaceAction::Delete`] is meant.
+    Delete,
 }
 
 /// What the View menu lists.
@@ -100,6 +105,8 @@ pub struct WorkspaceRows {
     pub active: String,
     /// The active one is the user's own, so it can be renamed and deleted.
     pub own: bool,
+    /// The arrangement on screen differs from the active one as saved; a dot shows it.
+    pub changed: bool,
 }
 
 /// Draws the workspaces submenu.
@@ -109,14 +116,25 @@ pub(super) fn menu(
     localize: &dyn Localize,
 ) -> Option<WorkspaceAction> {
     let mut chosen = None;
-    ui.menu_button(MENU.text(localize), |ui| {
+    let dot = |label: String, shown: bool| {
+        if shown {
+            format!("{label} \u{2022}")
+        } else {
+            label
+        }
+    };
+    ui.menu_button(dot(MENU.text(localize), rows.changed), |ui| {
         for name in &rows.names {
             let label = if name == DEFAULT_WORKSPACE {
                 DEFAULT.text(localize)
             } else {
                 name.clone()
             };
-            if ui.radio(*name == rows.active, label).clicked() {
+            let active = *name == rows.active;
+            if ui
+                .radio(active, dot(label, active && rows.changed))
+                .clicked()
+            {
                 chosen = Some(WorkspaceAction::Switch(name.clone()));
             }
         }
@@ -125,7 +143,7 @@ pub(super) fn menu(
             (SAVE, WorkspaceAction::Save, true),
             (SAVE_AS, WorkspaceAction::Ask(Question::SaveAs), true),
             (RENAME, WorkspaceAction::Ask(Question::Rename), rows.own),
-            (DELETE, WorkspaceAction::Delete, rows.own),
+            (DELETE, WorkspaceAction::Ask(Question::Delete), rows.own),
             (RESET, WorkspaceAction::Reset, true),
             (EXPORT, WorkspaceAction::Export, true),
             (IMPORT, WorkspaceAction::Ask(Question::Import), true),
@@ -156,19 +174,25 @@ pub(super) fn dialog(
         .show(ui.ctx(), |ui| {
             let m = tokens(ui).metrics;
             ui.set_width(m.row_height * 16.0);
-            let (label, field) = match question {
-                Question::Import => (TEXT, egui::TextEdit::multiline(text).desired_rows(8)),
-                _ => (NAME, egui::TextEdit::singleline(text)),
-            };
-            let label = ui.label(label.text(localize));
-            let response = ui.add(field.desired_width(f32::INFINITY));
-            let response = response.labelled_by(label.id);
-            if ui.memory(|memory| memory.focused().is_none()) {
-                response.request_focus();
+            let mut enter = false;
+            if question == Question::Delete {
+                ui.label(ASK_DELETE.text(localize));
+                ui.strong(text.as_str());
+            } else {
+                let (label, field) = match question {
+                    Question::Import => (TEXT, egui::TextEdit::multiline(text).desired_rows(8)),
+                    _ => (NAME, egui::TextEdit::singleline(text)),
+                };
+                let label = ui.label(label.text(localize));
+                let response = ui.add(field.desired_width(f32::INFINITY));
+                let response = response.labelled_by(label.id);
+                if ui.memory(|memory| memory.focused().is_none()) {
+                    response.request_focus();
+                }
+                enter = question != Question::Import
+                    && response.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
             }
-            let enter = question != Question::Import
-                && response.lost_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.add_space(m.margin);
             ui.horizontal(|ui| {
                 if ui.button(OK.text(localize)).clicked() || enter {
@@ -177,6 +201,7 @@ pub(super) fn dialog(
                         Question::SaveAs => WorkspaceAction::SaveAs(typed),
                         Question::Rename => WorkspaceAction::Rename(typed),
                         Question::Import => WorkspaceAction::Import(typed),
+                        Question::Delete => WorkspaceAction::Delete,
                     });
                 }
                 if ui.button(CANCEL.text(localize)).clicked() {
@@ -199,6 +224,25 @@ pub(super) struct Loaded {
     pub(super) unread: Vec<String>,
     /// Why the file or an entry of it could not be used.
     pub(super) problems: Vec<arc_base::Error>,
+    /// The file could not be read: it must not be written over.
+    pub(super) unreadable: bool,
+}
+
+/// `name`, or with the first number that makes it one no workspace has.
+pub(super) fn free_name(all: &Workspaces, name: &str) -> String {
+    if all.get(name).is_none() {
+        return name.to_owned();
+    }
+    // More numbers than there can be workspaces.
+    (2..200)
+        .map(|n| {
+            let suffix = format!(" {n}");
+            let keep = MAX_NAME_CHARS.saturating_sub(suffix.len());
+            let head: String = name.chars().take(keep).collect();
+            format!("{}{suffix}", head.trim_end())
+        })
+        .find(|n| all.get(n).is_none())
+        .unwrap_or_default()
 }
 
 /// Reads the file at `path` into `all`, which holds the built-in workspaces. A file that is not
@@ -206,13 +250,15 @@ pub(super) struct Loaded {
 pub(super) fn load(path: &Path, mut all: Workspaces) -> Loaded {
     let mut problems = Vec::new();
     let mut unread = Vec::new();
+    let mut unreadable = false;
     let table = match settings_file::load(path) {
         Ok(loaded) => {
             problems.extend(loaded.set_aside.map(|a| a.problem));
             loaded.table
         }
         Err(e) => {
-            problems.push(e);
+            unreadable = true;
+            problems.push(arc_base::Error::new(codes::WORKSPACE_UNREADABLE).with_source(e));
             Table::new()
         }
     };
@@ -235,6 +281,7 @@ pub(super) fn load(path: &Path, mut all: Workspaces) -> Loaded {
         current: current.map(|w| w.layout().clone()),
         unread,
         problems,
+        unreadable,
     }
 }
 

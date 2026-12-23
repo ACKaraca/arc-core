@@ -58,6 +58,7 @@ impl Localize for Names {
                 "app-workspace-save-as" => "Save As…",
                 "app-workspace-delete" => "Delete",
                 "app-workspace-ok" => "OK",
+                "app-workspace-import" => "Add from Text…",
                 "app-close-save" => "Save",
                 "app-close-discard" => "Discard",
                 "app-close-cancel" => "Cancel",
@@ -2070,7 +2071,77 @@ fn a_workspace_is_saved_and_the_last_arrangement_returns_at_the_next_start() {
     let (mut shell, ctx) = start(&mut app);
     assert_eq!(shell.layout(), &changed);
     assert_eq!(shell.workspaces().unwrap().names(), ["Default", "Narrow"]);
-    choose_workspace_entry(&mut shell, &mut app, &ctx, "Delete");
-    assert_eq!(shell.workspaces().unwrap().names(), ["Default"]);
+
+    // A dot marks an arrangement that differs from the saved one.
+    shell.layout_mut().close("test.viewport").unwrap();
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Narrow \u{2022}");
+    assert_eq!(shell.layout(), &changed);
+
+    // A name in use is refused and stays in the dialog; an import gets a number.
+    let answer = |shell: &mut Shell, app: &mut Application, entry: &str, typed: egui::Event| {
+        choose_workspace_entry(shell, app, &ctx, entry);
+        frame(shell, app, &ctx, vec![typed], Vec::new(), false);
+        // The dialog may have grown with what was typed.
+        frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+        let dialog = frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+        let ok = click(button(&dialog.nodes, "OK"));
+        frame(shell, app, &ctx, ok, Vec::new(), false);
+        frame(shell, app, &ctx, Vec::new(), Vec::new(), false)
+    };
+    let taken = egui::Event::Text("Narrow".into());
+    let run = answer(&mut shell, &mut app, "Save As\u{2026}", taken);
+    assert_eq!(text_input(&run.nodes).value(), Some("Narrow"));
+    let cancel = click(button(&run.nodes, "Cancel"));
+    frame(&mut shell, &mut app, &ctx, cancel, Vec::new(), false);
+    let text = shell.workspaces().unwrap().export("Narrow").unwrap();
+    answer(
+        &mut shell,
+        &mut app,
+        "Add from Text\u{2026}",
+        egui::Event::Paste(text),
+    );
+    assert_eq!(
+        shell.workspaces().unwrap().names(),
+        ["Default", "Narrow", "Narrow 2"]
+    );
+
+    // Delete asks first.
+    let dialog = choose_workspace_entry(&mut shell, &mut app, &ctx, "Delete");
+    assert_eq!(shell.workspaces().unwrap().names().len(), 3);
+    let ok = click(button(&dialog.nodes, "OK"));
+    frame(&mut shell, &mut app, &ctx, ok, Vec::new(), false);
+    assert_eq!(shell.workspaces().unwrap().names(), ["Default", "Narrow"]);
     assert_eq!(shell.layout(), &delivered);
+}
+
+#[test]
+fn a_workspace_file_that_cannot_be_read_is_left_alone() {
+    let dir = TempDir::new("workspaces-unreadable");
+    // A folder where the file belongs: it exists and cannot be read.
+    let kept = dir.0.join("workspaces.toml");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("inside"), "x").unwrap();
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), None);
+    let files = UserFiles {
+        settings: dir.0.join("user.toml"),
+        recent: dir.0.join("recent.toml"),
+    };
+    shell.start(&mut app, Some(files));
+    shell.layout_mut().close("test.line").unwrap();
+    shell.save_recent(&app);
+    assert!(kept.join("inside").is_file());
+}
+
+#[test]
+fn a_floating_window_that_moved_keeps_its_place_in_the_arrangement() {
+    let dir = TempDir::new("window-place");
+    let app = app(&dir.0, false);
+    let mut shell = Shell::new(&app, config(), None);
+    let floated = [1.0, 2.0, 300.0, 200.0];
+    shell.layout_mut().float("test.line", floated).unwrap();
+    let id = shell.windows()[0].id.clone();
+    let moved = [50.0, 60.0, 320.0, 240.0];
+    shell.place_window(&id, moved);
+    assert_eq!(shell.layout().floating()[0].rect, moved);
 }

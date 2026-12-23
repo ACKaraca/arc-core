@@ -119,4 +119,4 @@ pub use viewport::{
     DynamicPanel, ProductInput, ScenePicker, ViewLink, ViewportDisplay, ViewportInput,
     ViewportOutput, ViewportWidget, paint_crosshair,
 };
-pub use workspace::{NamedToolbar, ToolSet, Workspace, Workspaces};
+pub use workspace::{MAX_NAME_CHARS, NamedToolbar, ToolSet, Workspace, Workspaces};

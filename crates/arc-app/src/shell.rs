@@ -70,6 +70,7 @@ use arc_ui::{
 use serde_json::{Map, Value as Json};
 
 use crate::application::{Application, TabId, session_for};
+use crate::codes;
 use crate::commands::{self, SelectMode, SelectParams};
 use crate::locale::Localizer;
 use crate::logging::LogRing;
@@ -822,6 +823,8 @@ pub struct Shell {
     workspaces: Option<Workspaces>,
     /// Entries of the workspace file this version cannot read, written back unchanged.
     unread_workspaces: Vec<String>,
+    /// The workspace file could not be read, so it is not written over.
+    workspaces_unreadable: bool,
     /// The workspace dialog that is open, and what is typed into it.
     asking: Option<(Question, String)>,
     /// The active workspace and arrangement as last written.
@@ -1071,6 +1074,7 @@ impl Shell {
             floated: Vec::new(),
             workspaces,
             unread_workspaces: Vec::new(),
+            workspaces_unreadable: false,
             asking: None,
             kept_arrangement: None,
             workspaces_changed: false,
@@ -1259,6 +1263,7 @@ impl Shell {
             self.prune_layout();
         }
         self.unread_workspaces = loaded.unread;
+        self.workspaces_unreadable = loaded.unreadable;
         let active = loaded.all.active().name().to_owned();
         self.kept_arrangement = Some((active, self.layout.clone()));
         self.workspaces = Some(loaded.all);
@@ -1271,7 +1276,7 @@ impl Shell {
         };
         let state = (all.active().name().to_owned(), self.layout.clone());
         let unchanged = !self.workspaces_changed && self.kept_arrangement.as_ref() == Some(&state);
-        if self.holding || unchanged {
+        if self.holding || self.workspaces_unreadable || unchanged {
             return;
         }
         let path = workspace_file(files);
@@ -1285,19 +1290,28 @@ impl Shell {
     }
 
     fn workspace_action(&mut self, action: WorkspaceAction) -> Result<()> {
+        let asked = self.asking.take();
+        let done = self.apply_workspace(action);
+        // A refused name or text stays in its dialog.
+        if done.is_err() {
+            self.asking = asked;
+        }
+        done
+    }
+
+    fn apply_workspace(&mut self, action: WorkspaceAction) -> Result<()> {
         let Some(all) = &mut self.workspaces else {
             return Ok(());
         };
         let active = all.active().name().to_owned();
         if let WorkspaceAction::Ask(question) = action {
             let text = match question {
-                Question::Rename => active,
+                Question::Rename | Question::Delete => active,
                 Question::SaveAs | Question::Import => String::new(),
             };
             self.asking = Some((question, text));
             return Ok(());
         }
-        self.asking = None;
         // The arrangement as it is now, with the active workspace's toolbars and tool sets.
         let now = |all: &Workspaces, name: &str| {
             let active = all.active();
@@ -1318,11 +1332,17 @@ impl Shell {
                 false
             }
             WorkspaceAction::SaveAs(name) => {
+                if all.get(&name).is_some() {
+                    return Err(Error::new(codes::WORKSPACE_NAME_REFUSED));
+                }
                 all.save(now(all, &name)?)?;
                 all.switch(&name)?;
                 false
             }
             WorkspaceAction::Rename(name) => {
+                if name != active && all.get(&name).is_some() {
+                    return Err(Error::new(codes::WORKSPACE_NAME_REFUSED));
+                }
                 all.rename(&active, &name)?;
                 false
             }
@@ -1342,8 +1362,10 @@ impl Shell {
                 false
             }
             WorkspaceAction::Import(text) => {
+                // Nothing is replaced: a name in use gets a number.
                 let workspace = Workspaces::import(&text)?;
-                let name = workspace.name().to_owned();
+                let name = workspaces::free_name(all, workspace.name());
+                let workspace = workspace.renamed(name.clone())?;
                 all.save(workspace)?;
                 all.switch(&name)?;
                 true
@@ -1353,6 +1375,8 @@ impl Shell {
         if show {
             self.layout = all.active().layout().clone();
             self.prune_layout();
+            // Open windows move to where this arrangement has them.
+            self.floated = self.windows().into_iter().map(|w| w.id).collect();
         }
         self.workspaces_changed = true;
         Ok(())
@@ -1362,6 +1386,19 @@ impl Shell {
     /// placement.
     pub fn take_floated(&mut self) -> Vec<String> {
         std::mem::take(&mut self.floated)
+    }
+
+    /// Records that window `id` now stands at `rect` (screen rectangle in logical points), so
+    /// that the arrangement and the workspaces saved from it keep the place.
+    pub fn place_window(&mut self, id: &str, rect: [f32; 4]) {
+        let windows = self.windows();
+        let Some(at) = windows.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let near = |w: &WindowModel| w.rect.iter().zip(rect).all(|(a, b)| (a - b).abs() < 2.0);
+        if !windows.get(at).is_some_and(near) {
+            self.layout.set_floating_rect(at, rect);
+        }
     }
 
     /// The secondary windows: one per floating dock tree.
@@ -2028,6 +2065,7 @@ impl Shell {
                 names: all.names().into_iter().map(str::to_owned).collect(),
                 active: all.active().name().to_owned(),
                 own: !all.is_builtin(all.active().name()),
+                changed: all.active().layout() != &self.layout,
             })
             .unwrap_or_default();
         let chrome_frame = chrome::ChromeFrame {

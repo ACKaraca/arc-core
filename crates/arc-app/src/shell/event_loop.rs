@@ -375,6 +375,21 @@ impl Handler {
         for w in windows.filter(|w| id.is_none_or(|id| w.window.id() == id)) {
             let position = w.window.outer_position().unwrap_or_default();
             let size = w.window.inner_size();
+            // A minimized window reports a place that is no place.
+            if w.window.is_minimized() == Some(true) {
+                continue;
+            }
+            if w.key != MAIN_WINDOW && !w.window.is_maximized() {
+                let s = w.window.scale_factor();
+                #[allow(clippy::cast_possible_truncation, reason = "screen coordinates")]
+                let rect = [
+                    (f64::from(position.x) / s) as f32,
+                    (f64::from(position.y) / s) as f32,
+                    (f64::from(size.width) / s) as f32,
+                    (f64::from(size.height) / s) as f32,
+                ];
+                self.shell.place_window(&w.key, rect);
+            }
             self.states.save(
                 &list,
                 &w.key,
@@ -400,6 +415,8 @@ impl Handler {
     fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
         for id in self.shell.take_floated() {
             self.states.forget(&id);
+            // An open window that has to move opens again where the layout has it.
+            self.floating.retain(|w| w.key != id);
         }
         let models = self.shell.windows();
         self.floating

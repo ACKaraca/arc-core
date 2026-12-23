@@ -540,6 +540,8 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.window.failed` | `failed_operation` | The event loop or the main window cannot be created |
 | `app.window.surface_failed` | `failed_operation` | The GPU device cannot present to the window (no surface, no surface format) |
 | `app.window.size_refused` | `failed_operation` | The GPU device refused a window size; the window keeps the last size that worked |
+| `app.workspace.unreadable` | `failed_operation` | The workspace file cannot be read; it is not written in this session |
+| `app.workspace.name_refused` | `conflict` | Another workspace has the name |
 
 ## Application model as implemented
 
@@ -1183,14 +1185,20 @@ needs no window:
 ### Workspaces in the shell (CORE-UI-002)
 
 - The View menu's Workspaces submenu lists the built-in workspace (the product's default layout,
-  named `Default` and shown translated) and the user's own, and saves the arrangement into the
-  active one or under a new name, renames, deletes, resets, copies one as export text to the
-  clipboard and adds one from export text. The model is `arc_ui::Workspaces`.
+  named `Default` and shown translated) and the user's own. Update saves the arrangement into the
+  active one, Save As under a new name; it renames, deletes (after asking), resets, copies one as
+  export text to the clipboard and adds one from export text. A name another workspace has is
+  refused in the dialog, and an imported one gets a number, so nothing is replaced unasked. A dot
+  marks the active workspace while the arrangement differs from it. The model is
+  `arc_ui::Workspaces`.
 - With `UserFiles`, `workspaces.toml` beside the settings file keeps the saved workspaces, the
   active name and the current arrangement, each as an export text. It is written when they
   change (not during a drag) and at quit, and read by `Shell::start`, so the last arrangement
   returns. Panels the product no longer registers are closed; an entry this version cannot read
-  is reported and written back unchanged; a damaged file is set aside as a settings file is.
+  is reported and written back unchanged; a damaged file is set aside as a settings file is, and
+  a file that cannot be read is reported once and left as it is for the whole session.
+- A floating window's place is part of the arrangement and of the workspaces saved from it
+  (`Shell::place_window`); switching moves the open windows.
 - A floating window without a saved placement is brought onto a screen before it opens.
 
 ### Floating dock trees as windows (CORE-APP-002, CORE-UI-001)
