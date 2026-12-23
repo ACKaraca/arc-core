@@ -272,17 +272,22 @@ fn a_distance_display_format_shows_and_reads_that_unit() {
     let distance = pass
         .nodes
         .iter()
-        .find(|n| n.value() == Some("2500 mm"))
+        .find(|n| n.value() == Some("2500"))
         .expect("the distance field in millimeters");
     assert_eq!(distance.role(), accesskit::Role::TextInput);
+    assert!(
+        pass.nodes.iter().any(|n| n.value() == Some("mm")),
+        "the unit stands beside the number"
+    );
 
-    // A typed distance is read in the display unit and emitted in meters.
+    // Typing replaces the selected derived value, is read in the display unit and is emitted in
+    // meters.
     let _ = run(
         &ctx,
         &mut input,
         pointer,
         Some(derived),
-        vec![select_all(), egui::Event::Text("3000".into())],
+        vec![egui::Event::Text("3000".into())],
     );
     let (_, result) = run(
         &ctx,

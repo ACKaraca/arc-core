@@ -395,7 +395,7 @@ fn one_property_edit_emits_one_intent_and_invalid_input_none() {
         .nodes
         .iter()
         .map(|(_, n)| n)
-        .find(|n| n.role() == accesskit::Role::TextInput && n.value() == Some("1000 mm"))
+        .find(|n| n.role() == accesskit::Role::TextInput && n.value() == Some("1000"))
         .unwrap();
     assert_eq!(pass.name_of(field), "width");
     let at = center(field);

@@ -179,13 +179,24 @@ impl PropertyModel {
         })
     }
 
+    /// The edit intent for adding `amount` to the value of `row` on every selected object, for
+    /// objects that differ: parameters `objects`, `field` and `change` instead of `value`.
+    #[must_use]
+    pub fn change(&self, command: &str, row: &PropertyRow, amount: &Value) -> Intent {
+        self.intent(command, row, "change", amount)
+    }
+
     /// The edit intent for setting `row` to `value` on every selected object.
     #[must_use]
     pub fn edit(&self, command: &str, row: &PropertyRow, value: &Value) -> Intent {
+        self.intent(command, row, "value", value)
+    }
+
+    fn intent(&self, command: &str, row: &PropertyRow, name: &str, value: &Value) -> Intent {
         Intent::new(command)
             .with("objects", object_list(&self.objects))
             .with("field", row.path.to_string())
-            .with("value", serde_json::to_value(value).unwrap_or_default())
+            .with(name, serde_json::to_value(value).unwrap_or_default())
     }
 }
 
@@ -207,6 +218,10 @@ pub struct GridContext<'a> {
 /// The editing state of the grid's fields.
 #[derive(Debug, Default)]
 pub struct PropertyGrid {
+    /// The selection the inputs belong to.
+    objects: Vec<ObjectId>,
+    /// The amount the last drawn row adds to differing values.
+    change: Option<Value>,
     numbers: BTreeMap<String, QuantityInput>,
     texts: BTreeMap<String, (String, bool)>,
     /// The categories the user folded away, by aspect.
@@ -330,6 +345,11 @@ impl PropertyGrid {
             .iter()
             .flat_map(|c| c.rows.iter().map(|r| r.path.to_string()))
             .collect();
+        // A rejected text belongs to the selection it was typed over.
+        if self.objects != model.objects {
+            self.numbers.retain(|_, input| input.error.is_none());
+            self.objects.clone_from(&model.objects);
+        }
         // Point fields keep one input per axis under `<path>#<axis>`.
         self.numbers
             .retain(|k, _| keys.contains(k.split('#').next().unwrap_or_default()));
@@ -351,6 +371,9 @@ impl PropertyGrid {
             for row in &category.rows {
                 if let Some(value) = self.row(ui, row, context) {
                     intent = Some(model.edit(context.edit_command, row, &value));
+                }
+                if let Some(amount) = self.change.take() {
+                    intent = Some(model.change(context.edit_command, row, &amount));
                 }
             }
         }
@@ -451,14 +474,16 @@ impl PropertyGrid {
                         .vertical(|ui| {
                             input.show(ui, id, &field, value, context.localize, Some(label.id))
                         })
-                        .inner?;
-                    Some(match row.value_type {
+                        .inner;
+                    let typed = |q: Quantity| match row.value_type {
                         // The field accepted only whole numbers within the i64 range checks.
                         #[allow(clippy::cast_possible_truncation, reason = "checked whole number")]
                         ValueType::I64 => Value::I64(q.value() as i64),
                         ValueType::F64 => Value::F64(q.value()),
                         _ => Value::Quantity(q),
-                    })
+                    };
+                    self.change = input.change.take().map(typed);
+                    q.map(typed)
                 }
                 ValueType::Point3 => self.point(ui, &key, id, row, context, label.id),
                 _ => None,

@@ -293,6 +293,22 @@ pub mod messages {
     pub const QUANTITY_SCRUB: Message = Message {
         message_id: "ui-quantity-scrub",
     };
+    /// The accessible name of the mark that sets a value exactly to what is shown.
+    pub const QUANTITY_SET_EXACTLY: Message = Message {
+        message_id: "ui-quantity-set-exactly",
+    };
+    /// The hint of that mark: the stored value and the shown one.
+    pub const QUANTITY_ROUNDED: Message = Message {
+        message_id: "ui-quantity-rounded",
+    };
+    /// After a reading: the value it replaces.
+    pub const QUANTITY_WAS: Message = Message {
+        message_id: "ui-quantity-was",
+    };
+    /// After a reading: the other way to read the typed text.
+    pub const QUANTITY_OR: Message = Message {
+        message_id: "ui-quantity-or",
+    };
     /// A numeric field's value is outside the range, naming the field.
     pub const QUANTITY_RANGE_FIELD: Message = Message {
         message_id: "ui-quantity-out-of-range-field",
@@ -666,6 +682,10 @@ pub(crate) mod tests {
             messages::PROPERTY_MIXED,
             messages::PROPERTY_OVERRIDDEN,
             messages::QUANTITY_SCRUB,
+            messages::QUANTITY_SET_EXACTLY,
+            messages::QUANTITY_ROUNDED,
+            messages::QUANTITY_WAS,
+            messages::QUANTITY_OR,
             messages::QUANTITY_RANGE_FIELD,
             messages::QUANTITY_EXPECTED,
             messages::QUANTITY_EXPECTED_FIELD,

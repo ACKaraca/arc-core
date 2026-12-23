@@ -3771,7 +3771,7 @@ impl Panel for PropertiesPanel {
             localize: cx.localize,
             label: &label,
             units: &units,
-            decimal_separator: '.',
+            decimal_separator: arc_ui::decimal_separator(cx.language),
             edit_command: &self.edit_command,
         };
         if let Some(intent) = view.grid.show(ui, &model, &context) {
