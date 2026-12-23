@@ -1,15 +1,19 @@
 //! Numeric and unit input (CORE-UI-011).
 //!
-//! A [`QuantityField`] reads typed text as an expression with units through `arc-solve`, where a
-//! bare number takes the display unit, and shows values in display units through
-//! [`DisplayFormat`]. Invalid text stays in the field with the error's localized message below
-//! it, and nothing is returned for it, so the value is unchanged. A drag handle next to the
-//! field scrubs the value and returns it once when the drag ends; with the handle focused the
-//! Up and Down keys step it.
+//! A [`QuantityField`] is the one reader of typed values: an expression with units through
+//! `arc-solve`, where a bare number takes the display unit, a comma or a point separates the
+//! decimals, a number that could be grouped thousands is refused and, where a value cannot be
+//! negative, a leading sign changes the current value. [`QuantityInput`] is the field: the number
+//! with its unit beside it, selected on focus, with the reading echoed below while the text is
+//! more than a plain number. A value the shown number rounds is marked and can be set exactly to
+//! what is shown. Invalid text stays in the field with the error's localized message below it,
+//! and nothing is returned for it or for an untouched field. A drag handle next to the field
+//! scrubs the value and returns it once when the drag ends; with the handle focused the Up and
+//! Down keys step it.
 
 use arc_base::error::Value;
-use arc_base::{Dimension, DisplayFormat, Error, Quantity, Result};
-use egui::{CursorIcon, Id, Key, Modifiers, Role, Sense, TextEdit, Ui, WidgetInfo};
+use arc_base::{Dimension, DisplayFormat, Error, Quantity, Result, Tolerance};
+use egui::{CursorIcon, Id, Key, Modifiers, Role, Sense, TextEdit, TextStyle, Ui, WidgetInfo};
 
 use crate::controls;
 use crate::error::codes;
@@ -47,19 +51,188 @@ impl QuantityField {
         }
     }
 
-    /// Reads `text`.
+    /// Reads `text` as a value on its own.
     ///
     /// # Errors
     ///
-    /// The errors of `arc_solve::parse_quantity`; `ui.quantity.out_of_range` outside the range;
-    /// `ui.quantity.not_integer` for a fraction in an integer field.
+    /// Those of [`Self::read`] without a current value.
     pub fn evaluate(&self, text: &str) -> Result<Quantity> {
+        self.read(text, None)
+    }
+
+    /// Reads `text` typed over `current`: an expression in which each term may carry its own unit
+    /// and a bare number takes the display unit. A comma between two digits reads as a point. In
+    /// a field whose range starts at zero or above, text with a leading `+` or `-` changes
+    /// `current` by what it says instead of replacing it.
+    ///
+    /// # Errors
+    ///
+    /// `ui.quantity.grouped` for a number that could be grouped thousands;
+    /// `ui.quantity.no_current` for a change without a current value; the errors of
+    /// `arc_solve::parse_quantity`; `ui.quantity.out_of_range` outside the range;
+    /// `ui.quantity.not_integer` for a fraction in an integer field.
+    pub fn read(&self, text: &str, current: Option<Quantity>) -> Result<Quantity> {
+        if let Some(error) = self.grouped(text) {
+            return Err(error);
+        }
         let mut context = arc_solve::Context::new();
         if let Some(format) = &self.format {
             context = context.with_bare_unit(format.unit);
         }
-        let q = arc_solve::parse_quantity(text, &context, self.decimal_separator, self.dimension)?;
-        self.admit(q)
+        let q = arc_solve::parse_quantity(
+            &self.with_point(text),
+            &context,
+            self.decimal_separator,
+            self.dimension,
+        )?;
+        if !self.is_change(text) {
+            return self.admit(q);
+        }
+        let base = current.ok_or_else(|| Error::new(codes::QUANTITY_NO_CURRENT))?;
+        self.admit(Quantity::new(base.value() + q.value(), self.dimension))
+    }
+
+    /// The error for the first number of `text` written like grouped thousands: one to three
+    /// digits, the separator that is not the decimal one and exactly three digits (`1,250` where
+    /// the decimals follow a point). It would be read a thousand times too small.
+    fn grouped(&self, text: &str) -> Option<Error> {
+        let group = match self.decimal_separator {
+            '.' => ',',
+            ',' => '.',
+            _ => return None,
+        };
+        let run = text
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+            .find(|run| {
+                let mut parts = run.split(group);
+                let head = parts.next().unwrap_or_default();
+                let three = |p: &str| p.chars().take_while(char::is_ascii_digit).count() == 3;
+                (1..=3).contains(&head.len())
+                    && head.bytes().all(|b| b.is_ascii_digit())
+                    && !head.starts_with('0')
+                    && parts.next().is_some_and(three)
+            })?;
+        let mut separator = [0; 4];
+        let separator = self.decimal_separator.encode_utf8(&mut separator);
+        Some(
+            Error::new(codes::QUANTITY_GROUPED)
+                .with_arg("text", run.to_owned())
+                .with_arg("plain", run.replace(group, ""))
+                .with_arg("decimal", run.replace(group, separator)),
+        )
+    }
+
+    /// `text` with a comma between two digits written as a point, which reads in every locale.
+    fn with_point(&self, text: &str) -> String {
+        if self.decimal_separator != '.' {
+            return text.to_owned();
+        }
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let mut previous = None;
+        let mut chars = text.chars().peekable();
+        std::iter::from_fn(|| {
+            let c = chars.next()?;
+            let point = c == ',' && digit(previous) && digit(chars.peek().copied());
+            previous = Some(c);
+            Some(if point { '.' } else { c })
+        })
+        .collect()
+    }
+
+    /// Whether `text` changes the current value instead of replacing it.
+    fn is_change(&self, text: &str) -> bool {
+        let signed = text.trim_start().starts_with(['+', '-']);
+        let offset = self.format.is_some_and(|f| f.unit.offset != 0.0);
+        signed && !offset && self.range.is_some_and(|(min, _)| min >= 0.0)
+    }
+
+    /// What `text` reads as, for a line under the field: `None` for a plain number, which says
+    /// itself, and for text that does not read.
+    #[must_use]
+    pub fn echo(&self, text: &str, current: Option<Quantity>) -> Option<String> {
+        let plain = self
+            .with_point(text.trim())
+            .replace(self.decimal_separator, ".");
+        if !self.is_change(text) && plain.parse::<f64>().is_ok() {
+            return None;
+        }
+        let q = self.read(text, current).ok()?;
+        Some(format!("= {}", self.display(q)))
+    }
+
+    /// The value the shown number stands for, when it differs from `q` by more than a tolerance:
+    /// the display format hides a rounding.
+    #[must_use]
+    pub fn hidden_rounding(&self, q: Quantity) -> Option<Quantity> {
+        self.format?;
+        let shown = self.evaluate(&self.number(q)).ok()?;
+        let slack = if self.dimension == Dimension::LENGTH {
+            Tolerance::DEFAULT.linear
+        } else {
+            Tolerance::DEFAULT.angular * q.value().abs().max(1.0)
+        };
+        ((shown.value() - q.value()).abs() > slack).then_some(shown)
+    }
+
+    /// What a line under the field named `label` (empty for no name) says about `error`: for a
+    /// value outside the range, the range and the name; for text that does not read as a value of
+    /// the field, an example of what is accepted, in the decimal separator and the display unit of
+    /// the field. A whole-number, grouped-thousands or missing-value error is its message.
+    #[must_use]
+    pub fn error_message(&self, error: &Error, label: &str, localize: &dyn Localize) -> String {
+        let named = !label.is_empty();
+        let mut args: Vec<(&str, Value)> = error
+            .arguments()
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        if named {
+            args.push(("field", Value::Text(label.to_owned())));
+        }
+        let own = [
+            codes::QUANTITY_NOT_INTEGER,
+            codes::QUANTITY_GROUPED,
+            codes::QUANTITY_NO_CURRENT,
+        ];
+        let id = if error.code() == codes::QUANTITY_OUT_OF_RANGE.code {
+            if named {
+                messages::QUANTITY_RANGE_FIELD.message_id
+            } else {
+                error.message_id()
+            }
+        } else if own.iter().any(|c| error.code() == c.code) {
+            error.message_id()
+        } else {
+            // A leading 3.5 shown in the field's own unit and separator is the example.
+            let example = self.display(Quantity::new(3.5, self.dimension));
+            args = vec![("example", Value::Text(example))];
+            if named {
+                args.push(("field", Value::Text(label.to_owned())));
+                messages::QUANTITY_EXPECTED_FIELD.message_id
+            } else {
+                messages::QUANTITY_EXPECTED.message_id
+            }
+        };
+        resolve(localize, id, &args)
+    }
+
+    /// The unit that stands beside the field; empty for a plain number.
+    #[must_use]
+    pub fn unit_symbol(&self) -> &'static str {
+        self.format.map_or("", |f| f.unit.symbol)
+    }
+
+    /// The number of `q` as the field shows it: [`Self::display`] without the unit.
+    #[must_use]
+    pub fn number(&self, q: Quantity) -> String {
+        let bare = Self {
+            format: self.format.map(|f| DisplayFormat {
+                show_symbol: false,
+                ..f
+            }),
+            ..*self
+        };
+        bare.display(q)
     }
 
     fn admit(&self, q: Quantity) -> Result<Quantity> {
@@ -119,6 +292,10 @@ pub struct QuantityInput {
     /// The text in the field.
     pub text: String,
     editing: bool,
+    /// The field gained the focus and its text is still to be selected.
+    select: bool,
+    /// The user changed the text since it was last shown from the value.
+    touched: bool,
     scrubbed: Option<Quantity>,
     /// The error of the last rejected text.
     pub error: Option<Error>,
@@ -141,45 +318,11 @@ pub fn error_text(error: &Error, localize: &dyn Localize) -> String {
 }
 
 impl QuantityInput {
-    /// What the line under the field says about `error`: for a value outside the range, the
-    /// range and the field's name; for any text that does not read as a value of the field, an
-    /// example of what is accepted, in the decimal separator and the display unit of the field.
-    /// A whole-number error is its message.
-    fn error_line(&self, error: &Error, field: &QuantityField, localize: &dyn Localize) -> String {
-        let named = !self.label.is_empty();
-        let mut args: Vec<(&str, Value)> = error
-            .arguments()
-            .iter()
-            .map(|(k, v)| (*k, v.clone()))
-            .collect();
-        if named {
-            args.push(("field", Value::Text(self.label.clone())));
-        }
-        let id = match (error.code(), named) {
-            (c, true) if c == codes::QUANTITY_OUT_OF_RANGE.code => {
-                messages::QUANTITY_RANGE_FIELD.message_id
-            }
-            (c, _) if c == codes::QUANTITY_OUT_OF_RANGE.code => error.message_id(),
-            (c, _) if c == codes::QUANTITY_NOT_INTEGER.code => error.message_id(),
-            (_, named) => {
-                // A leading 3.5 shown in the field's own unit and separator is the example.
-                let example = field.display(Quantity::new(3.5, field.dimension));
-                args = vec![("example", Value::Text(example))];
-                if named {
-                    args.push(("field", Value::Text(self.label.clone())));
-                    messages::QUANTITY_EXPECTED_FIELD.message_id
-                } else {
-                    messages::QUANTITY_EXPECTED.message_id
-                }
-            }
-        };
-        resolve(localize, id, &args)
-    }
-
     /// Draws the scrub handle and the field for `value` (`None` shows the mixed-value text, or an empty field when [`Self::unset`] is set) and
     /// returns a new value when the user commits a valid, changed text (Enter or leaving the
     /// field) or ends a scrub. Escape restores the shown value. `label` names the field for
     /// assistive technology.
+    #[allow(clippy::too_many_lines, reason = "one frame of the field")]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -190,18 +333,33 @@ impl QuantityInput {
         label: Option<Id>,
     ) -> Option<Quantity> {
         let shown = match (self.scrubbed, value) {
-            (Some(q), _) | (None, Some(q)) => field.display(q),
+            (Some(q), _) | (None, Some(q)) => field.number(q),
             (None, None) if self.unset => String::new(),
             (None, None) => messages::PROPERTY_MIXED.text(localize),
         };
         if !self.editing {
             self.text.clone_from(&shown);
         }
+        let rounding = value
+            .filter(|_| self.scrubbed.is_none() && !self.editing)
+            .and_then(|q| Some((q, field.hidden_rounding(q)?)));
+        let unit = field.unit_symbol();
         let mut result = None;
         ui.horizontal(|ui| {
             // The scrub handle stands at the end, so the fields of a column begin on one line.
             let side = ui.spacing().interact_size.y;
-            let free = ui.available_width() - side - ui.spacing().item_spacing.x;
+            let gap = ui.spacing().item_spacing.x;
+            let mut after = side + gap;
+            if !unit.is_empty() {
+                let font = TextStyle::Body.resolve(ui.style());
+                let color = egui::Color32::PLACEHOLDER;
+                let galley = ui.painter().layout_no_wrap(unit.to_owned(), font, color);
+                after += galley.size().x + gap;
+            }
+            if rounding.is_some() {
+                after += side + gap;
+            }
+            let free = ui.available_width() - after;
             let width = free.clamp(side * 2.0, ui.spacing().text_edit_width.max(side * 2.0));
             let field_edit = TextEdit::singleline(&mut self.text).id(id);
             let mut edit = ui.add_sized([width, side], field_edit);
@@ -210,6 +368,20 @@ impl QuantityInput {
             }
             if edit.gained_focus() {
                 self.editing = true;
+                self.select = true;
+            }
+            // After the button is released, which would move the cursor; a drag keeps what it
+            // selected.
+            if self.select {
+                let (down, dragging) =
+                    ui.input(|i| (i.pointer.any_down(), i.pointer.is_decidedly_dragging()));
+                if !down && !dragging {
+                    select_all(ui.ctx(), edit.id, self.text.chars().count());
+                }
+                self.select = down && !dragging;
+            }
+            if edit.changed() {
+                self.touched = true;
             }
             if edit.lost_focus() {
                 // The Enter that commits the field must not also reach the command line.
@@ -218,13 +390,17 @@ impl QuantityInput {
                 // selection).
                 if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                     self.editing = false;
+                    self.touched = false;
                     self.error = None;
-                } else if self.text == shown && self.error.is_none() {
+                } else if (!self.touched || self.text == shown) && self.error.is_none() {
+                    // Untouched means unchanged, also when the value changed meanwhile.
                     self.editing = false;
+                    self.touched = false;
                 } else {
-                    match field.evaluate(&self.text) {
+                    match field.read(&self.text, value) {
                         Ok(q) => {
                             self.editing = false;
+                            self.touched = false;
                             self.error = None;
                             result = Some(q);
                         }
@@ -237,6 +413,26 @@ impl QuantityInput {
                             }
                         }
                     }
+                }
+            }
+            if !unit.is_empty() {
+                ui.weak(unit);
+            }
+            if let Some((exact, shown)) = rounding {
+                let name = messages::QUANTITY_SET_EXACTLY.text(localize);
+                let precise = field.format.map_or_else(
+                    || exact.value().to_string(),
+                    |f| format!("{} {}", f.unit.from_si(exact.value()), f.unit.symbol),
+                );
+                let args = [
+                    ("exact", Value::Text(precise)),
+                    ("shown", Value::Text(field.display(shown))),
+                ];
+                let hint = resolve(localize, messages::QUANTITY_ROUNDED.message_id, &args);
+                let mark = ui.add(egui::Button::new("≈").frame(false));
+                mark.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.as_str()));
+                if mark.on_hover_text(hint).clicked() {
+                    result = Some(shown);
                 }
             }
             let scrub_name = messages::QUANTITY_SCRUB.text(localize);
@@ -277,11 +473,25 @@ impl QuantityInput {
             }
         });
         if let Some(error) = &self.error {
-            let text = self.error_line(error, field, localize);
+            let text = field.error_message(error, &self.label, localize);
             ui.colored_label(ui.visuals().error_fg_color, text);
+        } else if self.editing
+            && self.touched
+            && let Some(echo) = field.echo(&self.text, value)
+        {
+            ui.weak(echo);
         }
         result
     }
+}
+
+/// Selects the whole text of the text field `id`, `chars` characters long, so typing replaces it.
+pub(crate) fn select_all(ctx: &egui::Context, id: Id, chars: usize) {
+    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+    let range =
+        egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars));
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
 }
 
 #[cfg(test)]
@@ -327,6 +537,7 @@ mod tests {
         let q = f.evaluate("1200 + 3 in").unwrap();
         assert!((q.value() - 1.2762).abs() < 1e-12);
         assert_eq!(f.display(q), "1276.2 mm");
+        assert_eq!((f.number(q).as_str(), f.unit_symbol()), ("1276.2", "mm"));
         let mut comma = mm();
         comma.decimal_separator = ',';
         assert!((comma.evaluate("2,5 m").unwrap().value() - 2.5).abs() < 1e-12);
@@ -334,6 +545,151 @@ mod tests {
             comma.display(Quantity::new(0.0015, Dimension::LENGTH)),
             "1,5 mm"
         );
+    }
+
+    #[test]
+    fn a11_a_comma_or_a_point_separates_decimals_and_grouped_thousands_are_refused() {
+        let point = mm();
+        let mut comma = mm();
+        comma.decimal_separator = ',';
+        for field in [point, comma] {
+            for text in ["2,5 m", "2.5 m", "1 m + 1,5 m", "250 cm"] {
+                assert!(
+                    (field.evaluate(text).unwrap().value() - 2.5).abs() < 1e-12,
+                    "{text}"
+                );
+            }
+        }
+        // The separator that would group thousands is refused before exactly three digits.
+        for (field, text, plain, decimal) in [
+            (point, "1,250", "1250", "1.250"),
+            (point, "2 m + 12,500 mm", "12500", "12.500"),
+            (point, "1,250.5", "1250.5", "1.250.5"),
+            (comma, "1.250", "1250", "1,250"),
+        ] {
+            let e = field.evaluate(text).unwrap_err();
+            assert_eq!(e.code(), "ui.quantity.grouped", "{text}");
+            let arg = |name| e.arguments().get(name).cloned().unwrap();
+            assert_eq!(arg("plain"), Value::Text(plain.into()), "{text}");
+            assert_eq!(arg("decimal"), Value::Text(decimal.into()), "{text}");
+        }
+        for text in ["0,125", "12,5", "1,2500", "1250"] {
+            assert!(point.evaluate(text).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a11_a_sign_changes_the_value_only_where_it_cannot_be_negative() {
+        let free = mm();
+        let mut length = mm();
+        length.range = Some((0.0, f64::INFINITY));
+        let now = Quantity::new(1.0, Dimension::LENGTH);
+        let value = |f: &QuantityField, t| f.read(t, Some(now)).unwrap().value();
+        assert!((value(&length, "+200") - 1.2).abs() < 1e-12);
+        assert!((value(&length, "-10 cm") - 0.9).abs() < 1e-12);
+        assert!((value(&length, "200") - 0.2).abs() < 1e-12);
+        assert!((value(&free, "-200") + 0.2).abs() < 1e-12);
+        assert_eq!(
+            length.read("-2 m", Some(now)).unwrap_err().code(),
+            "ui.quantity.out_of_range"
+        );
+        assert_eq!(
+            length.read("+1", None).unwrap_err().code(),
+            "ui.quantity.no_current"
+        );
+        assert_eq!(length.echo("+200", Some(now)).unwrap(), "= 1200 mm");
+        assert_eq!(length.echo("200", Some(now)), None);
+        assert_eq!(length.echo("1 m + 2 cm", Some(now)).unwrap(), "= 1020 mm");
+    }
+
+    #[test]
+    fn a11_only_a_hidden_rounding_is_marked() {
+        let mut f = mm();
+        let q = |meters| Quantity::new(meters, Dimension::LENGTH);
+        // A thousandth of a millimeter is the model's tolerance: rounding below it hides nothing.
+        assert_eq!(f.hidden_rounding(q(1.234_567_8)), None);
+        f.format = f.format.map(|d| DisplayFormat { precision: 0, ..d });
+        let shown = f.hidden_rounding(q(1.234_567_8)).unwrap();
+        assert!((shown.value() - 1.235).abs() < 1e-12);
+        assert_eq!(f.hidden_rounding(q(1.234)), None);
+        // Floating-point noise is below the tolerance.
+        assert_eq!(f.hidden_rounding(q(0.1 + 0.2)), None);
+    }
+
+    /// One frame of the field with `events`; the committed value.
+    fn run(
+        ctx: &egui::Context,
+        input: &mut QuantityInput,
+        value: Quantity,
+        events: Vec<egui::Event>,
+    ) -> (Option<Quantity>, egui::Rect) {
+        let raw = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut result = (None, egui::Rect::NOTHING);
+        let mut out = ctx.run_ui(raw, |ui| {
+            let id = Id::unique("q");
+            result.0 = input.show(ui, id, &mm(), Some(value), &Mixed, None);
+            if let Some(response) = ui.ctx().read_response(id) {
+                result.1 = response.rect;
+            }
+        });
+        out.textures_delta.clear();
+        result
+    }
+
+    fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn enter() -> egui::Event {
+        egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a11_focus_selects_all_and_an_untouched_field_writes_nothing() {
+        let ctx = egui::Context::default();
+        let mut input = QuantityInput::default();
+        let value = Quantity::new(1.234_567_8, Dimension::LENGTH);
+        let (_, field) = run(&ctx, &mut input, value, Vec::new());
+        assert_eq!(input.text, "1234.568");
+        let at = field.center();
+        let click = |ctx: &egui::Context, input: &mut QuantityInput| {
+            run(
+                ctx,
+                input,
+                value,
+                vec![egui::Event::PointerMoved(at), pointer(at, true)],
+            );
+            run(ctx, input, value, vec![pointer(at, false)]);
+            run(ctx, input, value, Vec::new());
+        };
+        // Focus and Enter: the rounded text is not written over the exact value.
+        click(&ctx, &mut input);
+        assert_eq!(run(&ctx, &mut input, value, vec![enter()]).0, None);
+        // A second visit: the first key replaces the whole text.
+        run(&ctx, &mut input, value, Vec::new());
+        click(&ctx, &mut input);
+        run(&ctx, &mut input, value, vec![egui::Event::Text("5".into())]);
+        assert_eq!(input.text, "5");
+        let committed = run(&ctx, &mut input, value, vec![enter()]).0.unwrap();
+        assert!((committed.value() - 0.005).abs() < 1e-12);
     }
 
     #[test]

@@ -152,6 +152,18 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "ui-quantity-not-integer",
     };
+    /// An entered number could be read as grouped thousands.
+    pub const QUANTITY_GROUPED: ErrorCode = ErrorCode {
+        code: "ui.quantity.grouped",
+        category: Category::InvalidInput,
+        message_id: "ui-quantity-grouped",
+    };
+    /// A change was entered where there is no single current value to change.
+    pub const QUANTITY_NO_CURRENT: ErrorCode = ErrorCode {
+        code: "ui.quantity.no_current",
+        category: Category::InvalidInput,
+        message_id: "ui-quantity-no-current",
+    };
     /// A property grid would compare more objects or fields than the limit.
     pub const PROPERTY_TOO_LARGE: ErrorCode = ErrorCode {
         code: "ui.property.too_large",
@@ -209,6 +221,8 @@ pub mod codes {
         WORKSPACE_VERSION,
         QUANTITY_OUT_OF_RANGE,
         QUANTITY_NOT_INTEGER,
+        QUANTITY_GROUPED,
+        QUANTITY_NO_CURRENT,
         PROPERTY_TOO_LARGE,
         TABLE_TOO_LARGE,
         TABLE_COLUMN_OUT_OF_RANGE,

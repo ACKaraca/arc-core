@@ -3,7 +3,9 @@
 //! During point input the panel floats beside the pointer and shows the prompt, a distance
 //! field and an angle field in degrees. The fields are measured from the last point. The distance
 //! field shows meters unless [`DynamicInput::distance_format`] carries the document's length
-//! display format, in which case it shows that unit and a typed number is read in it.
+//! display format, in which case it shows that unit and a typed number is read in it. The fields
+//! hold the number only, with the unit beside it, and read text through [`QuantityField`], the
+//! reader of every typed value, echoing the reading below.
 //!
 //! Typing in a field locks it: a locked field emits what was typed. An unlocked field follows
 //! the values the caller derives from the pointer ([`Relative`]), and emits those exact values
@@ -14,12 +16,12 @@
 //! The widget emits values in meters and radians. It never computes geometry and never runs a
 //! command.
 
-use arc_base::display::Notation;
-use arc_base::{Dimension, DisplayFormat, Quantity};
+use arc_base::{Dimension, DisplayFormat, Quantity, Unit};
 use egui::{
     Area, Context, Frame, Id, Key, Modifiers, Order, Pos2, Rect, Role, TextStyle, Vec2, WidgetInfo,
 };
 
+use crate::quantity::{QuantityField, select_all};
 use crate::text::{Localize, messages, resolve};
 
 /// The gap between the pointer and the panel, in logical points.
@@ -42,6 +44,8 @@ pub struct Relative {
 struct Field {
     text: String,
     locked: bool,
+    /// Enter did not take the text; cleared when it changes.
+    rejected: bool,
 }
 
 /// The dynamic input's state: its two fields, the focused one, the distance display format and
@@ -56,6 +60,8 @@ pub struct DynamicInput {
     /// The format the distance field shows: the document's length display format. `None` shows
     /// meters. A format whose unit does not measure length is ignored.
     pub distance_format: Option<DisplayFormat>,
+    /// The decimal separator of the user's locale.
+    pub decimal_separator: char,
 }
 
 impl Default for DynamicInput {
@@ -66,6 +72,7 @@ impl Default for DynamicInput {
             focus_pending: true,
             size: ESTIMATED_SIZE,
             distance_format: None,
+            decimal_separator: '.',
         }
     }
 }
@@ -94,28 +101,38 @@ fn clamp_into(value: f32, low: f32, high: f32, length: f32) -> f32 {
     value.clamp(low, top)
 }
 
-/// Parses a number typed in a field: a decimal point or comma, finite values only.
+/// A plain number typed in a field, read as [`QuantityField`] reads it: a decimal point or
+/// comma, arithmetic, and no number that could be grouped thousands.
 #[must_use]
 pub fn parse_number(text: &str) -> Option<f64> {
-    let text = text.trim().replace(',', ".");
-    text.parse::<f64>().ok().filter(|v| v.is_finite())
+    let field = QuantityField::new(Dimension::NONE, None);
+    field.evaluate(text).ok().map(Quantity::value)
 }
 
-/// The text a derived value shows in an unlocked field: the distance in the display format
-/// (meters when none is set), the angle in degrees.
-fn shown(format: Option<DisplayFormat>, distance: f64, angle_degrees: f64) -> [String; 2] {
-    let distance = format
-        .filter(|format| format.unit.dimension == Dimension::LENGTH)
-        .and_then(|format| {
-            format
-                .format(Quantity::new(distance, Dimension::LENGTH), '.')
-                .ok()
-        })
-        .unwrap_or_else(|| format!("{distance:.3}"));
-    [distance, format!("{angle_degrees:.2}")]
+/// The format of a unit of the registry with `precision` decimals, all kept.
+fn fixed(unit: &str, precision: u8) -> Option<DisplayFormat> {
+    Unit::by_name(unit).ok().map(|unit| DisplayFormat {
+        precision,
+        trailing_zeros: true,
+        ..DisplayFormat::new(*unit)
+    })
 }
 
 impl DynamicInput {
+    /// How field `index` (0 distance, 1 angle) reads and shows its value.
+    fn quantity(&self, index: usize) -> QuantityField {
+        let (dimension, format) = if index == 0 {
+            let format = self.length_format().or_else(|| fixed("meter", 3));
+            (Dimension::LENGTH, format)
+        } else {
+            (Dimension::ANGLE, fixed("degree", 2))
+        };
+        QuantityField {
+            decimal_separator: self.decimal_separator,
+            ..QuantityField::new(dimension, format)
+        }
+    }
+
     /// Draws the panel for `prompt` (a message identifier) beside `pointer`, inside `viewport`,
     /// with `derived` as the pointer's distance and angle. Returns the point input when Enter is
     /// pressed in a field: each locked field's typed value and each unlocked field's derived
@@ -143,6 +160,12 @@ impl DynamicInput {
 
         // The values are those of the fields before this frame draws, the state Enter refers to.
         let emitted = if enter { self.values(derived) } else { None };
+        let fields = [self.quantity(0), self.quantity(1)];
+        if enter {
+            for (field, quantity) in self.fields.iter_mut().zip(&fields) {
+                field.rejected = field.locked && quantity.evaluate(&field.text).is_err();
+            }
+        }
         let mut focus_index = self.focus;
         let position = place(pointer, self.size, viewport);
         let response = Area::new(Id::unique("arc-dynamic-input"))
@@ -152,13 +175,19 @@ impl DynamicInput {
                 panel(ui).show(ui, |ui| {
                     let field_width = ui.spacing().interact_size.x * 2.0;
                     ui.weak(resolve(localize, prompt, &[]));
-                    let texts = derived
-                        .map(|d| shown(self.distance_format, d.distance, d.angle.to_degrees()));
+                    let texts = derived.map(|d| {
+                        [
+                            fields[0].number(Quantity::new(d.distance, Dimension::LENGTH)),
+                            fields[1].number(Quantity::new(d.angle, Dimension::ANGLE)),
+                        ]
+                    });
                     let labels = [messages::DYNAMIC_DISTANCE, messages::DYNAMIC_ANGLE];
                     let names = labels.map(|m| m.text(localize));
                     let label_width = widest(ui, names.iter());
                     for (index, field) in self.fields.iter_mut().enumerate() {
-                        let Some(label_message) = labels.get(index) else {
+                        let (Some(label_message), Some(quantity)) =
+                            (labels.get(index), fields.get(index))
+                        else {
                             continue;
                         };
                         if !field.locked
@@ -178,13 +207,29 @@ impl DynamicInput {
                                         .desired_width(field_width),
                                 )
                                 .labelled_by(label.id);
+                            ui.weak(quantity.unit_symbol());
                             if edit.has_focus() {
                                 focus_index = index;
                             }
                             if edit.changed() {
                                 field.locked = !field.text.trim().is_empty();
+                                field.rejected = false;
+                            }
+                            // The derived value stays selected, so typing replaces it.
+                            if edit.has_focus() && !field.locked {
+                                select_all(ui.ctx(), id, field.text.chars().count());
                             }
                         });
+                        if field.rejected
+                            && let Err(error) = quantity.evaluate(&field.text)
+                        {
+                            let text = quantity.error_message(&error, "", localize);
+                            ui.colored_label(ui.visuals().error_fg_color, text);
+                        } else if field.locked
+                            && let Some(echo) = quantity.echo(&field.text, None)
+                        {
+                            ui.weak(echo);
+                        }
                     }
                 });
             })
@@ -200,34 +245,24 @@ impl DynamicInput {
     }
 
     /// The point input from the fields: a locked field gives its typed value, an unlocked one the
-    /// derived value. A typed distance is read in the display format's unit, and meters when no
-    /// format is set; a typed angle is read in degrees. `None` when a needed value is missing or
-    /// not a number.
+    /// derived value. A typed number is read in the unit beside the field. `None` when a needed
+    /// value is missing or does not read.
     fn values(&self, derived: Option<Relative>) -> Option<Relative> {
-        let [distance_field, angle_field] = &self.fields;
-        let distance = if distance_field.locked {
-            match self.length_format() {
-                None => parse_number(&distance_field.text)?,
-                // The unlocked field shows the unit symbol, so an edited text may still carry it.
-                Some(format) => match parse_number(&distance_field.text) {
-                    Some(typed) => format.unit.to_si(typed),
-                    None => format
-                        .parse_with(
-                            &distance_field.text.replace(',', "."),
-                            Notation::Decimal,
-                            '.',
-                        )
-                        .ok()?
-                        .value(),
-                },
+        let typed = |index: usize| -> Option<Option<f64>> {
+            let field = self.fields.get(index)?;
+            if !field.locked {
+                return Some(None);
             }
-        } else {
-            derived?.distance
+            let q = self.quantity(index).evaluate(&field.text).ok()?;
+            Some(Some(q.value()))
         };
-        let angle = if angle_field.locked {
-            parse_number(&angle_field.text)?.to_radians()
-        } else {
-            derived?.angle
+        let distance = match typed(0)? {
+            Some(distance) => distance,
+            None => derived?.distance,
+        };
+        let angle = match typed(1)? {
+            Some(angle) => angle,
+            None => derived?.angle,
         };
         Some(Relative { distance, angle })
     }
@@ -266,8 +301,14 @@ pub struct DynamicField {
     pub locked: bool,
     /// Whether the field takes the keyboard focus this frame.
     pub focused: bool,
-    /// Whether the text is selected when the field gains the focus, so typing replaces it.
+    /// Whether the text is selected when the field gains the focus, and stays selected while the
+    /// product does not hold the value, so typing replaces it.
     pub select_all: bool,
+    /// The unit beside the field ([`QuantityField::unit_symbol`]); empty for none.
+    pub unit: String,
+    /// A line under the field: what the text reads as ([`QuantityField::echo`]) or why it does
+    /// not read ([`QuantityField::error_message`]); empty for none.
+    pub note: String,
     /// Whether Escape in the field is consumed and reported as [`DynamicEvent::Cancel`]. Off,
     /// Escape is left to the shell.
     pub escape_cancels: bool,
@@ -376,22 +417,21 @@ pub fn show_fields(
                         if field.focused && !edit.has_focus() {
                             edit.request_focus();
                         }
-                        if field.select_all && edit.gained_focus() {
-                            let mut state = egui::TextEdit::load_state(ui.ctx(), field_id(index))
-                                .unwrap_or_default();
-                            let end = egui::text::CCursor::new(text.chars().count());
-                            state
-                                .cursor
-                                .set_char_range(Some(egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    end,
-                                )));
-                            state.store(ui.ctx(), field_id(index));
+                        if field.select_all
+                            && (edit.gained_focus() || (edit.has_focus() && !field.locked))
+                        {
+                            select_all(ui.ctx(), field_id(index), text.chars().count());
+                        }
+                        if !field.unit.is_empty() {
+                            ui.weak(&field.unit);
                         }
                         if edit.changed() {
                             events.push(DynamicEvent::Edited { index, text });
                         }
                     });
+                    if !field.note.is_empty() {
+                        ui.weak(&field.note);
+                    }
                 }
             });
         })
