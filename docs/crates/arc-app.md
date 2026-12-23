@@ -869,9 +869,14 @@ it is registered. Without a registration the shell behaves as before.
 - While a controller is registered: the viewport gets the controller's overlays (after the
   product's own `ShellConfig::overlays`, so level labels stay), dynamic panel and highlight, and no
   prompt of the shell's own line (the widget does not answer prompts itself); the command panel
-  draws the controller's prompt, history and option bar and sends its lines and options to `line`;
-  dynamic events go to `dynamic`. The shell's own command line does not prompt.
-- Command panel layout: the field, its option bar and the completion list sit at the bottom of
+  draws the controller's prompt and history and sends its lines to `line`; the options strip
+  draws the controller's options and sends them to `line` as well; dynamic events go to
+  `dynamic`. The shell's own command line does not prompt.
+- Options strip: under the title and tool rows, while the active document has a controller, one
+  row of fixed height for the options of the running tool or the selection (the option bar of
+  `InteractionOutput::options`). It is there while empty, so the drawing does not move, and
+  scrolls sideways when the options are wider than the window.
+- Command panel layout: the field and the completion list sit at the bottom of
   the panel and take the height they need (measured in the last frame), but never more than what
   leaves the history two monospace lines (at least 60 percent of the panel when the panel is small);
   beyond that they scroll. The history fills the rest, its lines set close together, scrolled to the newest line.
@@ -1022,7 +1027,7 @@ needs no window:
   menus, with the label and hint as the tooltip.
 - The status bar shows the cursor coordinates (a pale placeholder while the pointer is outside a
   view), the toggles (a lamp, filled while the mode is on), the name of the running command with its
-  keys, a note while a drawing takes longer than 0.3 s to prepare, and at the end the items of
+  prompt and keys, a note while a drawing takes longer than 0.3 s to prepare, and at the end the items of
   `ShellConfig::status_text`, separated by hairlines. An item with `StatusItem::choices` is a button
   that opens them as a list; choosing one carries out its intent.
 - The shell gives each panel a margin; a panel that draws up to its edges (`Panel::flush`), as the

@@ -634,6 +634,7 @@ Objects are listed as hyphenated identifier texts.
   text. The returned text is
   the input the command line would receive, so the application feeds it to `CommandLine::submit`
   and the two paths give the same answer. The widget runs no command.
+- With `one_row` set the bar does not wrap and scrolls sideways, for a strip of fixed height.
 - The bar is one row from the logical start that wraps (`Direction::row`) and is a toolbar named
   by `ui-option-bar`. Buttons and the field take focus with Tab in visual order, and Enter
   activates a focused button.
