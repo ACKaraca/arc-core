@@ -61,6 +61,7 @@ pub mod option_bar;
 pub mod palette;
 pub mod property;
 pub mod quantity;
+pub mod secret;
 pub mod snap;
 pub mod style;
 pub mod table;
@@ -102,6 +103,7 @@ pub use option_bar::{OptionBar, OptionControl, ParameterChoice, ParameterControl
 pub use palette::{MatchKind, Palette, Ranked, Recent, rank, rank_in};
 pub use property::{GridContext, PropertyGrid, PropertyModel, PropertyObject, PropertyRow, Shown};
 pub use quantity::{QuantityField, QuantityInput};
+pub use secret::{SecretAction, SecretField};
 pub use snap::{MarkerShape, Snap, SnapKind};
 pub use style::{Preview, StyleEntry, StyleKind, StylePicker};
 pub use table::{

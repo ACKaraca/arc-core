@@ -166,3 +166,5 @@ app-start-modified-days = { $count ->
     [one] Yesterday
    *[other] { $count } days ago
 }
+app-secrets-invalid = The address or the key is empty.
+app-secrets-store = The system's credential store could not be used.

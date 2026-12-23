@@ -136,6 +136,12 @@ windows-sys = { version = "0.61.2", default-features = false, features = ["Win32
 
 # The suite lint table (arc-suite docs/engineering/coding-standards.md). Every crate inherits it
 # with `[lints] workspace = true`; `cargo xtask layers` fails a crate that does not.
+# The operating system's credential store for arc-app (feature `window`).
+keyring-core = "1"
+windows-native-keyring-store = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-default", "crypto-rust"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

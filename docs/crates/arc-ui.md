@@ -384,6 +384,13 @@ Objects are listed as hyphenated identifier texts.
   default) per logical point of drag, a tenth with Shift and ten times with Ctrl, clamped to the
   range, and returns the value once when the drag ends; focused, Up and Down step it.
 
+### Secret field (CORE-UI-011)
+
+- `SecretField` enters a secret such as an API key: a masked field with Save; once the product
+  says one is kept, Test, Replace and Remove instead. The kept secret is not passed to the field,
+  typed text is dropped after Save or Cancel, and `SecretAction` prints without the secret. It
+  says so when secrets last only for the session.
+
 ### Tree and outliner (CORE-UI-012)
 
 - A `TreeSource` answers child counts, single children by index and the index of a child, each

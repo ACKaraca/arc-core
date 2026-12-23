@@ -237,6 +237,34 @@ pub mod messages {
     pub const PROGRESS_CANCEL: Message = Message {
         message_id: "ui-progress-cancel",
     };
+    /// The label of a secret field.
+    pub const SECRET_KEY: Message = Message {
+        message_id: "ui-secret-key",
+    };
+    /// Shown instead of a secret that is kept.
+    pub const SECRET_SAVED: Message = Message {
+        message_id: "ui-secret-saved",
+    };
+    /// The button that keeps a typed secret.
+    pub const SECRET_SAVE: Message = Message {
+        message_id: "ui-secret-save",
+    };
+    /// The button that tries the kept secret.
+    pub const SECRET_TEST: Message = Message {
+        message_id: "ui-secret-test",
+    };
+    /// The button that enters another secret.
+    pub const SECRET_REPLACE: Message = Message {
+        message_id: "ui-secret-replace",
+    };
+    /// The button that removes the kept secret.
+    pub const SECRET_REMOVE: Message = Message {
+        message_id: "ui-secret-remove",
+    };
+    /// Says that a secret lasts until the application closes.
+    pub const SECRET_SESSION: Message = Message {
+        message_id: "ui-secret-session",
+    };
     /// The accessible name of a dock separator.
     pub const DOCK_SEPARATOR: Message = Message {
         message_id: "ui-dock-separator",
@@ -624,6 +652,13 @@ pub(crate) mod tests {
             messages::SEVERITY_WARNING,
             messages::SEVERITY_ERROR,
             messages::PROGRESS_CANCEL,
+            messages::SECRET_KEY,
+            messages::SECRET_SAVED,
+            messages::SECRET_SAVE,
+            messages::SECRET_TEST,
+            messages::SECRET_REPLACE,
+            messages::SECRET_REMOVE,
+            messages::SECRET_SESSION,
             messages::DOCK_SEPARATOR,
             messages::DOCK_CLOSE,
             messages::DOCK_MORE,

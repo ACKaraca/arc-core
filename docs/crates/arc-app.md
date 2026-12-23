@@ -506,6 +506,8 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.automation.failed` | `failed_operation` | The automation socket's serving thread cannot be started, or it ends with an error (recorded as the failure) |
 | `app.automation.client_invalid` | `invalid_input` | A client label is empty, longer than 64 bytes or contains control characters |
 | `app.managed.invalid` | `corrupt_data` | The system settings file is larger than 1 MiB, not UTF-8 or not valid TOML; the application does not start |
+| `app.secrets.invalid` | `invalid_input` | An address or a secret is empty |
+| `app.secrets.store` | `io` | The operating system's credential store cannot be read or changed |
 | `app.settings_file.read_failed` | `io` | An existing settings file cannot be read |
 | `app.settings_file.write_failed` | `io` | A settings file cannot be written |
 | `app.settings_file.malformed` | `corrupt_data` | A settings file is not UTF-8 TOML; it was set aside |
@@ -547,6 +549,19 @@ The application model has no window either. It depends on `arc-doc` (feature `pa
 the recent-files list as arguments (`AppConfig`), and answers no user decision itself: the caller
 passes the answers. Fallible functions return `arc_base::Error` with the codes in the
 [table above](#error-codes) or those of the crates below.
+
+### Secrets (CORE-APP-023, in part, feature `window`)
+
+- `secrets::Secrets` keeps a product's secrets, such as a model provider's API key, each bound to
+  the address it was given for (surrounding space and trailing slashes aside): in the Credential
+  Manager of this machine only on Windows, the login keychain on macOS and the Secret Service on
+  other Unix systems. Without a store, or when it refuses a secret, the secret lasts until the
+  application closes and `set` says so.
+- A `Secret` prints as `Secret(..)`. Nothing here writes to settings, documents or logs, no
+  command reads a secret, and store errors are reported without the store's own message, which
+  can carry the secret.
+- `arc_ui::SecretField` is the field for it. Which secret a product uses, the test request and
+  an environment variable as an alternative are the product's.
 
 ### Product registration (CORE-APP-001)
 
