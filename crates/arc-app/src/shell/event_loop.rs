@@ -333,6 +333,9 @@ impl Handler {
     /// Opens a window for every floating tree that has none and closes the windows of trees
     /// that are gone.
     fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
+        for id in self.shell.take_floated() {
+            self.states.forget(&id);
+        }
         let models = self.shell.windows();
         self.floating
             .retain(|w| models.iter().any(|m| m.id == w.key));
@@ -442,7 +445,11 @@ impl Handler {
             return;
         };
         Self::register_frames(&gpu, shell, w, &mut encoder);
-        let raw = w.egui.take_egui_input(&w.window);
+        let mut raw = w.egui.take_egui_input(&w.window);
+        // Where the window is on the screen, so that a floated panel opens under the pointer.
+        let points = egui_winit::pixels_per_point(w.egui.egui_ctx(), &w.window);
+        raw.viewports.entry(raw.viewport_id).or_default().inner_rect =
+            egui_winit::inner_rect_in_points(&w.window, points);
         let ctx = w.egui.egui_ctx().clone();
         let textures: BTreeMap<TabId, egui::TextureId> =
             w.textures.iter().map(|(t, r)| (*t, r.id)).collect();

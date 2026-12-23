@@ -11,9 +11,14 @@
 //!
 //! Floating trees are data only here; native windows for them come with the application shell.
 //! [`DockArea`] draws the main tree: tab bars, panel content, separators that pointer drag or
-//! arrow keys move, a close button per tab, and dropping a dragged tab on a group's center or
-//! edge to join or split it.
+//! arrow keys move, a close button per tab, and moving a tab. A dragged tab joins a group at a
+//! tab position or at its center, splits a group at one of its edges, docks at an outer edge of
+//! the area, or, outside the window or with Ctrl (Command on macOS) held, floats. Before the
+//! release, the area the panel will take is shaded: it comes from the layout function run on a
+//! copy of the layout with the move applied. A translucent copy of the panel follows the pointer
+//! and Escape ends the drag. The same moves are in each tab's context menu (also Shift+F10).
 
+use arc_base::error::Value;
 use arc_base::{Error, Result};
 use egui::{
     CursorIcon, FontFamily, FontId, Key, Modifiers, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo,
@@ -22,7 +27,7 @@ use egui::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::codes;
-use crate::text::{Direction, Localize, messages};
+use crate::text::{Direction, Localize, messages, resolve};
 use crate::theme::{Theme, tokens};
 use crate::{controls, fonts};
 
@@ -38,6 +43,12 @@ pub const MAX_NODES: usize = 2 * MAX_PANELS + MAX_FLOATING + 1;
 pub const MAX_PANEL_ID_BYTES: usize = 128;
 /// The smallest share of a split's first part; the largest is `1 - MIN_FRACTION`.
 pub const MIN_FRACTION: f32 = 0.05;
+/// The least size of a tab group in points while the area has room for every group's least size.
+pub const MIN_PANE: egui::Vec2 = vec2(120.0, 80.0);
+/// The distance in points from an outer edge of the area within which a dragged tab docks there.
+const OUTER_EDGE: f32 = 10.0;
+/// The most the translucent copy of a dragged panel measures, in points.
+const GHOST: egui::Vec2 = vec2(240.0, 160.0);
 /// The largest coordinate of a floating window, in logical points.
 pub const MAX_COORDINATE: f32 = 1.0e6;
 
@@ -731,6 +742,8 @@ pub struct DockArea {
     /// The layout direction. Right to left puts the first part of a horizontal split at the
     /// right and orders the tabs of a group from the right (CORE-UI-025).
     pub direction: Direction,
+    /// Whether tabs can be moved. A strip that does not keep a moved panel turns this off.
+    pub movable: bool,
 }
 
 impl Default for DockArea {
@@ -738,6 +751,7 @@ impl Default for DockArea {
         Self {
             separator: 3.0,
             direction: Direction::LeftToRight,
+            movable: true,
         }
     }
 }
@@ -761,21 +775,18 @@ impl DockArea {
         let rect = ui.available_rect_before_wrap();
         // The root `Ui` of a pass paints no background, so the dock fills its own area.
         ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
-        let mut changes = Vec::new();
+        let mut frame = Frame::default();
         let root = layout.root.clone();
+        if self.movable {
+            groups(&root, &mut frame.groups);
+        }
         let mut path = Vec::new();
         self.draw(
-            ui,
-            &root,
-            rect,
-            &mut path,
-            localize,
-            title,
-            content,
-            &mut changes,
+            ui, &root, rect, &mut path, localize, title, content, &mut frame,
         );
         ui.allocate_rect(rect, Sense::hover());
-        for change in changes {
+        self.drag(ui, layout, rect, title, &mut frame);
+        for change in frame.changes {
             // A change that no longer applies (the panel moved meanwhile) is dropped.
             let _ = match change {
                 Change::Activate(panel) => layout.activate(&panel),
@@ -799,7 +810,7 @@ impl DockArea {
         localize: &dyn Localize,
         title: &dyn Fn(&str) -> String,
         content: &mut dyn FnMut(&mut Ui, &str),
-        changes: &mut Vec<Change>,
+        frame: &mut Frame,
     ) {
         match dock {
             Dock::Split {
@@ -809,8 +820,10 @@ impl DockArea {
                 second,
             } => {
                 let reversed = self.direction.is_right_to_left() && *axis == Axis::Horizontal;
+                let (lo, hi) = fraction_bounds(rect, *axis, first, second, self.separator);
+                let fraction = &fraction.clamp(lo, hi);
                 let (a, sep, b) = divide(rect, *axis, *fraction, self.separator, reversed);
-                self.draw_child(ui, first, a, path, false, localize, title, content, changes);
+                self.draw_child(ui, first, a, path, false, localize, title, content, frame);
                 let id = ui.make_persistent_id(("arc-dock-separator", path.clone()));
                 let cursor = match axis {
                     Axis::Horizontal => CursorIcon::ResizeHorizontal,
@@ -878,12 +891,15 @@ impl DockArea {
                     }
                 }
                 if let Some(f) = next {
-                    changes.push(Change::Fraction(path.clone(), f));
+                    // Past a least size the separator stays, so the fraction does too.
+                    frame
+                        .changes
+                        .push(Change::Fraction(path.clone(), f.clamp(lo, hi)));
                 }
-                self.draw_child(ui, second, b, path, true, localize, title, content, changes);
+                self.draw_child(ui, second, b, path, true, localize, title, content, frame);
             }
             Dock::Tabs { tabs, active } => {
-                self.draw_group(ui, tabs, *active, rect, localize, title, content, changes);
+                self.draw_group(ui, tabs, *active, rect, localize, title, content, frame);
             }
         }
     }
@@ -899,10 +915,10 @@ impl DockArea {
         localize: &dyn Localize,
         title: &dyn Fn(&str) -> String,
         content: &mut dyn FnMut(&mut Ui, &str),
-        changes: &mut Vec<Change>,
+        frame: &mut Frame,
     ) {
         path.push(second);
-        self.draw(ui, dock, rect, path, localize, title, content, changes);
+        self.draw(ui, dock, rect, path, localize, title, content, frame);
         path.pop();
     }
 
@@ -920,7 +936,7 @@ impl DockArea {
         localize: &dyn Localize,
         title: &dyn Fn(&str) -> String,
         content: &mut dyn FnMut(&mut Ui, &str),
-        changes: &mut Vec<Change>,
+        frame: &mut Frame,
     ) {
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -944,6 +960,14 @@ impl DockArea {
             let (room, more) = header.split_left_right_at_x(header.right() - t.metrics.tab_height);
             (room, Some(more))
         };
+        let body = Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
+        let mut spot = Spot {
+            tabs: tabs.to_vec(),
+            rect,
+            header,
+            body,
+            tab_rects: Vec::new(),
+        };
         let mut strip = child.new_child(UiBuilder::new().max_rect(room));
         strip.shrink_clip_rect(room);
         self.direction.row(&mut strip, false, |ui| {
@@ -954,14 +978,18 @@ impl DockArea {
                 }
                 let close = messages::DOCK_CLOSE.text(localize);
                 let (tab, x) = flat_tab(ui, name, name, active == index, &close, true);
-                if tab.clicked() {
-                    changes.push(Change::Activate(panel.clone()));
+                spot.tab_rects.push((index, tab.rect.union(x.rect)));
+                if self.movable {
+                    self.tab_menu(&tab, panel, tabs, rect, localize, title, frame);
                 }
-                if tab.drag_started() {
+                if tab.clicked() {
+                    frame.changes.push(Change::Activate(panel.clone()));
+                }
+                if self.movable && tab.drag_started() {
                     tab.dnd_set_drag_payload(TabDrag(panel.clone()));
                 }
                 if x.clicked() {
-                    changes.push(Change::Close(panel.clone()));
+                    frame.changes.push(Change::Close(panel.clone()));
                 }
             }
         });
@@ -971,70 +999,376 @@ impl DockArea {
             if let Some(index) = more_tabs(&mut child, rect, &label, hidden, &names)
                 && let Some(panel) = tabs.get(index)
             {
-                changes.push(Change::Activate(panel.clone()));
+                frame.changes.push(Change::Activate(panel.clone()));
             }
         }
-        let body = Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
+        frame.spots.push(spot);
         if let Some(panel) = tabs.get(active) {
             let mut inner = child.new_child(UiBuilder::new().max_rect(body));
             inner.set_clip_rect(body.intersect(child.clip_rect()));
             content(&mut inner, panel);
         }
-        let Some(anchor) = tabs.first() else {
+    }
+
+    /// The tab's menu: the moves a drag makes, for the keyboard and for those who do not drag.
+    #[allow(clippy::too_many_arguments, reason = "one tab's surroundings")]
+    fn tab_menu(
+        self,
+        tab: &egui::Response,
+        panel: &str,
+        tabs: &[String],
+        rect: Rect,
+        localize: &dyn Localize,
+        title: &dyn Fn(&str) -> String,
+        frame: &mut Frame,
+    ) {
+        if tab.has_focus()
+            && tab
+                .ctx
+                .input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10))
+        {
+            egui::Popup::open_id(&tab.ctx, egui::Popup::default_response_id(tab));
+        }
+        let mut chosen = None;
+        egui::Popup::context_menu(tab).show(|ui| {
+            if ui.button(messages::DOCK_FLOAT.text(localize)).clicked() {
+                chosen = Some(Target::Float {
+                    rect: window_rect(ui.ctx(), rect),
+                });
+            }
+            for (message, side) in [
+                (messages::DOCK_TO_LEFT, Side::Left),
+                (messages::DOCK_TO_RIGHT, Side::Right),
+                (messages::DOCK_TO_TOP, Side::Top),
+                (messages::DOCK_TO_BOTTOM, Side::Bottom),
+            ] {
+                if ui.button(message.text(localize)).clicked() {
+                    chosen = Some(Target::Root {
+                        side: self.logical(side),
+                    });
+                }
+            }
+            if tabs.len() > 1 {
+                for (message, side) in [
+                    (messages::DOCK_SPLIT_RIGHT, Side::Right),
+                    (messages::DOCK_SPLIT_DOWN, Side::Bottom),
+                ] {
+                    if ui.button(message.text(localize)).clicked() {
+                        chosen = Some(Target::Split {
+                            anchor: panel.to_owned(),
+                            side: self.logical(side),
+                        });
+                    }
+                }
+            }
+            for other in &frame.groups {
+                let Some(anchor) = other.iter().find(|p| *p != panel) else {
+                    continue;
+                };
+                if other.iter().any(|p| p == panel) {
+                    continue;
+                }
+                let name = title(anchor);
+                let label = resolve(
+                    localize,
+                    messages::DOCK_JOIN.message_id,
+                    &[("panel", Value::Text(name))],
+                );
+                if ui.button(label).clicked() {
+                    chosen = Some(Target::Tab {
+                        anchor: anchor.clone(),
+                        index: None,
+                    });
+                }
+            }
+        });
+        if let Some(target) = chosen {
+            frame.changes.push(Change::Move(panel.to_owned(), target));
+        }
+    }
+
+    /// The side of the layout that shows at `side` of the screen.
+    fn logical(self, side: Side) -> Side {
+        match side {
+            Side::Left if self.direction.is_right_to_left() => Side::Right,
+            Side::Right if self.direction.is_right_to_left() => Side::Left,
+            _ => side,
+        }
+    }
+
+    /// Where a tab released at `pos` goes, or `None` for a place that takes no panel.
+    fn target_at(self, area: Rect, spots: &[Spot], pos: egui::Pos2) -> Option<Target> {
+        if !area.contains(pos) {
+            return None;
+        }
+        let edges = [
+            (pos.x - area.left(), Side::Left),
+            (area.right() - pos.x, Side::Right),
+            (pos.y - area.top(), Side::Top),
+            (area.bottom() - pos.y, Side::Bottom),
+        ];
+        if let Some((_, side)) = edges
+            .into_iter()
+            .filter(|(d, _)| *d < OUTER_EDGE)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            return Some(Target::Root {
+                side: self.logical(side),
+            });
+        }
+        let spot = spots.iter().find(|s| s.rect.contains(pos))?;
+        let anchor = spot.tabs.first()?.clone();
+        if spot.header.contains(pos) {
+            let before = |r: &Rect| {
+                if self.direction.is_right_to_left() {
+                    r.center().x > pos.x
+                } else {
+                    r.center().x < pos.x
+                }
+            };
+            let index = spot
+                .tab_rects
+                .iter()
+                .filter(|(_, r)| before(r))
+                .map(|(i, _)| i + 1)
+                .max()
+                .unwrap_or(0);
+            return Some(Target::Tab {
+                anchor,
+                index: Some(index),
+            });
+        }
+        Some(match drop_zone(spot.body, pos) {
+            None => Target::Tab {
+                anchor,
+                index: None,
+            },
+            Some(side) => Target::Split {
+                anchor,
+                side: self.logical(side),
+            },
+        })
+    }
+
+    /// The groups of `dock` laid out in `rect` and where each comes to lie.
+    fn group_rects<'a>(self, dock: &'a Dock, rect: Rect, out: &mut Vec<(&'a [String], Rect)>) {
+        match dock {
+            Dock::Tabs { tabs, .. } => out.push((tabs, rect)),
+            Dock::Split {
+                axis,
+                fraction,
+                first,
+                second,
+            } => {
+                let reversed = self.direction.is_right_to_left() && *axis == Axis::Horizontal;
+                let (lo, hi) = fraction_bounds(rect, *axis, first, second, self.separator);
+                let (a, _, b) = divide(
+                    rect,
+                    *axis,
+                    fraction.clamp(lo, hi),
+                    self.separator,
+                    reversed,
+                );
+                self.group_rects(first, a, out);
+                self.group_rects(second, b, out);
+            }
+        }
+    }
+
+    /// The area `panel` takes when it moves to `target`: the layout function run on a copy.
+    fn preview(
+        self,
+        layout: &DockLayout,
+        area: Rect,
+        panel: &str,
+        target: &Target,
+    ) -> Option<Rect> {
+        let mut next = layout.clone();
+        next.move_panel(panel, target).ok()?;
+        let mut rects = Vec::new();
+        self.group_rects(&next.root, area, &mut rects);
+        rects
+            .into_iter()
+            .find(|(tabs, _)| tabs.iter().any(|t| t == panel))
+            .map(|(_, rect)| rect)
+    }
+
+    /// While a tab of this area is dragged: shows where it goes, and moves it on release.
+    fn drag(
+        self,
+        ui: &Ui,
+        layout: &DockLayout,
+        area: Rect,
+        title: &dyn Fn(&str) -> String,
+        frame: &mut Frame,
+    ) {
+        let ctx = ui.ctx();
+        let Some(dragged) = egui::DragAndDrop::payload::<TabDrag>(ctx) else {
             return;
         };
-        let drop = ui.interact(
-            body,
-            ui.make_persistent_id(("arc-dock-drop", anchor)),
-            Sense::hover(),
-        );
-        if let Some(pos) = drop.hover_pos()
-            && let Some(dragged) = egui::DragAndDrop::payload::<TabDrag>(ui.ctx())
-        {
-            let zone = zone_rect(body, drop_zone(body, pos)).shrink(t.metrics.spacing);
-            let (accent, radius) = (t.colors.accent, t.metrics.radius_control);
-            let painter = ui.ctx().layer_painter(egui::LayerId::new(
-                egui::Order::Tooltip,
-                ui.scope_id().with("drop"),
-            ));
+        let panel = dragged.0.as_str();
+        let (pos, released, float) = ui.input(|i| {
+            (
+                i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+                i.pointer.primary_released(),
+                i.modifiers.command || i.modifiers.ctrl,
+            )
+        });
+        let (Some(pos), true) = (pos, self.movable && layout.contains(panel)) else {
+            return;
+        };
+        let t = tokens(ui);
+        let size = frame
+            .spots
+            .iter()
+            .find(|s| s.tabs.iter().any(|p| p == panel))
+            .map_or(GHOST, |s| s.rect.size().max(MIN_PANE));
+        // Outside the window, or with Ctrl held, the panel gets a window of its own.
+        let float = float || !ctx.content_rect().contains(pos);
+        let (target, shade) = if float {
+            let at = pos - vec2(size.x.min(GHOST.x) / 2.0, t.metrics.tab_height / 2.0);
+            let local = Rect::from_min_size(at, size);
+            let target = Target::Float {
+                rect: window_rect(ctx, local),
+            };
+            (Some(target), Some(local))
+        } else {
+            let target = self.target_at(area, &frame.spots, pos);
+            let shade = target
+                .as_ref()
+                .and_then(|target| self.preview(layout, area, panel, target));
+            (target, shade)
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            ui.scope_id().with("drop"),
+        ));
+        let (accent, radius) = (t.colors.accent, t.metrics.radius_control);
+        if let Some(shade) = shade {
             painter.rect(
-                zone,
+                shade.shrink(t.metrics.spacing / 2.0),
                 radius,
                 accent.gamma_multiply(0.2),
                 egui::Stroke::new(t.metrics.indicator, accent),
                 egui::StrokeKind::Inside,
             );
-            // The name of the dragged tab travels with the pointer.
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let name = painter.layout_no_wrap(title(&dragged.0), font, t.colors.text);
-            let at = pos + vec2(t.metrics.icon, t.metrics.spacing);
-            let label = Rect::from_min_size(at, name.size())
-                .expand2(vec2(t.metrics.padding_x, t.metrics.padding_y));
-            painter.rect(
-                label,
-                radius,
-                t.colors.surface_raised,
-                controls::hairline(&t),
-                egui::StrokeKind::Inside,
-            );
-            painter.galley(at, name, t.colors.text);
         }
-        if let (Some(payload), Some(pos)) =
-            (drop.dnd_release_payload::<TabDrag>(), drop.hover_pos())
+        // Between which tabs it goes.
+        if let Some(Target::Tab {
+            anchor,
+            index: Some(index),
+        }) = &target
+            && let Some(spot) = frame.spots.iter().find(|s| s.tabs.first() == Some(anchor))
         {
-            let target = match drop_zone(body, pos) {
-                None => Target::Tab {
-                    anchor: anchor.clone(),
-                    index: None,
-                },
-                Some(side) => Target::Split {
-                    anchor: anchor.clone(),
-                    side,
-                },
-            };
-            changes.push(Change::Move(payload.0.clone(), target));
+            let rtl = self.direction.is_right_to_left();
+            let after = spot
+                .tab_rects
+                .iter()
+                .find(|(i, _)| i + 1 == *index)
+                .map(|(_, r)| if rtl { r.left() } else { r.right() });
+            let x = after.unwrap_or(if rtl {
+                spot.header.right()
+            } else {
+                spot.header.left()
+            });
+            painter.vline(
+                x,
+                spot.header.y_range(),
+                egui::Stroke::new(t.metrics.indicator * 2.0, accent),
+            );
+        }
+        // The translucent copy of the panel travels with the pointer.
+        let scale = (GHOST.x / size.x).min(GHOST.y / size.y).min(1.0);
+        let ghost = Rect::from_min_size(pos + vec2(t.metrics.icon, t.metrics.icon), size * scale);
+        painter.rect(
+            ghost,
+            radius,
+            t.colors.surface_raised.gamma_multiply(0.75),
+            controls::hairline(&t),
+            egui::StrokeKind::Inside,
+        );
+        let header = ghost.with_max_y((ghost.top() + t.metrics.tab_height).min(ghost.bottom()));
+        painter.hline(header.x_range(), header.bottom(), controls::hairline(&t));
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        painter.with_clip_rect(header).text(
+            header.left_center() + vec2(t.metrics.padding_x, 0.0),
+            egui::Align2::LEFT_CENTER,
+            title(panel),
+            font,
+            t.colors.text,
+        );
+        if released && let Some(target) = target {
+            frame.changes.push(Change::Move(panel.to_owned(), target));
         }
     }
+}
+
+/// `local`, a rectangle of this window, as a window rectangle on the screen in logical pixels.
+fn window_rect(ctx: &egui::Context, local: Rect) -> [f32; 4] {
+    let origin = ctx
+        .input(|i| i.viewport().inner_rect)
+        .map_or(egui::Vec2::ZERO, |r| r.min.to_vec2());
+    let zoom = ctx.zoom_factor();
+    let at = (local.min + origin) * zoom;
+    let size = local.size() * zoom;
+    [at.x, at.y, size.x, size.y]
+}
+
+/// The tab lists of the groups of `dock`.
+fn groups(dock: &Dock, out: &mut Vec<Vec<String>>) {
+    match dock {
+        Dock::Tabs { tabs, .. } => out.push(tabs.clone()),
+        Dock::Split { first, second, .. } => {
+            groups(first, out);
+            groups(second, out);
+        }
+    }
+}
+
+/// The least size of `dock` with every group at [`MIN_PANE`].
+fn min_size(dock: &Dock, separator: f32) -> egui::Vec2 {
+    match dock {
+        Dock::Tabs { .. } => MIN_PANE,
+        Dock::Split {
+            axis,
+            first,
+            second,
+            ..
+        } => {
+            let (a, b) = (min_size(first, separator), min_size(second, separator));
+            match axis {
+                Axis::Horizontal => vec2(a.x + b.x + separator, a.y.max(b.y)),
+                Axis::Vertical => vec2(a.x.max(b.x), a.y + b.y + separator),
+            }
+        }
+    }
+}
+
+/// The range a split's fraction keeps in `rect` so that both parts have their least size; a
+/// rectangle too small for that divides in proportion to the least sizes.
+fn fraction_bounds(
+    rect: Rect,
+    axis: Axis,
+    first: &Dock,
+    second: &Dock,
+    separator: f32,
+) -> (f32, f32) {
+    let along = |v: egui::Vec2| match axis {
+        Axis::Horizontal => v.x,
+        Axis::Vertical => v.y,
+    };
+    let length = along(rect.size()) - separator;
+    let (a, b) = (
+        along(min_size(first, separator)),
+        along(min_size(second, separator)),
+    );
+    let clamp = |f: f32| f.clamp(MIN_FRACTION, 1.0 - MIN_FRACTION);
+    if length <= a + b {
+        let f = clamp(a / (a + b));
+        return (f, f);
+    }
+    let lo = clamp(a / length);
+    (lo, clamp(1.0 - b / length).max(lo))
 }
 
 /// The tabs of `widths` a strip `room` wide shows: all when they fit, else as many from the start
@@ -1098,6 +1432,26 @@ fn more_tabs(
     chosen
 }
 
+/// What one frame of the area gathers while it draws.
+#[derive(Default)]
+struct Frame {
+    changes: Vec<Change>,
+    /// The groups as drawn, for a drag over them.
+    spots: Vec<Spot>,
+    /// The tab lists of the main tree, for the tab menus.
+    groups: Vec<Vec<String>>,
+}
+
+/// A drawn group.
+struct Spot {
+    tabs: Vec<String>,
+    rect: Rect,
+    header: Rect,
+    body: Rect,
+    /// The drawn tabs: their position in the group and their rectangle.
+    tab_rects: Vec<(usize, Rect)>,
+}
+
 enum Change {
     Activate(String),
     Close(String),
@@ -1159,23 +1513,6 @@ fn drop_zone(body: Rect, pos: egui::Pos2) -> Option<Side> {
         .filter(|(d, _)| *d < 0.25)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, side)| side)
-}
-
-fn zone_rect(body: Rect, zone: Option<Side>) -> Rect {
-    let (w, h) = (body.width() / 2.0, body.height() / 2.0);
-    match zone {
-        None => body.shrink2(vec2(w / 2.0, h / 2.0)),
-        Some(Side::Left) => Rect::from_min_size(body.min, vec2(w, body.height())),
-        Some(Side::Right) => Rect::from_min_size(
-            egui::pos2(body.left() + w, body.top()),
-            vec2(w, body.height()),
-        ),
-        Some(Side::Top) => Rect::from_min_size(body.min, vec2(body.width(), h)),
-        Some(Side::Bottom) => Rect::from_min_size(
-            egui::pos2(body.left(), body.top() + h),
-            vec2(body.width(), h),
-        ),
-    }
 }
 
 fn tab_padding(t: &Theme) -> f32 {
@@ -1342,6 +1679,176 @@ mod tests {
         }
         frame();
         assert!(frame() >= 2, "the focused close control is not drawn");
+    }
+
+    struct Ids;
+
+    impl Localize for Ids {
+        fn message(&self, _: &str, _: &[(&str, Value)]) -> Option<String> {
+            None
+        }
+    }
+
+    /// One area of 800 by 600 points: groups "a, b" on the left and "c" on the right.
+    struct Rig {
+        ctx: egui::Context,
+        layout: DockLayout,
+        /// The body of each shown panel in the last frame.
+        bodies: std::collections::BTreeMap<String, Rect>,
+        /// The shapes of the drag layer in the last frame.
+        shaded: Vec<Rect>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let root = split_beside(tabs(&["a", "b"]), tabs(&["c"]), Side::Right);
+            let mut rig = Self {
+                ctx: egui::Context::default(),
+                layout: DockLayout::new(root, Vec::new()).unwrap(),
+                bodies: std::collections::BTreeMap::new(),
+                shaded: Vec::new(),
+            };
+            rig.frame(vec![]);
+            rig.frame(vec![]);
+            rig
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let (layout, bodies) = (&mut self.layout, &mut self.bodies);
+            bodies.clear();
+            let mut accent = None;
+            let mut full = self.ctx.run_ui(input, |ui| {
+                let title = |p: &str| p.to_uppercase();
+                accent = Some(tokens(ui).colors.accent.gamma_multiply(0.2));
+                DockArea::default().show(ui, layout, &Ids, &title, &mut |ui, panel| {
+                    bodies.insert(panel.to_owned(), ui.max_rect());
+                });
+            });
+            full.textures_delta.clear();
+            self.shaded = full
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if Some(r.fill) == accent => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+        }
+
+        /// The middle of the tab of `panel`, the first or second of its group.
+        fn tab(&self, shown: &str, second: bool) -> egui::Pos2 {
+            let body = self.bodies[shown];
+            let x = if second { 45.0 } else { 12.0 };
+            egui::pos2(body.left() + x, body.top() - 12.0)
+        }
+
+        /// Presses at `from` and holds the pointer at `to`.
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true, Modifiers::NONE)]);
+            self.frame(vec![egui::Event::PointerMoved(to)]);
+            self.frame(vec![]);
+        }
+
+        fn release(&mut self, at: egui::Pos2, modifiers: Modifiers) {
+            self.frame(vec![
+                egui::Event::ModifiersChanged(modifiers),
+                button(at, false, modifiers),
+            ]);
+            self.frame(vec![]);
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn the_shaded_area_is_where_the_dragged_panel_lands() {
+        // Right edge of the area, the bottom of the other group and its center.
+        for to in [(797.0, 300.0), (600.0, 580.0), (600.0, 300.0)] {
+            let to = egui::pos2(to.0, to.1);
+            let mut rig = Rig::new();
+            let from = rig.tab("a", false);
+            rig.drag(from, to);
+            let shaded = rig.shaded.clone();
+            assert_eq!(shaded.len(), 1, "one area at {to:?}");
+            rig.release(to, Modifiers::NONE);
+            let body = rig.bodies["a"];
+            let shade = shaded[0];
+            // The shade covers the group with its tabs, set in by half the spacing.
+            assert!(shade.expand(4.0).contains_rect(body), "{shade:?} {body:?}");
+            assert!(
+                (shade.width() - body.width()).abs() < 9.0,
+                "{shade:?} {body:?}"
+            );
+            assert!(
+                (shade.bottom() - body.bottom()).abs() < 5.0,
+                "{shade:?} {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_drops_at_a_position_floats_with_ctrl_and_stays_after_escape() {
+        let mut rig = Rig::new();
+        let before = rig.layout.clone();
+        let from = rig.tab("a", false);
+        let right = rig.tab("c", false);
+        rig.drag(from, right);
+        rig.frame(vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        rig.release(right, Modifiers::NONE);
+        assert_eq!(rig.layout, before);
+        // In front of the first tab of the other group.
+        rig.drag(from, right - vec2(8.0, 0.0));
+        rig.release(right - vec2(8.0, 0.0), Modifiers::NONE);
+        let mut groups_after = Vec::new();
+        groups(rig.layout.root(), &mut groups_after);
+        assert_eq!(
+            groups_after,
+            [vec!["b".to_owned()], vec!["a".to_owned(), "c".to_owned()]]
+        );
+        // With Ctrl held the panel gets a window, wherever it is released.
+        let from = rig.tab("b", false);
+        let middle = egui::pos2(600.0, 300.0);
+        rig.drag(from, middle);
+        rig.release(middle, Modifiers::CTRL);
+        assert_eq!(rig.layout.floating().len(), 1);
+        assert_eq!(rig.layout.floating()[0].dock, tabs(&["b"]));
+    }
+
+    #[test]
+    fn a_split_keeps_the_least_size_of_both_parts() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(1003.0, 600.0));
+        let (a, b) = (tabs(&["a"]), tabs(&["b"]));
+        let (lo, hi) = fraction_bounds(rect, Axis::Horizontal, &a, &b, 3.0);
+        assert!(
+            (lo - 0.12).abs() < 1e-6 && (hi - 0.88).abs() < 1e-6,
+            "{lo} {hi}"
+        );
+        // Too small for both: in proportion to what each needs.
+        let narrow = rect.with_max_x(100.0);
+        let (lo, hi) = fraction_bounds(narrow, Axis::Horizontal, &a, &b, 3.0);
+        assert!(
+            (lo - 0.5).abs() < 1e-6 && (hi - 0.5).abs() < 1e-6,
+            "{lo} {hi}"
+        );
     }
 
     fn tabs(names: &[&str]) -> Dock {

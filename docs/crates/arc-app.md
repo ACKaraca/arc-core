@@ -1184,6 +1184,8 @@ needs no window:
   Changes its dock makes are written back into the layout; a tree whose last panel closes is
   removed, and moving a panel from it into the main tree is dropped. `dock_window(id)` docks a
   window's panels back into the main tree. `layout()` and `layout_mut()` expose the layout.
+  `take_floated()` names the windows floated since the last call: the event loop forgets their
+  saved placement, so each opens where it was put.
 
 ### Menus, dialogs and the event loop (CORE-APP-002, CORE-APP-009)
 

@@ -245,6 +245,38 @@ pub mod messages {
     pub const DOCK_CLOSE: Message = Message {
         message_id: "ui-dock-close",
     };
+    /// The tab menu's entry that gives a panel a window of its own.
+    pub const DOCK_FLOAT: Message = Message {
+        message_id: "ui-dock-float",
+    };
+    /// The tab menu's entry that docks a panel at the left edge.
+    pub const DOCK_TO_LEFT: Message = Message {
+        message_id: "ui-dock-to-left",
+    };
+    /// The tab menu's entry that docks a panel at the right edge.
+    pub const DOCK_TO_RIGHT: Message = Message {
+        message_id: "ui-dock-to-right",
+    };
+    /// The tab menu's entry that docks a panel at the top edge.
+    pub const DOCK_TO_TOP: Message = Message {
+        message_id: "ui-dock-to-top",
+    };
+    /// The tab menu's entry that docks a panel at the bottom edge.
+    pub const DOCK_TO_BOTTOM: Message = Message {
+        message_id: "ui-dock-to-bottom",
+    };
+    /// The tab menu's entry that moves a panel out of its group to the right of it.
+    pub const DOCK_SPLIT_RIGHT: Message = Message {
+        message_id: "ui-dock-split-right",
+    };
+    /// The tab menu's entry that moves a panel out of its group to below it.
+    pub const DOCK_SPLIT_DOWN: Message = Message {
+        message_id: "ui-dock-split-down",
+    };
+    /// The tab menu's entry that adds a panel to the group of the panel `$panel`.
+    pub const DOCK_JOIN: Message = Message {
+        message_id: "ui-dock-join",
+    };
     /// The control that lists the tabs a strip has no room for.
     pub const DOCK_MORE: Message = Message {
         message_id: "ui-dock-more",
@@ -627,6 +659,14 @@ pub(crate) mod tests {
             messages::DOCK_SEPARATOR,
             messages::DOCK_CLOSE,
             messages::DOCK_MORE,
+            messages::DOCK_FLOAT,
+            messages::DOCK_TO_LEFT,
+            messages::DOCK_TO_RIGHT,
+            messages::DOCK_TO_TOP,
+            messages::DOCK_TO_BOTTOM,
+            messages::DOCK_SPLIT_RIGHT,
+            messages::DOCK_SPLIT_DOWN,
+            messages::DOCK_JOIN,
             messages::COMMAND_LINE,
             messages::PROPERTY_MIXED,
             messages::PROPERTY_OVERRIDDEN,
