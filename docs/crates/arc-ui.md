@@ -306,8 +306,8 @@ Objects are listed as hyphenated identifier texts.
 - A dragged tab joins a group at the tab position under the pointer or, over the middle of its
   content, at the end; over a band on a side of a group (a quarter of it, 32 to 160 points) it
   splits the group there; within 16 points of an outer edge of the area it docks along that
-  edge; outside the window, or with
-  Ctrl (Command on macOS) held, it floats at the pointer. Before the release, the area it will
+  edge (over a tab row the tab position wins over the top edge, except in the first 4 points);
+  outside the window, or with Ctrl (Command on macOS) held, it floats at the pointer. Before the release, the area it will
   take is shaded exactly (the layout function run on a copy with the move applied) and named in
   the words of the tab menu, an insertion line
   shows a tab position, and a translucent copy of the panel follows the pointer. Escape ends the
