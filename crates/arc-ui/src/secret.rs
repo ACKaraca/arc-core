@@ -1,6 +1,6 @@
 //! The field of a secret such as an API key (CORE-UI-011): masked entry with Save, and Test,
-//! Replace and Remove once one is kept. The kept secret is never given to the field, so it is
-//! never drawn, copied or read by assistive technology.
+//! Replace and Remove once one is kept. Of the kept secret the field shows and is read out as
+//! its last four characters at most.
 
 use std::fmt;
 
@@ -37,20 +37,24 @@ pub struct SecretField {
 }
 
 impl SecretField {
-    /// Draws the field. `kept` says a secret is kept for the current address; `persists` that
-    /// the product can keep one beyond the session.
+    /// Draws the field. `kept` is the end of the secret kept for the current address, to tell
+    /// which one it is (empty for none to show), or `None` when none is kept; only its last four
+    /// characters are used. `persists` says the product can keep one beyond the session.
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        kept: bool,
+        kept: Option<&str>,
         persists: bool,
         localize: &dyn Localize,
     ) -> Option<SecretAction> {
         let id = ui.make_persistent_id("arc-secret");
         let mut action = None;
         let label = ui.label(messages::SECRET_KEY.text(localize));
-        if kept && !self.replacing {
-            ui.label(messages::SECRET_SAVED.text(localize))
+        if let Some(end) = kept.filter(|_| !self.replacing) {
+            let from = end.char_indices().rev().nth(3).map_or(0, |(at, _)| at);
+            let saved = messages::SECRET_SAVED.text(localize);
+            let dots = "\u{2022}".repeat(4);
+            ui.label(format!("{saved} {dots}{}", &end[from..]))
                 .labelled_by(label.id);
             ui.horizontal(|ui| {
                 if ui.button(messages::SECRET_TEST.text(localize)).clicked() {

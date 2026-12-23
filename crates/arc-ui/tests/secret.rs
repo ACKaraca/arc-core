@@ -24,7 +24,7 @@ fn a_typed_key_is_masked_saved_once_and_forgotten() {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            let asked = field.show(ui, false, true, &Ids);
+            let asked = field.show(ui, None, true, &Ids);
             if asked.is_some() {
                 action = asked;
             }
@@ -66,4 +66,21 @@ fn a_typed_key_is_masked_saved_once_and_forgotten() {
     frame(vec![undo]);
     let again = frame(vec![press(egui::Key::Enter)]);
     assert!(again.is_none(), "{again:?}");
+}
+
+#[test]
+fn a_saved_key_shows_its_last_four_characters_only() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut field = SecretField::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = field.show(ui, Some("s3cr3t-value"), true, &Ids);
+    });
+    output.textures_delta.clear();
+    let shown = format!("{:?}", output.platform_output.accesskit_update);
+    assert!(
+        shown.contains("\u{2022}\u{2022}\u{2022}\u{2022}alue"),
+        "{shown}"
+    );
+    assert!(!shown.contains("-value"), "{shown}");
 }

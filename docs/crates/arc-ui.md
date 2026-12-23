@@ -387,9 +387,10 @@ Objects are listed as hyphenated identifier texts.
 ### Secret field (CORE-UI-011)
 
 - `SecretField` enters a secret such as an API key: a masked field with Save; once the product
-  says one is kept, Test, Replace and Remove instead. The kept secret is not passed to the field,
-  typed text is dropped after Save or Cancel, and `SecretAction` prints without the secret. It
-  says so when secrets last only for the session.
+  says one is kept, Test, Replace and Remove instead, beside the last four characters of the
+  kept secret (`Secret::ending`), which is all the field is given. Typed text is dropped after
+  Save or Cancel, and `SecretAction` prints without the secret. It says so when secrets last only
+  for the session.
 
 ### Tree and outliner (CORE-UI-012)
 

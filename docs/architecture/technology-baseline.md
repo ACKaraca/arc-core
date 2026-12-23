@@ -101,7 +101,7 @@ Small, widely used crates the baseline relies on. The same columns apply; all ar
 | `winit` | Windows and the event loop of the windowed shell in `arc-app` (feature `window`; features `rwh_06`, `x11`, `wayland`, `wayland-dlopen` and `wayland-csd-adwaita-notitle`, no default features) | Apache-2.0 |
 | `egui-winit` | Translation of `winit` events into egui input in `arc-app` (feature `window`; no default features: no clipboard, links or AccessKit adapter) | MIT or Apache-2.0 |
 | `egui-wgpu` | The egui renderer on the shared `wgpu` device in `arc-app` (feature `window`; no default features) | MIT or Apache-2.0 |
-| `keyring-core`, `windows-native-keyring-store`, `apple-native-keyring-store`, `zbus-secret-service-keyring-store` | The operating system's credential store in `arc-app` (feature `window`), each store on its own platform; Secret Service with the Rust cryptography back end | MIT or Apache-2.0 |
+| `keyring-core`, `windows-native-keyring-store` | The operating system's credential store in `arc-app` (feature `window`); the store on Windows only | MIT or Apache-2.0 |
 | `muda` | Native menu bar of the windowed shell in `arc-app` (feature `window`), macOS only, no default features | MIT or Apache-2.0 |
 | `rfd` | Native file and question dialogs of the windowed shell in `arc-app` (feature `window`; feature `xdg-portal` only: the desktop portal on Linux, no GTK) | MIT |
 | `image` | Image decoding and encoding; in use as a development dependency of `arc-gpu` (PNG reference images) and a dependency of `apps/arc-shell-cli` (PNG output of `render`) and of `arc-draft` (feature `raster`, PNG output of plot raster), feature `png` only | MIT or Apache-2.0 |

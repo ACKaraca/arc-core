@@ -37,10 +37,6 @@ windows-native-keyring-store = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { workspace = true, optional = true }
-apple-native-keyring-store = { workspace = true, optional = true }
-
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus-secret-service-keyring-store = { workspace = true, optional = true }
 
 [features]
 # The windowed shell: frame composition over `arc-ui` and `arc-gpu`, menus and dialogs, and the
@@ -60,8 +56,6 @@ window = [
   "dep:egui-winit",
   "dep:keyring-core",
   "dep:windows-native-keyring-store",
-  "dep:apple-native-keyring-store",
-  "dep:zbus-secret-service-keyring-store",
   "dep:muda",
   "dep:rfd",
   "dep:winit",

@@ -554,9 +554,8 @@ passes the answers. Fallible functions return `arc_base::Error` with the codes i
 
 - `secrets::Secrets` keeps a product's secrets, such as a model provider's API key, each bound to
   the address it was given for (surrounding space and trailing slashes aside): in the Credential
-  Manager of this machine only on Windows, the login keychain on macOS and the Secret Service on
-  other Unix systems. Without a store, or when it refuses a secret, the secret lasts until the
-  application closes and `set` says so.
+  Manager of this machine only on Windows. On other systems, without a store or when it refuses a
+  secret, the secret lasts until the application closes and `set` says so.
 - A `Secret` prints as `Secret(..)`. Nothing here writes to settings, documents or logs, no
   command reads a secret, and store errors are reported without the store's own message, which
   can carry the secret.

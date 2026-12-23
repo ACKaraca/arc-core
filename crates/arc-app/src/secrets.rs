@@ -29,6 +29,16 @@ impl Secret {
     pub fn expose(&self) -> &str {
         &self.0
     }
+
+    /// The last four characters, to show which secret is kept; empty for a secret so short that
+    /// they would be half of it.
+    #[must_use]
+    pub fn ending(&self) -> &str {
+        match self.0.char_indices().rev().nth(3) {
+            Some((at, _)) if self.0.chars().count() >= 8 => &self.0[at..],
+            _ => "",
+        }
+    }
 }
 
 impl fmt::Debug for Secret {
@@ -63,9 +73,8 @@ impl fmt::Debug for Secrets {
 }
 
 impl Secrets {
-    /// The secrets of `service` (the product identifier) in the operating system's store: the
-    /// Credential Manager of this machine only on Windows, the login keychain on macOS, the
-    /// Secret Service elsewhere. Without one, secrets last for the session.
+    /// The secrets of `service` (the product identifier): in the Credential Manager of this
+    /// machine only on Windows. Elsewhere, and without it, secrets last for the session.
     #[must_use]
     pub fn new(service: &str) -> Self {
         Self::with_store(service, platform_store())
@@ -177,15 +186,14 @@ fn account(address: &str) -> Result<&str> {
 
 fn platform_store() -> Option<Arc<CredentialStore>> {
     #[cfg(windows)]
-    let store = windows_native_keyring_store::Store::new();
-    #[cfg(target_os = "macos")]
-    let store = apple_native_keyring_store::keychain::Store::new();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let store = zbus_secret_service_keyring_store::Store::new();
-    #[cfg(any(windows, unix))]
-    return store.ok().map(|s| s as Arc<CredentialStore>);
-    #[cfg(not(any(windows, unix)))]
-    None
+    {
+        let store = windows_native_keyring_store::Store::new().ok()?;
+        Some(store)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +223,8 @@ mod tests {
 
     #[test]
     fn without_a_store_a_key_lasts_for_the_session() {
+        assert_eq!(Secret::new("s3cr3t-value").ending(), "alue");
+        assert_eq!(Secret::new("short").ending(), "");
         let mut secrets = Secrets::with_store("test", None);
         assert!(!secrets.persists());
         let kept = secrets.set("https://one.example", Secret::new("key"));

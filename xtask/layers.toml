@@ -34,7 +34,6 @@ wasm_deny = [
 third_party = [
   "acadrust",
   "arc-swap",
-  "apple-native-keyring-store",
   "blake3",
   "egui",
   "egui-wgpu",
@@ -76,7 +75,6 @@ third_party = [
   "windows-sys",
   "winit",
   "windows-native-keyring-store",
-  "zbus-secret-service-keyring-store",
 ]
 
 # Crates built for wasm32-unknown-unknown by `cargo xtask wasm`.
