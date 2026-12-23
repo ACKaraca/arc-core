@@ -947,6 +947,14 @@ fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> In
 
 /// The session a controller of `tab` runs commands in: the command line's session with the
 /// interface language set, without the `edit` permission on a read-only tab.
+/// What the command running in `view` asks for.
+fn current_prompt(view: &View) -> Option<arc_command::prompt::Prompt> {
+    match view.interaction.as_deref() {
+        Some(c) => controller_output(c, &view.selection).prompt,
+        None => view.line.active().and_then(|s| s.prompt()).cloned(),
+    }
+}
+
 fn controller_session(app: &Application, tab: TabId, language: &str) -> Session {
     let session = session(app, Surface::CommandLine);
     // A tag within the setting limits never fails; the session just lacks the language.
@@ -1351,10 +1359,7 @@ impl Shell {
         let Some(view) = app.active().and_then(|t| self.views.get_mut(&t)) else {
             return;
         };
-        let now = match view.interaction.as_deref() {
-            Some(c) => controller_output(c, &view.selection).prompt,
-            None => view.line.active().and_then(|s| s.prompt()).cloned(),
-        };
+        let now = current_prompt(view);
         let same = match (&now, &view.shown_prompt) {
             (Some(a), Some(b)) => a.key == b.key && a.message.id == b.message.id,
             (None, None) => true,
@@ -1930,15 +1935,15 @@ impl Shell {
         localize: &dyn Localize,
     ) -> (Option<String>, Option<String>) {
         let view = tab.and_then(|t| self.views.get(&t));
-        let Some(view) = view.filter(|v| v.shown_prompt.is_some()) else {
+        // The prompt as it is now: `shown_prompt` keeps the arguments it was first shown with.
+        let Some((view, prompt)) = view.and_then(|v| Some((v, current_prompt(v)?))) else {
             return (None, None);
         };
         let registry = &app.product().headless().registry;
         let tool = view.started.as_deref().and_then(|c| registry.get(c));
         let tool = tool.map(|spec| arc_ui::resolve(localize, spec.label(), &[]));
-        let prompt = view.shown_prompt.as_ref();
-        let prompt = prompt.map(|p| arc_ui::prompt_text(p, localize));
-        let note: Vec<String> = [tool, prompt, Some(STATUS_KEYS.text(localize))]
+        let prompt = arc_ui::prompt_text(&prompt, localize);
+        let note: Vec<String> = [tool, Some(prompt), Some(STATUS_KEYS.text(localize))]
             .into_iter()
             .flatten()
             .collect();

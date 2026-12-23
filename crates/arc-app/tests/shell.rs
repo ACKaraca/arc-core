@@ -47,6 +47,9 @@ impl Localize for Names {
             };
             return Some(format!("Command: {text}"));
         }
+        if let ("cmd-prompt-param", [("name", Value::Text(name))]) = (id, args) {
+            return Some(format!("Enter {name}"));
+        }
         Some(
             match id {
                 "app-close-save" => "Save",
@@ -530,6 +533,8 @@ struct Seen {
     /// An idle controller shows no prompt, no option and no history, and has no selection of its
     /// own.
     idle: bool,
+    /// When set, the prompt asks to enter this value.
+    asks: Option<String>,
     /// The controller leaves undo, redo and clearing the selection to the shell.
     leaves_edit_to_shell: bool,
     /// The controller's history and the sequence number of its first line, when set.
@@ -670,13 +675,20 @@ impl shell::Interaction for FakeController {
                 has_selection: false,
                 has_last: false,
             },
-            prompt: Some(Prompt::new(
-                "point",
-                "test-prompt",
-                Accept::Point {
-                    dims: PointDims::Two,
-                },
-            )),
+            prompt: Some({
+                let asks = self.seen.lock().unwrap().asks.clone();
+                let id = if asks.is_some() {
+                    "cmd-prompt-param"
+                } else {
+                    "test-prompt"
+                };
+                let dims = PointDims::Two;
+                let prompt = Prompt::new("point", id, Accept::Point { dims });
+                match asks {
+                    Some(value) => prompt.with_arg("name", value),
+                    None => prompt,
+                }
+            }),
             options: PromptControls {
                 options: vec![OptionControl {
                     id: "yes".into(),
@@ -759,6 +771,16 @@ fn a_registered_controller_owns_the_command_panel_option_bar_and_viewport_clicks
         false,
     );
     assert_eq!(seen.lock().unwrap().clicks, 1);
+    // The status line follows the prompt when only one of its arguments changes.
+    for value in ["<0>", "<5>"] {
+        seen.lock().unwrap().asks = Some(value.to_owned());
+        let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+        assert!(run.nodes.iter().any(|n| {
+            let text = n.label().or_else(|| n.value()).unwrap_or_default();
+            text.starts_with(&format!("Enter {value} \u{b7} "))
+        }));
+    }
+    seen.lock().unwrap().asks = None;
     // The controller was given every frame of the viewport, with the document open.
     assert!(seen.lock().unwrap().frames >= 3);
 
