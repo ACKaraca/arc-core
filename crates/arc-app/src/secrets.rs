@@ -60,6 +60,8 @@ pub enum Kept {
 pub struct Secrets {
     service: String,
     store: Option<Arc<CredentialStore>>,
+    /// What the platform's own store is asked for with each credential.
+    modifiers: Option<HashMap<&'static str, &'static str>>,
     session: HashMap<String, Secret>,
 }
 
@@ -77,7 +79,10 @@ impl Secrets {
     /// machine only on Windows. Elsewhere, and without it, secrets last for the session.
     #[must_use]
     pub fn new(service: &str) -> Self {
-        Self::with_store(service, platform_store())
+        let mut secrets = Self::with_store(service, platform_store());
+        // Windows would otherwise let the credential roam with the user's profile.
+        secrets.modifiers = cfg!(windows).then(|| HashMap::from([("persistence", "local")]));
+        secrets
     }
 
     /// The secrets of `service` in `store`, or for the session only when there is none.
@@ -86,6 +91,7 @@ impl Secrets {
         Self {
             service: service.to_owned(),
             store,
+            modifiers: None,
             session: HashMap::new(),
         }
     }
@@ -166,10 +172,8 @@ impl Secrets {
         let Some(store) = &self.store else {
             return Ok(None);
         };
-        // Windows would otherwise let the credential roam with the user's profile.
-        let modifiers = cfg!(windows).then(|| HashMap::from([("persistence", "local")]));
         store
-            .build(&self.service, account, modifiers.as_ref())
+            .build(&self.service, account, self.modifiers.as_ref())
             .map(Some)
             .map_err(|_| Error::new(codes::SECRET_STORE))
     }
