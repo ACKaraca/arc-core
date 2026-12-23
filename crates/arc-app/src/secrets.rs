@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn a28_a_key_is_bound_to_its_address_and_never_printed() {
+    fn a_key_is_bound_to_its_address_and_never_printed() {
         let store = memory();
         let mut secrets = Secrets::with_store("test", Some(store.clone()));
         let kept = secrets.set("https://one.example/v1/", Secret::new("s3cr3t-value"));

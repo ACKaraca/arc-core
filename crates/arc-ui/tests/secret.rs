@@ -13,7 +13,7 @@ impl Localize for Ids {
 }
 
 #[test]
-fn a28_a_typed_key_is_masked_saved_once_and_forgotten() {
+fn a_typed_key_is_masked_saved_once_and_forgotten() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut field = SecretField::default();
