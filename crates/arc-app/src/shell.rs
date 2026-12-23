@@ -1759,14 +1759,7 @@ impl Shell {
             }
         }
         self.yield_delete(app, ctx, &input.raw.events);
-        // Escape ends a drag (a panel on its way) before the keymap or the viewport take it.
-        if egui::DragAndDrop::has_any_payload(ctx) {
-            let before = input.raw.events.len();
-            input.raw.events.retain(|e| !escape_press(e));
-            if input.raw.events.len() < before {
-                egui::DragAndDrop::clear_payload(ctx);
-            }
-        }
+        cancel_drag(ctx, &mut input.raw.events);
         // A key the keymap binds is handled by the binding alone: the press leaves the frame's
         // events, so no widget (the command line's undo keys, a text field) handles it again.
         let keyed = self.chords.take_events(
@@ -3159,6 +3152,14 @@ fn millis(time: f64) -> u64 {
         m
     } else {
         0
+    }
+}
+
+/// Escape ends a drag (a panel on its way) before the keymap or the viewport take it.
+fn cancel_drag(ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+    if egui::DragAndDrop::has_any_payload(ctx) && events.iter().any(escape_press) {
+        events.retain(|e| !escape_press(e));
+        egui::DragAndDrop::clear_payload(ctx);
     }
 }
 
