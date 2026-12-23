@@ -175,16 +175,20 @@ impl QuantityField {
         localize: &dyn Localize,
     ) -> Option<Echo> {
         let q = self.read(text, current).ok()?;
-        let mut line = format!("= {}", self.display(q));
+        let mut line = format!("= {}", self.faithful(q));
         let say = |id: &str, value: Quantity| {
-            resolve(localize, id, &[("value", Value::Text(self.display(value)))])
+            resolve(
+                localize,
+                id,
+                &[("value", Value::Text(self.faithful(value)))],
+            )
         };
         let other = self.grouped(text).and_then(|t| self.read(&t, current).ok());
         if let Some(other) = other {
             let or = say(messages::QUANTITY_OR.message_id, other);
             line = format!("{line} · {or}");
         } else if let Some(old) = current
-            && self.display(old) != self.display(q)
+            && self.faithful(old) != self.faithful(q)
         {
             let was = say(messages::QUANTITY_WAS.message_id, old);
             line = format!("{line} {was}");
@@ -193,6 +197,20 @@ impl QuantityField {
             text: line,
             warning: other.is_some(),
         })
+    }
+
+    /// `q` as [`Self::display`] writes it, with the decimals it takes not to round it away:
+    /// what an echo shows is what Enter sets.
+    fn faithful(&self, q: Quantity) -> String {
+        let mut field = *self;
+        while field.hidden_rounding(q).is_some() {
+            let Some(format) = field.format.as_mut().filter(|f| f.precision < 12) else {
+                break;
+            };
+            format.precision += 1;
+            format.rounding_increment = None;
+        }
+        field.display(q)
     }
 
     /// The value the shown number stands for, when it differs from `q` by more than a tolerance:
@@ -706,6 +724,16 @@ mod tests {
         assert!((length.change("\u{2212}200").unwrap().unwrap().value() + 0.2).abs() < 1e-12);
         assert!(length.change("200").is_none());
         assert!(free.change("+200").is_none());
+    }
+
+    #[test]
+    fn a28_the_echo_does_not_round_away_what_enter_sets() {
+        let mut f = mm();
+        f.format = f.format.map(|d| DisplayFormat { precision: 0, ..d });
+        f.decimal_separator = ',';
+        let echo = |text: &str| f.echo(text, None, &Mixed).unwrap().text;
+        assert!(echo("1,25").starts_with("= 1,25 mm"), "{}", echo("1,25"));
+        assert!(echo("3").starts_with("= 3 mm"), "{}", echo("3"));
     }
 
     #[test]
