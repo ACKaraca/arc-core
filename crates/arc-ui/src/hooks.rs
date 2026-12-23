@@ -1477,6 +1477,39 @@ mod tests {
     }
 
     #[test]
+    fn a11_an_unlocked_field_keeps_every_typed_digit() {
+        let ctx = egui::Context::default();
+        let mut field = DynamicField {
+            label: "label-distance".into(),
+            text: "1.250".into(),
+            focused: true,
+            select_all: true,
+            ..DynamicField::default()
+        };
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        for typed in [None, None, Some("3"), Some("5"), Some("0")] {
+            let events = typed.map(|t| Event::Text(t.into())).into_iter().collect();
+            let mut got = Vec::new();
+            let mut run = ctx.run_ui(screen(events), |ui| {
+                got = crate::dynamic_input::show_fields(
+                    ui.ctx(),
+                    &NoText,
+                    "prompt-point",
+                    viewport,
+                    Pos2::new(50.0, 50.0),
+                    std::slice::from_ref(&field),
+                );
+            });
+            run.textures_delta.clear();
+            // The product holds the value one frame late.
+            if let Some(DynamicEvent::Edited { text, .. }) = got.first() {
+                field.text.clone_from(text);
+            }
+        }
+        assert_eq!(field.text, "350");
+    }
+
+    #[test]
     fn escape_in_a_field_that_asks_for_it_is_reported_and_consumed() {
         let ctx = egui::Context::default();
         let fields = [DynamicField {
