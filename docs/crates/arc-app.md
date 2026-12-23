@@ -1158,8 +1158,9 @@ needs no window:
   `Application::take_over`. Banners of other tabs show when their tab is active.
 - `shell::prefs::register_settings` registers `ui.theme` (`light`, `dark`,
   `high_contrast_light`, `high_contrast_dark`), `ui.density` (`compact`, `standard`,
-  `comfortable`) and `ui.scale` (75 to 300 percent), each up to the user scope. A value of one of
-  them set in any scope overrides the appearance of `ShellConfig`; the shell applies it at start
+  `comfortable`), `ui.scale` (75 to 300 percent) and `ui.scroll_device` (`auto`, `mouse`,
+  `touchpad`; the viewport's `ScrollDevice`), each up to the user scope. A value of one of
+  the appearance settings set in any scope overrides the appearance of `ShellConfig`; the shell applies it at start
   and after each settings edit, without a restart. `ui.language` is applied by the localizer's
   owner with `prefs::apply_language` (at start and when a frame reports `settings_changed`),
   so labels change from the next frame on.
