@@ -184,6 +184,9 @@ pub struct ServerConfig {
     /// The product's answer for the keyword `last`, given to every session of this
     /// configuration ([`Session::with_last_hook`]).
     pub last: Option<LastHook>,
+    /// The seed of a request that names none; 0 by default. A product that starts new documents
+    /// sets a random one, so two of them never share identifiers.
+    pub seed: u64,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -216,6 +219,7 @@ impl ServerConfig {
             units: Vec::new(),
             surface: Surface::Automation,
             last: None,
+            seed: 0,
         }
     }
 
@@ -420,7 +424,7 @@ struct RunParams {
     #[serde(default)]
     preview: bool,
     #[serde(default)]
-    seed: u64,
+    seed: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -428,7 +432,7 @@ struct PromptParams {
     document: String,
     text: String,
     #[serde(default)]
-    seed: u64,
+    seed: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -740,7 +744,7 @@ impl<'a> Server<'a> {
                 "command.run" => decode::<RunParams>(method, params).and_then(|p| {
                     let (document, state) = self.document_state(&p.document)?;
                     let mut invocation = Invocation::new(p.command, p.params);
-                    invocation.seed = p.seed;
+                    invocation.seed = p.seed.unwrap_or(self.config.seed);
                     invocation.expected_revision = p.expected_revision;
                     self.run_job(
                         None,
@@ -1231,7 +1235,7 @@ impl<'a> Reader<'_, 'a> {
             return Reply::Now(Err(failure));
         }
         let mut invocation = Invocation::new(p.command, p.params);
-        invocation.seed = p.seed;
+        invocation.seed = p.seed.unwrap_or(self.server.config.seed);
         invocation.cancel = cancel;
         invocation.expected_revision = p.expected_revision;
         invocation.progress = Some(Arc::new(Progress {
@@ -1270,7 +1274,7 @@ impl<'a> Reader<'_, 'a> {
             document,
             state,
             session,
-            work: Work::Prompt(p.text, p.seed, cancel),
+            work: Work::Prompt(p.text, p.seed.unwrap_or(self.server.config.seed), cancel),
         })
     }
 

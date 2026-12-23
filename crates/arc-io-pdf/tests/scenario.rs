@@ -311,7 +311,10 @@ fn pdf_has_one_page_of_the_sheet_size_with_strokes_and_fills() {
     assert_eq!(text.matches("/Type /Page ").count(), 1);
     // 297 x 210 mm in points.
     assert!(text.contains("/MediaBox [0 0 841.8898 595.2756]"), "{text}");
-    let content = text.split("stream\n").nth(1).unwrap();
+    let start = text.find("stream\n").unwrap() + 7;
+    let end = start + text[start..].find("\nendstream").unwrap();
+    let content = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes[start..end]).unwrap();
+    let content = latin1(&content);
     for operator in [" m\n", " l\n", " c\n", "\nS\n", "\nf\n", " RG\n", " rg\n"] {
         assert!(content.contains(operator), "no {operator:?}");
     }

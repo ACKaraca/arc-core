@@ -61,6 +61,14 @@ pub mod role {
     pub const GROUP: u32 = 12;
     /// The `IfcRelAssignsToActor` of the actor at the index of the owner's actors.
     pub const ACTOR: u32 = 13;
+    /// The `IfcRelServicesBuildings` of a distribution system.
+    pub const SERVICES: u32 = 14;
+    /// The `IfcRelConnectsPorts` of a port.
+    pub const CONNECTS: u32 = 15;
+    /// The `IfcRelAssociatesClassification` of a classification code.
+    pub const CLASSIFICATION: u32 = 16;
+    /// The `IfcRelNests` of the ports of an element.
+    pub const NESTS: u32 = 17;
     /// The first role reserved for the caller's own derived identifiers.
     pub const CALLER_FIRST: u32 = 0x1_0000;
 }

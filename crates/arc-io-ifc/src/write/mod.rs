@@ -14,6 +14,7 @@
 //! of the model ([`global_id`]) or, for the relationships and sets the writer adds, from the
 //! identifier of their object and a role.
 
+mod extras;
 mod global_id;
 mod layout;
 mod mvd;
@@ -32,6 +33,9 @@ use crate::error::{codes, limit, reasons};
 use crate::loss::{Direction, LossHeader, LossLog, LossReport, Source};
 use crate::model::Parameter;
 
+pub use extras::{
+    BarDimensions, Classification, FlowDirection, GroupKind, Port, Profile, ProfileShape,
+};
 pub use global_id::{derived_id, global_id, role};
 pub use mvd::{ModelView, VIEW_RULES, ViewCheck, ViewFinding, ViewRule};
 pub use party::{Actor, Address, Party};
@@ -93,6 +97,9 @@ pub struct Spatial {
     pub property_sets: Vec<PropertySet>,
     /// The quantity sets of the element.
     pub quantity_sets: Vec<QuantitySet>,
+    /// The body of the site, in the coordinates of the site, which are those of the project. On
+    /// the project or building it is reported, not written.
+    pub body: Option<Body>,
 }
 
 impl Spatial {
@@ -109,6 +116,7 @@ impl Spatial {
             actors: Vec::new(),
             property_sets: Vec::new(),
             quantity_sets: Vec::new(),
+            body: None,
         }
     }
 }
@@ -307,10 +315,63 @@ pub enum ElementKind {
     /// substitutes it for a kind the output schema or the model does not carry: a caller asks for
     /// it by name. Its type is an `IfcBuildingElementProxyType`.
     BuildingElementProxy,
+    /// `IfcFooting` (`PredefinedType` from `IfcFootingTypeEnum`: `PAD_FOOTING`, `STRIP_FOOTING`,
+    /// `PILE_CAP`, `FOOTING_BEAM`, `CAISSON_FOUNDATION`).
+    Footing,
+    /// `IfcPile` (`PredefinedType` from `IfcPileTypeEnum`, for example `BORED`, `DRIVEN`).
+    Pile,
+    /// `IfcReinforcingBar` with the dimensions of [`Element::bar`].
+    ReinforcingBar,
+    /// `IfcReinforcingMesh`.
+    ReinforcingMesh,
+    /// `IfcElementAssembly` (`PredefinedType` from `IfcElementAssemblyTypeEnum`, for example
+    /// `TRUSS`, `BRACED_FRAME`), which aggregates the elements that name it as their host,
+    /// members and plates among them.
+    ElementAssembly,
+    /// `IfcBuildingElementPart` (`INSULATION`, `PRECASTPANEL`).
+    BuildingElementPart,
+    /// `IfcDuctSegment`.
+    DuctSegment,
+    /// `IfcDuctFitting`.
+    DuctFitting,
+    /// `IfcPipeFitting`.
+    PipeFitting,
+    /// `IfcAirTerminal`.
+    AirTerminal,
+    /// `IfcValve`.
+    Valve,
+    /// `IfcDamper`.
+    Damper,
+    /// `IfcCableCarrierSegment` (cable trays, ladders, trunking and conduits).
+    CableCarrierSegment,
+    /// `IfcCableCarrierFitting`.
+    CableCarrierFitting,
+    /// `IfcCableSegment`.
+    CableSegment,
+    /// `IfcOutlet`.
+    Outlet,
+    /// `IfcSwitchingDevice`.
+    SwitchingDevice,
+    /// `IfcSensor`.
+    Sensor,
+    /// `IfcAlarm`.
+    Alarm,
+    /// `IfcElectricDistributionBoard`.
+    ElectricDistributionBoard,
+    /// `IfcFireSuppressionTerminal`.
+    FireSuppressionTerminal,
+    /// `IfcPump`.
+    Pump,
+    /// `IfcBoiler`.
+    Boiler,
+    /// `IfcGeographicElement` (`PredefinedType` `TERRAIN`).
+    GeographicElement,
 }
 
 impl ElementKind {
-    fn entity(self) -> &'static str {
+    /// The IFC4 entity of an occurrence, in upper case.
+    #[must_use]
+    pub fn entity(self) -> &'static str {
         match self {
             Self::Wall => "IFCWALL",
             Self::Slab => "IFCSLAB",
@@ -338,6 +399,30 @@ impl ElementKind {
             Self::Column => "IFCCOLUMN",
             Self::Beam => "IFCBEAM",
             Self::BuildingElementProxy => "IFCBUILDINGELEMENTPROXY",
+            Self::Footing => "IFCFOOTING",
+            Self::Pile => "IFCPILE",
+            Self::ReinforcingBar => "IFCREINFORCINGBAR",
+            Self::ReinforcingMesh => "IFCREINFORCINGMESH",
+            Self::ElementAssembly => "IFCELEMENTASSEMBLY",
+            Self::BuildingElementPart => "IFCBUILDINGELEMENTPART",
+            Self::DuctSegment => "IFCDUCTSEGMENT",
+            Self::DuctFitting => "IFCDUCTFITTING",
+            Self::PipeFitting => "IFCPIPEFITTING",
+            Self::AirTerminal => "IFCAIRTERMINAL",
+            Self::Valve => "IFCVALVE",
+            Self::Damper => "IFCDAMPER",
+            Self::CableCarrierSegment => "IFCCABLECARRIERSEGMENT",
+            Self::CableCarrierFitting => "IFCCABLECARRIERFITTING",
+            Self::CableSegment => "IFCCABLESEGMENT",
+            Self::Outlet => "IFCOUTLET",
+            Self::SwitchingDevice => "IFCSWITCHINGDEVICE",
+            Self::Sensor => "IFCSENSOR",
+            Self::Alarm => "IFCALARM",
+            Self::ElectricDistributionBoard => "IFCELECTRICDISTRIBUTIONBOARD",
+            Self::FireSuppressionTerminal => "IFCFIRESUPPRESSIONTERMINAL",
+            Self::Pump => "IFCPUMP",
+            Self::Boiler => "IFCBOILER",
+            Self::GeographicElement => "IFCGEOGRAPHICELEMENT",
         }
     }
 
@@ -403,6 +488,189 @@ impl ElementKind {
             ],
             Self::RampFlight => &["STRAIGHT", "SPIRAL"],
             Self::CurtainWall => &[],
+            Self::Footing => &[
+                "CAISSON_FOUNDATION",
+                "FOOTING_BEAM",
+                "PAD_FOOTING",
+                "PILE_CAP",
+                "STRIP_FOOTING",
+            ],
+            Self::Pile => &[
+                "BORED",
+                "DRIVEN",
+                "JETGROUTING",
+                "COHESION",
+                "FRICTION",
+                "SUPPORT",
+            ],
+            Self::ReinforcingBar => &[
+                "ANCHORING",
+                "EDGE",
+                "LIGATURE",
+                "MAIN",
+                "PUNCHING",
+                "RING",
+                "SHEAR",
+                "STUD",
+            ],
+            Self::ReinforcingMesh => &[],
+            Self::ElementAssembly => &[
+                "ACCESSORY_ASSEMBLY",
+                "ARCH",
+                "BEAM_GRID",
+                "BRACED_FRAME",
+                "GIRDER",
+                "REINFORCEMENT_UNIT",
+                "RIGID_FRAME",
+                "SLAB_FIELD",
+                "TRUSS",
+            ],
+            Self::BuildingElementPart => &["INSULATION", "PRECASTPANEL"],
+            Self::DuctSegment => &["RIGIDSEGMENT", "FLEXIBLESEGMENT"],
+            Self::DuctFitting => &[
+                "BEND",
+                "CONNECTOR",
+                "ENTRY",
+                "EXIT",
+                "JUNCTION",
+                "OBSTRUCTION",
+                "TRANSITION",
+            ],
+            Self::PipeFitting => &[
+                "BEND",
+                "CONNECTOR",
+                "ENTRY",
+                "EXIT",
+                "JUNCTION",
+                "OBSTRUCTION",
+                "TRANSITION",
+            ],
+            Self::AirTerminal => &["DIFFUSER", "GRILLE", "LOUVRE", "REGISTER"],
+            Self::Valve => &[
+                "AIRRELEASE",
+                "ANTIVACUUM",
+                "CHANGEOVER",
+                "CHECK",
+                "COMMISSIONING",
+                "DIVERTING",
+                "DRAWOFFCOCK",
+                "DOUBLECHECK",
+                "DOUBLEREGULATING",
+                "FAUCET",
+                "FLUSHING",
+                "GASCOCK",
+                "GASTAP",
+                "ISOLATING",
+                "MIXING",
+                "PRESSUREREDUCING",
+                "PRESSURERELIEF",
+                "REGULATING",
+                "SAFETYCUTOFF",
+                "STEAMTRAP",
+                "STOPCOCK",
+            ],
+            Self::Damper => &[
+                "BACKDRAFTDAMPER",
+                "BALANCINGDAMPER",
+                "BLASTDAMPER",
+                "CONTROLDAMPER",
+                "FIREDAMPER",
+                "FIRESMOKEDAMPER",
+                "FUMEHOODEXHAUST",
+                "GRAVITYDAMPER",
+                "GRAVITYRELIEFDAMPER",
+                "RELIEFDAMPER",
+                "SMOKEDAMPER",
+            ],
+            Self::CableCarrierSegment => &[
+                "CABLELADDERSEGMENT",
+                "CABLETRAYSEGMENT",
+                "CABLETRUNKINGSEGMENT",
+                "CONDUITSEGMENT",
+            ],
+            Self::CableCarrierFitting => &["BEND", "CROSS", "REDUCER", "TEE"],
+            Self::CableSegment => &[
+                "BUSBARSEGMENT",
+                "CABLESEGMENT",
+                "CONDUCTORSEGMENT",
+                "CORESEGMENT",
+            ],
+            Self::Outlet => &[
+                "AUDIOVISUALOUTLET",
+                "COMMUNICATIONSOUTLET",
+                "POWEROUTLET",
+                "DATAOUTLET",
+                "TELEPHONEOUTLET",
+            ],
+            Self::SwitchingDevice => &[
+                "CONTACTOR",
+                "DIMMERSWITCH",
+                "EMERGENCYSTOP",
+                "KEYPAD",
+                "MOMENTARYSWITCH",
+                "SELECTORSWITCH",
+                "STARTER",
+                "SWITCHDISCONNECTOR",
+                "TOGGLESWITCH",
+            ],
+            Self::Sensor => &[
+                "COSENSOR",
+                "CO2SENSOR",
+                "CONDUCTANCESENSOR",
+                "CONTACTSENSOR",
+                "FIRESENSOR",
+                "FLOWSENSOR",
+                "FROSTSENSOR",
+                "GASSENSOR",
+                "HEATSENSOR",
+                "HUMIDITYSENSOR",
+                "IDENTIFIERSENSOR",
+                "IONCONCENTRATIONSENSOR",
+                "LEVELSENSOR",
+                "LIGHTSENSOR",
+                "MOISTURESENSOR",
+                "MOVEMENTSENSOR",
+                "PHSENSOR",
+                "PRESSURESENSOR",
+                "RADIATIONSENSOR",
+                "RADIOACTIVITYSENSOR",
+                "SMOKESENSOR",
+                "SOUNDSENSOR",
+                "TEMPERATURESENSOR",
+                "WINDSENSOR",
+            ],
+            Self::Alarm => &[
+                "BELL",
+                "BREAKGLASSBUTTON",
+                "LIGHT",
+                "MANUALPULLBOX",
+                "SIREN",
+                "WHISTLE",
+            ],
+            Self::ElectricDistributionBoard => &[
+                "CONSUMERUNIT",
+                "DISTRIBUTIONBOARD",
+                "MOTORCONTROLCENTRE",
+                "SWITCHBOARD",
+            ],
+            Self::FireSuppressionTerminal => &[
+                "BREECHINGINLET",
+                "FIREHYDRANT",
+                "HOSEREEL",
+                "SPRINKLER",
+                "SPRINKLERDEFLECTOR",
+            ],
+            Self::Pump => &[
+                "CIRCULATOR",
+                "ENDSUCTION",
+                "SPLITCASE",
+                "SUBMERSIBLEPUMP",
+                "SUMPPUMP",
+                "VERTICALINLINE",
+                "VERTICALTURBINE",
+            ],
+            Self::Boiler => &["WATER", "STEAM"],
+            Self::GeographicElement => &["TERRAIN"],
             Self::Plate => &["CURTAIN_PANEL", "SHEET"],
             Self::Member => &[
                 "BRACE", "CHORD", "COLLAR", "MEMBER", "MULLION", "PLATE", "POST", "PURLIN",
@@ -719,6 +987,9 @@ pub struct ElementType {
     /// (the body is in the coordinates of the map's origin, the identity). An occurrence uses it
     /// through [`Element::mapping`]; `None` writes no map.
     pub representation: Option<Body>,
+    /// The cross section of a column, beam, member, pile or other linear element: written as an
+    /// `IfcMaterialProfileSet` associated with the type. A type with layers has none.
+    pub profile: Option<Profile>,
 }
 
 impl ElementType {
@@ -735,6 +1006,7 @@ impl ElementType {
             property_sets: Vec::new(),
             quantity_sets: Vec::new(),
             representation: None,
+            profile: None,
         }
     }
 
@@ -759,6 +1031,30 @@ impl ElementType {
             ElementKind::Column => Some("IFCCOLUMNTYPE"),
             ElementKind::Beam => Some("IFCBEAMTYPE"),
             ElementKind::BuildingElementProxy => Some("IFCBUILDINGELEMENTPROXYTYPE"),
+            ElementKind::Footing => Some("IFCFOOTINGTYPE"),
+            ElementKind::Pile => Some("IFCPILETYPE"),
+            ElementKind::ReinforcingBar => Some("IFCREINFORCINGBARTYPE"),
+            ElementKind::ReinforcingMesh => Some("IFCREINFORCINGMESHTYPE"),
+            ElementKind::ElementAssembly => Some("IFCELEMENTASSEMBLYTYPE"),
+            ElementKind::BuildingElementPart => Some("IFCBUILDINGELEMENTPARTTYPE"),
+            ElementKind::DuctSegment => Some("IFCDUCTSEGMENTTYPE"),
+            ElementKind::DuctFitting => Some("IFCDUCTFITTINGTYPE"),
+            ElementKind::PipeFitting => Some("IFCPIPEFITTINGTYPE"),
+            ElementKind::AirTerminal => Some("IFCAIRTERMINALTYPE"),
+            ElementKind::Valve => Some("IFCVALVETYPE"),
+            ElementKind::Damper => Some("IFCDAMPERTYPE"),
+            ElementKind::CableCarrierSegment => Some("IFCCABLECARRIERSEGMENTTYPE"),
+            ElementKind::CableCarrierFitting => Some("IFCCABLECARRIERFITTINGTYPE"),
+            ElementKind::CableSegment => Some("IFCCABLESEGMENTTYPE"),
+            ElementKind::Outlet => Some("IFCOUTLETTYPE"),
+            ElementKind::SwitchingDevice => Some("IFCSWITCHINGDEVICETYPE"),
+            ElementKind::Sensor => Some("IFCSENSORTYPE"),
+            ElementKind::Alarm => Some("IFCALARMTYPE"),
+            ElementKind::ElectricDistributionBoard => Some("IFCELECTRICDISTRIBUTIONBOARDTYPE"),
+            ElementKind::FireSuppressionTerminal => Some("IFCFIRESUPPRESSIONTERMINALTYPE"),
+            ElementKind::Pump => Some("IFCPUMPTYPE"),
+            ElementKind::Boiler => Some("IFCBOILERTYPE"),
+            ElementKind::GeographicElement => Some("IFCGEOGRAPHICELEMENTTYPE"),
             ElementKind::Opening
             | ElementKind::Space
             | ElementKind::Stair
@@ -858,6 +1154,13 @@ pub struct Element {
     /// Must be `None` when [`Element::body`] is set; `None` gives the element no representation of
     /// its own.
     pub mapping: Option<Placement>,
+    /// The distribution ports of the element, nested in it (`IfcRelNests`).
+    pub ports: Vec<Port>,
+    /// The classification codes of the element (`IfcRelAssociatesClassification`).
+    pub classifications: Vec<Classification>,
+    /// Reinforcing bars: `NominalDiameter`, `CrossSectionArea` and `BarLength`. Ignored for the
+    /// other kinds.
+    pub bar: Option<BarDimensions>,
 }
 
 impl Element {
@@ -883,6 +1186,9 @@ impl Element {
             element_type: None,
             layer_usage: None,
             mapping: None,
+            ports: Vec::new(),
+            classifications: Vec::new(),
+            bar: None,
         }
     }
 }
@@ -965,6 +1271,8 @@ pub struct Group {
     /// The identifiers of the elements and grids in the group, in order; a repeat is written
     /// once. An empty group is written without the relationship.
     pub members: Vec<u128>,
+    /// What the group is, which selects its entity.
+    pub kind: GroupKind,
 }
 
 impl Group {
@@ -977,6 +1285,7 @@ impl Group {
             description: None,
             object_type: None,
             members,
+            kind: GroupKind::Group,
         }
     }
 }
@@ -1134,6 +1443,9 @@ pub struct WriteModel {
     pub angle_unit: AngleUnit,
     /// The direction of true north in the xy plane of the model, if known.
     pub true_north: Option<Vector2>,
+    /// The connected ports: pairs of [`Port::id`] (`IfcRelConnectsPorts`). A port is in at most
+    /// one pair.
+    pub connections: Vec<(u128, u128)>,
 }
 
 impl WriteModel {
@@ -1154,6 +1466,7 @@ impl WriteModel {
             length_unit: LengthUnit::Metre,
             angle_unit: AngleUnit::Radian,
             true_north: None,
+            connections: Vec::new(),
         }
     }
 }
@@ -1298,6 +1611,7 @@ pub fn write(model: &WriteModel, options: &WriteOptions) -> Result<WriteOutput> 
     options.cancel.check()?;
     let target = Target::new(options.schema)?;
     let kinds = check_references(model)?;
+    extras::check(model, &kinds)?;
     let mut writer = Writer {
         data: String::new(),
         header_end: 0,
@@ -1350,6 +1664,8 @@ pub fn write(model: &WriteModel, options: &WriteOptions) -> Result<WriteOutput> 
     }
     writer.relationships(model, &context, &kinds)?;
     writer.materials(model, &context)?;
+    writer.connections(model, &context)?;
+    writer.classifications(model, &context)?;
     writer.data.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     writer.loss.add_mapped(len64(
         model.elements.len() + model.types.len() + model.grids.len() + model.groups.len(),
@@ -1429,6 +1745,30 @@ fn is_generic_part(kind: ElementKind) -> bool {
             | ElementKind::BuildingElementProxy
             | ElementKind::TransportElement
             | ElementKind::PipeSegment
+            | ElementKind::Footing
+            | ElementKind::Pile
+            | ElementKind::ReinforcingBar
+            | ElementKind::ReinforcingMesh
+            | ElementKind::ElementAssembly
+            | ElementKind::BuildingElementPart
+            | ElementKind::DuctSegment
+            | ElementKind::DuctFitting
+            | ElementKind::PipeFitting
+            | ElementKind::AirTerminal
+            | ElementKind::Valve
+            | ElementKind::Damper
+            | ElementKind::CableCarrierSegment
+            | ElementKind::CableCarrierFitting
+            | ElementKind::CableSegment
+            | ElementKind::Outlet
+            | ElementKind::SwitchingDevice
+            | ElementKind::Sensor
+            | ElementKind::Alarm
+            | ElementKind::ElectricDistributionBoard
+            | ElementKind::FireSuppressionTerminal
+            | ElementKind::Pump
+            | ElementKind::Boiler
+            | ElementKind::GeographicElement
     )
 }
 
@@ -1441,7 +1781,10 @@ fn part_fits(part: ElementKind, host: Option<ElementKind>) -> bool {
         }
         ElementKind::StairFlight => host == Some(ElementKind::Stair),
         ElementKind::RampFlight => host == Some(ElementKind::Ramp),
-        ElementKind::Plate | ElementKind::Member => host == Some(ElementKind::CurtainWall),
+        ElementKind::Plate | ElementKind::Member => matches!(
+            host,
+            Some(ElementKind::CurtainWall | ElementKind::ElementAssembly)
+        ),
         kind if is_generic_part(kind) => {
             host.is_some_and(|h| !matches!(h, ElementKind::Opening | ElementKind::Space))
         }
@@ -1671,6 +2014,8 @@ struct Context {
     types: BTreeMap<u128, u64>,
     /// The `IfcRepresentationMap` of each type with a representation, by the type's identifier.
     maps: BTreeMap<u128, u64>,
+    /// The `IfcDistributionPort` of each port, by the port's identifier.
+    ports: BTreeMap<u128, u64>,
 }
 
 struct Writer<'a> {
@@ -2057,6 +2402,28 @@ impl Writer<'_> {
         let mut site_parameters = self.spatial_head(site_id, site_spatial, site_placement);
         site_parameters.extend(std::iter::repeat_n(Parameter::Omitted, 4));
         site_parameters.push(site_address.map_or(Parameter::Omitted, reference));
+        if let Some(shape) = site_spatial
+            .body
+            .as_ref()
+            .map(|b| self.body(b, site_spatial.id, body, wcs))
+            .transpose()?
+            .flatten()
+            && let Some(representation) = site_parameters.get_mut(6)
+        {
+            *representation = reference(shape);
+        }
+        for (spatial, entity) in [
+            (&model.project, "IFCPROJECT"),
+            (&model.building, "IFCBUILDING"),
+        ] {
+            if spatial.body.is_some() {
+                self.loss.attribute(
+                    reasons::ATTRIBUTE_NOT_REPRESENTABLE,
+                    &format!("{entity}.Representation"),
+                    1,
+                );
+            }
+        }
         let site = self.add("IFCSITE", &site_parameters)?;
         self.spatial_extras(site_spatial, site)?;
         let building_placement = self.local_placement(Some(site_placement), wcs)?;
@@ -2109,6 +2476,7 @@ impl Writer<'_> {
             grids: BTreeMap::new(),
             types: BTreeMap::new(),
             maps: BTreeMap::new(),
+            ports: BTreeMap::new(),
         })
     }
 
@@ -2259,7 +2627,7 @@ impl Writer<'_> {
             );
         }
         let representation = match element.body.as_ref() {
-            Some(body) if !decomposes => self.body(body, element.id, context)?,
+            Some(body) if !decomposes => self.body(body, element.id, context.body, context.wcs)?,
             None if !decomposes => self.mapped(element, context)?,
             _ => None,
         }
@@ -2333,10 +2701,11 @@ impl Writer<'_> {
             }
             parameters.push(predefined);
         } else {
-            parameters.push(predefined);
+            extras::kind_attributes(element, predefined, &mut parameters)?;
         }
         let instance = self.add(element.kind.entity(), &parameters)?;
         context.elements.insert(element.id, instance);
+        self.ports(element, placement, instance, context)?;
         self.property_sets(element.id, &element.property_sets, Some(instance))?;
         self.quantity_sets(element.id, &element.quantity_sets, Some(instance))
             .map(drop)
@@ -2604,16 +2973,20 @@ impl Writer<'_> {
     fn group(&mut self, group: &Group, context: &Context) -> Result<()> {
         let id = self.global_id(group.id)?;
         let optional = |t: &Option<String>| t.as_deref().map_or(Parameter::Omitted, label);
-        let instance = self.add(
-            "IFCGROUP",
-            &[
-                id,
-                Parameter::Omitted,
-                label(&group.name),
-                optional(&group.description),
-                optional(&group.object_type),
-            ],
-        )?;
+        let mut parameters = vec![
+            id,
+            Parameter::Omitted,
+            label(&group.name),
+            optional(&group.description),
+            optional(&group.object_type),
+        ];
+        let entity = extras::group_record(&group.kind, &mut parameters);
+        if !self.target.supports(entity) {
+            Target::unrepresentable(&mut self.loss, entity, Some(&global_id(group.id)));
+            return Ok(());
+        }
+        let instance = self.add(entity, &parameters)?;
+        self.services(group, instance, context)?;
         let mut seen = BTreeSet::new();
         let mut members = Vec::with_capacity(group.members.len());
         for &member in &group.members {
@@ -2696,6 +3069,10 @@ impl Writer<'_> {
             parameters.push(enumeration("NOTDEFINED"));
         }
         parameters.push(predefined);
+        parameters.extend(std::iter::repeat_n(
+            Parameter::Omitted,
+            extras::trailing_type_attributes(element_type.kind),
+        ));
         let operations = match element_type.kind {
             ElementKind::Door => Some(DOOR_OPERATIONS),
             ElementKind::Window => Some(WINDOW_PARTITIONINGS),
@@ -2800,6 +3177,7 @@ impl Writer<'_> {
                 )?;
             }
         }
+        self.profile_sets(model, context, &mut materials)?;
         self.layer_usages(model, context, &sets)
     }
 
@@ -2862,8 +3240,8 @@ impl Writer<'_> {
     /// The product definition shape of a body, or `None` with a loss item when the body is
     /// degenerate. A number that is not finite is an error.
     /// The `IfcProductDefinitionShape` of a body; `None` when the body is not written (reported).
-    fn body(&mut self, body: &Body, owner: u128, context: &Context) -> Result<Option<u64>> {
-        let Some(representation) = self.body_shape(body, owner, context)? else {
+    fn body(&mut self, body: &Body, owner: u128, context: u64, wcs: u64) -> Result<Option<u64>> {
+        let Some(representation) = self.body_shape(body, owner, context, wcs)? else {
             return Ok(None);
         };
         self.product_shape(representation).map(Some)
@@ -2883,7 +3261,13 @@ impl Writer<'_> {
 
     /// The `IfcShapeRepresentation` of a body in the body context; `None` when the body is not
     /// written (reported against `owner`).
-    fn body_shape(&mut self, body: &Body, owner: u128, context: &Context) -> Result<Option<u64>> {
+    fn body_shape(
+        &mut self,
+        body: &Body,
+        owner: u128,
+        context: u64,
+        wcs: u64,
+    ) -> Result<Option<u64>> {
         let (item, kind) = match body {
             Body::Extrusion {
                 outer,
@@ -2901,7 +3285,7 @@ impl Writer<'_> {
                     return Err(invalid("geometry"));
                 }
                 (
-                    self.extrusion(outer, holes, direction, *depth, context.wcs)?,
+                    self.extrusion(outer, holes, direction, *depth, wcs)?,
                     ("SweptSolid", "IFCEXTRUDEDAREASOLID"),
                 )
             }
@@ -2928,7 +3312,7 @@ impl Writer<'_> {
         self.add(
             "IFCSHAPEREPRESENTATION",
             &[
-                reference(context.body),
+                reference(context),
                 label("Body"),
                 label(kind.0),
                 references(&[item]),
@@ -2952,7 +3336,9 @@ impl Writer<'_> {
         if !self.target.supports(entity) {
             return Ok(());
         }
-        let Some(representation) = self.body_shape(body, element_type.id, context)? else {
+        let Some(representation) =
+            self.body_shape(body, element_type.id, context.body, context.wcs)?
+        else {
             return Ok(());
         };
         let origin = self.axes(&Placement::default())?;

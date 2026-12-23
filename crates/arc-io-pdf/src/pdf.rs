@@ -31,6 +31,9 @@ const MAX_PAGE_MM: f64 = 14400.0 * 25.4 / 72.0;
 /// The largest radial error of one cubic piece of a quarter circle, relative to the radius.
 const QUARTER_ERROR: f64 = 2.7e-4;
 
+/// The compression level of the streams, fixed so that equal documents give equal bytes.
+const LEVEL: u8 = 6;
+
 struct Content {
     out: Vec<u8>,
     bad: bool,
@@ -39,6 +42,18 @@ struct Content {
     alphas: BTreeSet<u8>,
     /// The fonts (indices of the document's font list) the content draws with.
     fonts: BTreeSet<usize>,
+    /// The operators that set the graphics state in force, by [`Slot`]; empty: not set yet.
+    state: [Vec<u8>; 3],
+    /// The states that the open `q` operators saved.
+    saved: Vec<[Vec<u8>; 3]>,
+}
+
+/// The parts of the graphics state that are written only when they change.
+#[derive(Clone, Copy)]
+enum Slot {
+    Fill = 0,
+    Stroke = 1,
+    Pen = 2,
 }
 
 fn pt(mm: f64) -> f64 {
@@ -54,7 +69,31 @@ impl Content {
             arcs: 0,
             alphas: BTreeSet::new(),
             fonts: BTreeSet::new(),
+            state: Default::default(),
+            saved: Vec::new(),
         }
+    }
+
+    /// Keeps the operators written since `start` only when they change `slot`.
+    fn changed(&mut self, slot: Slot, start: usize) {
+        let new = self.out.split_off(start);
+        let held = &mut self.state[slot as usize];
+        if *held != new {
+            self.out.extend_from_slice(&new);
+            *held = new;
+        }
+    }
+
+    /// Saves the graphics state (`q`).
+    fn save(&mut self) {
+        self.s("q\n");
+        self.saved.push(self.state.clone());
+    }
+
+    /// Restores the graphics state of the matching [`save`](Self::save) (`Q`).
+    fn restore(&mut self) {
+        self.s("Q\n");
+        self.state = self.saved.pop().unwrap_or_default();
     }
 
     fn s(&mut self, text: &str) {
@@ -130,13 +169,18 @@ impl Content {
         }
     }
 
-    fn rgb(&mut self, color: Color, operator: &str) {
+    fn rgb(&mut self, color: Color, slot: Slot) {
+        let start = self.out.len();
         let [r, g, b, _] = srgb(color);
         for c in [r, g, b] {
             self.raw(f64::from(c) / 255.0);
         }
-        self.s(operator);
-        self.s("\n");
+        self.s(if matches!(slot, Slot::Fill) {
+            "rg\n"
+        } else {
+            "RG\n"
+        });
+        self.changed(slot, start);
     }
 
     /// Opens a graphics state for a color with alpha; returns whether `Q` must follow.
@@ -146,14 +190,15 @@ impl Content {
             return false;
         }
         self.alphas.insert(alpha);
-        self.s(&format!("q\n/A{alpha} gs\n"));
+        self.save();
+        self.s(&format!("/A{alpha} gs\n"));
         true
     }
 
     /// Fills closed loops, which combine by `rule`.
     fn fill(&mut self, paths: &[SubPath], color: Color, rule: FillRule) {
         let q = self.state(color);
-        self.rgb(color, "rg");
+        self.rgb(color, Slot::Fill);
         for p in paths {
             self.path(p);
         }
@@ -162,7 +207,7 @@ impl Content {
             FillRule::EvenOdd => "f*\n",
         });
         if q {
-            self.s("Q\n");
+            self.restore();
         }
     }
 
@@ -190,7 +235,8 @@ impl Content {
 
     fn stroke(&mut self, paths: &[SubPath], width: f64, pen: &Pen) {
         let q = self.state(pen.color);
-        self.rgb(pen.color, "RG");
+        self.rgb(pen.color, Slot::Stroke);
+        let start = self.out.len();
         self.n(width.max(0.0));
         self.s("w ");
         self.s(match pen.cap {
@@ -203,12 +249,13 @@ impl Content {
             JoinStyle::Round => "1 j\n",
             JoinStyle::Bevel => "2 j\n",
         });
+        self.changed(Slot::Pen, start);
         for p in paths {
             self.path(p);
         }
         self.s("S\n");
         if q {
-            self.s("Q\n");
+            self.restore();
         }
     }
 }
@@ -216,10 +263,11 @@ impl Content {
 /// Writes a document of one page per stream.
 ///
 /// The bytes depend only on the streams and the options (no date unless
-/// [`WriteOptions::creation_date`] is set). Content is uncompressed; layers are optional content
+/// [`WriteOptions::creation_date`] is set). Streams are deflated; layers are optional content
 /// groups; circular and elliptical arcs are cubic Bezier curves within [`WriteOptions::chord_mm`];
 /// fills use the nonzero rule; masks are filled in the paper color; outline glyph runs are
-/// reported and not written.
+/// reported and not written. The size limit counts page content before compression, which bounds
+/// the memory as well as the file.
 ///
 /// # Errors
 ///
@@ -527,16 +575,21 @@ impl File {
         );
         self.stream(
             base + 3,
-            &format!("/Length1 {}", program.file.len()),
+            &format!("/Length1 {} ", program.file.len()),
             &program.file,
         );
         self.stream(base + 4, "", &program.to_unicode);
     }
 
-    /// A stream object `number` with the entries `extra` and the bytes `data`, uncompressed.
+    /// A stream object `number` with the entries `extra` and the bytes `data`, deflated.
     fn stream(&mut self, number: usize, extra: &str, data: &[u8]) {
-        let mut body = format!("<< /Length {} {extra} >>\nstream\n", data.len()).into_bytes();
-        body.extend_from_slice(data);
+        let data = miniz_oxide::deflate::compress_to_vec_zlib(data, LEVEL);
+        let mut body = format!(
+            "<< /Length {} /Filter /FlateDecode {extra}>>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(&data);
         body.extend_from_slice(b"\nendstream");
         self.object(number, &body);
     }
@@ -592,10 +645,7 @@ impl File {
             )
             .as_bytes(),
         );
-        let mut body = format!("<< /Length {} >>\nstream\n", content.out.len()).into_bytes();
-        body.extend_from_slice(&content.out);
-        body.extend_from_slice(b"endstream");
-        self.object(number + 1, &body);
+        self.stream(number + 1, "", &content.out);
     }
 }
 
@@ -616,11 +666,13 @@ fn page_content(
         stream.paper_color.b,
         1.0,
     );
-    c.rgb(paper, "rg");
+    c.rgb(paper, Slot::Fill);
     c.s("0 0 ");
     c.n(stream.width);
     c.n(stream.height);
-    c.s("re f\nq\n4 M\n");
+    c.s("re f\n");
+    c.save();
+    c.s("4 M\n");
     let [lo, hi] = stream.area;
     c.xy(lo);
     c.n(hi.x - lo.x);
@@ -634,7 +686,7 @@ fn page_content(
         if open != Some(key) {
             close_run(&mut c, open);
             if let Some(clip) = key.0.and_then(|i| stream.clips.get(i)) {
-                c.s("q\n");
+                c.save();
                 let path = polyline_path(clip, cx)?;
                 c.path(&path);
                 c.s("W n\n");
@@ -648,7 +700,7 @@ fn page_content(
         item_out(&mut c, item, paper, cx, fonts, loss)?;
     }
     close_run(&mut c, open);
-    c.s("Q\n");
+    c.restore();
     Ok((c, used))
 }
 
@@ -663,7 +715,7 @@ fn glyphs_out(
     pen: &Pen,
 ) -> usize {
     let closes = c.state(pen.color);
-    c.rgb(pen.color, "rg");
+    c.rgb(pen.color, Slot::Fill);
     c.fonts.insert(font);
     let m = placement.matrix();
     let linear = [
@@ -688,7 +740,7 @@ fn glyphs_out(
         written += 1;
     }
     if closes {
-        c.s("Q\n");
+        c.restore();
     }
     written
 }
@@ -699,7 +751,7 @@ fn close_run(c: &mut Content, open: Option<(Option<usize>, Option<usize>)>) {
             c.s("EMC\n");
         }
         if clip.is_some() {
-            c.s("Q\n");
+            c.restore();
         }
     }
 }

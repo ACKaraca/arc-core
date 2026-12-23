@@ -1281,21 +1281,87 @@ pub fn show_commands(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>) -> Opti
     reply
 }
 
-/// The groups of the current command tab in a horizontal scroll area.
+/// The width of an arrow beside groups that overflow.
+const ARROW_W: f32 = 22.0;
+
+/// The arrow at one end of an overflowing command panel, which scrolls the groups that way;
+/// disabled at the end. Returns whether it was clicked.
+fn ribbon_arrow(ui: &mut Ui, look: &Look<'_>, right: bool, enabled: bool) -> bool {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ARROW_W, GROUP_H), sense);
+    // The sign is its own name: it reads the same in every language.
+    let sign = if right { "\u{203a}" } else { "\u{2039}" };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, sign));
+    let colors = look.colors;
+    let round = egui::CornerRadius::same(ROUNDING);
+    let fill = if enabled && response.hovered() {
+        colors.control_hover
+    } else {
+        colors.control
+    };
+    let box_ = rect.shrink2(egui::vec2(2.0, 0.0));
+    if enabled {
+        ui.painter().rect_filled(box_, round, fill);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            box_,
+            round,
+            egui::Stroke::new(1.5, colors.focus),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if enabled { colors.text } else { colors.border };
+    let (c, r) = (rect.center(), 4.5);
+    let s = if right { 1.0 } else { -1.0 };
+    let points = vec![
+        egui::pos2(c.x - s * r / 2.0, c.y - r),
+        egui::pos2(c.x + s * r / 2.0, c.y),
+        egui::pos2(c.x - s * r / 2.0, c.y + r),
+    ];
+    ui.painter()
+        .add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
+    response.clicked()
+}
+
+/// The groups of the current command tab in a horizontal scroll area, with an arrow at each end
+/// while they overflow the width.
 fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut Option<ToolReply>) {
     let colors = look.colors;
-    // A thin bar shows whenever the tools overflow the width; the floating bar only shows while
-    // the pointer is over it, so the tools past the edge could not be seen to exist.
     ui.scope(|ui| {
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
         // The vertical wheel over the bar scrolls it sideways; the setting is local to this scope,
         // so the viewport and vertical scroll areas keep their wheel.
         ui.style_mut().always_scroll_the_only_direction = true;
-        let track = ui.spacing().scroll.allocated_width();
-        let shown = egui::ScrollArea::horizontal()
-            .id_salt("arc-command-panel")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+        let flag = bar.state_id.with("overflow");
+        let overflowed: bool = ui.data(|d| d.get_temp(flag)).unwrap_or(false);
+        // Each tab keeps its own place: the offset of one says nothing about another.
+        let shown = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let step = (ui.available_width() * 0.6).max(ARROW_W);
+            let offset: [f32; 2] = ui
+                .data(|d| d.get_temp(flag.with("offset")))
+                .unwrap_or_default();
+            let mut moved = None;
+            if overflowed && ribbon_arrow(ui, look, false, offset[0] > 0.5) {
+                moved = Some((offset[0] - step).max(0.0));
+            }
+            // Kept for the arrow on the right, which is drawn after the groups.
+            let room = ui.available_width() - if overflowed { ARROW_W } else { 0.0 };
+            let mut area = egui::ScrollArea::horizontal()
+                .id_salt(("arc-command-panel", bar.current))
+                .max_width(room)
+                // The arrows show that there is more; a bar would lie on the lowest tools and take
+                // their clicks.
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, true]);
+            if let Some(to) = ui.data_mut(|d| d.remove_temp::<f32>(flag.with("go"))) {
+                area = area.horizontal_scroll_offset(to);
+            }
+            let shown = area.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // The same height for every tab: a group is a row, its label and the gap.
                     ui.set_min_height(GROUP_H);
@@ -1316,16 +1382,29 @@ fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut O
                     }
                 });
             });
-        // The bar takes its height only while the tools overflow, and the scroll area decides
-        // that from the frame before: the space is kept the same way when they do not, so the
-        // content below does not move when the tab changes.
-        let flag = bar.state_id.with("overflow");
-        let overflowed: bool = ui.data(|d| d.get_temp(flag)).unwrap_or(false);
-        if !overflowed {
-            // The gap that follows the scroll area counts toward the track.
-            ui.add_space((track - ui.spacing().item_spacing.y).max(0.0));
+            let most = (shown.content_size.x - shown.inner_rect.width()).max(0.0);
+            let at = shown.state.clamped_offset().x;
+            if overflowed && ribbon_arrow(ui, look, true, at < most - 0.5) {
+                moved = Some((at + step).min(most));
+            }
+            ui.data_mut(|d| {
+                d.insert_temp(flag.with("offset"), [at, most]);
+                if let Some(to) = moved {
+                    d.insert_temp(flag.with("go"), to);
+                }
+            });
+            if moved.is_some() {
+                ui.ctx().request_repaint();
+            }
+            shown
+        });
+        let shown = shown.inner;
+        // The arrows take their width from the groups, so they count as room for them.
+        let arrows = if overflowed { 2.0 * ARROW_W } else { 0.0 };
+        let now = shown.content_size.x > shown.inner_rect.width() + arrows + 0.5;
+        if now != overflowed {
+            ui.ctx().request_repaint();
         }
-        let now = shown.content_size.x > shown.inner_rect.width();
         ui.data_mut(|d| d.insert_temp(flag, now));
     });
 }
@@ -1510,19 +1589,24 @@ mod tests {
 
     /// The left edge of the last tool of the ribbon after the frames with `events` each.
     fn last_tool_x(ctx: &egui::Context, frames: Vec<Vec<egui::Event>>) -> f64 {
+        last_tool(ctx, 400.0, frames)[0]
+    }
+
+    /// The left and top edge of the last tool on a screen of `width` after `frames`.
+    fn last_tool(ctx: &egui::Context, width: f32, frames: Vec<Vec<egui::Event>>) -> [f64; 2] {
         let colors = arc_ui::Appearance::default().tokens().colors;
         let look = Look {
             icons: None,
             colors: &colors,
         };
         let bar = ribbon_bar();
-        let mut x = 0.0;
+        let mut at = [0.0; 2];
         for events in frames {
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(400.0, 200.0),
+                        egui::vec2(width, 200.0),
                     )),
                     events,
                     ..Default::default()
@@ -1532,7 +1616,7 @@ mod tests {
                 },
             );
             out.textures_delta.clear();
-            x = out
+            at = out
                 .platform_output
                 .accesskit_update
                 .and_then(|u| {
@@ -1541,9 +1625,9 @@ mod tests {
                         .filter(|(_, n)| n.label() == Some("Tool 29"))
                         .find_map(|(_, n)| n.bounds())
                 })
-                .map_or(x, |b| b.x0);
+                .map_or(at, |b| [b.x0, b.y0]);
         }
-        x
+        at
     }
 
     /// The height the ribbon takes for a bar of `tools` buttons after a few frames.
@@ -1582,6 +1666,72 @@ mod tests {
     fn the_ribbon_keeps_its_height_whether_or_not_its_tools_overflow() {
         let (few, many) = (ribbon_height(2), ribbon_height(30));
         assert!((few - many).abs() < 0.5, "{few} vs {many}");
+    }
+
+    #[test]
+    fn the_arrow_beside_an_overflowing_ribbon_scrolls_it_to_its_last_tool() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let before = last_tool_x(&ctx, vec![Vec::new(); 3]);
+        assert!(before > 400.0, "the tools do not overflow: {before}");
+        let at = egui::pos2(400.0 - ARROW_W / 2.0, TAB_H + 20.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut x = before;
+        for _ in 0..20 {
+            x = last_tool_x(
+                &ctx,
+                vec![
+                    vec![egui::Event::PointerMoved(at)],
+                    vec![button(true)],
+                    vec![button(false)],
+                    Vec::new(),
+                    Vec::new(),
+                ],
+            );
+        }
+        assert!(x < 400.0, "{before} {x}");
+    }
+
+    #[test]
+    fn a_click_low_on_an_overflowing_ribbon_does_not_scroll_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let before = last_tool_x(&ctx, vec![Vec::new(); 6]);
+        let mut y = TAB_H + 4.0;
+        while y < TAB_H + GROUP_H + 24.0 {
+            let pos = egui::pos2(330.0, y);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let frames = vec![
+                vec![egui::Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+                Vec::new(),
+            ];
+            let after = last_tool_x(&ctx, frames);
+            assert!((after - before).abs() < 0.5, "at {y}: {before} {after}");
+            y += 2.0;
+        }
+    }
+
+    #[test]
+    fn the_tools_of_an_overflowing_ribbon_stay_at_the_height_of_one_that_fits() {
+        let top = |width| {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            last_tool(&ctx, width, vec![Vec::new(); 6])[1]
+        };
+        let (narrow, wide) = (top(400.0), top(6000.0));
+        assert!((narrow - wide).abs() < 0.5, "{narrow} {wide}");
     }
 
     #[test]
