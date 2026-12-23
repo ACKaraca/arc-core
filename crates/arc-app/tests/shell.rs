@@ -1897,7 +1897,7 @@ fn a_new_device_after_a_loss_draws_the_open_document_again() {
     let settle = |shell: &mut Shell, app: &mut Application| {
         for _ in 0..200 {
             frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
-            shell.settle(app, Duration::from_millis(100));
+            shell.settle(app, shell::WAIT);
             if !shell.busy() {
                 break;
             }

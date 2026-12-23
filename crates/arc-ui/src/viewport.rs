@@ -23,6 +23,7 @@ use arc_command::prompt::{Prompt, PromptInput};
 use arc_geom::view::ViewFrame;
 use arc_gpu::{
     Anchor, Overlay, OverlayPrimitive, PickHit, PickRegion, RenderSettings, Renderer, Scene,
+    SceneLimits,
 };
 use egui::epaint::PathStroke;
 use egui::{
@@ -169,6 +170,9 @@ pub struct ViewportOutput {
     pub response: Response,
     /// The image size in pixels the viewport wants; resize the `arc_gpu::Viewport` to it.
     pub size: [u32; 2],
+    /// The pixels of `size` to a point of the widget: the window's, or less for a widget larger
+    /// than the renderer draws.
+    pub pixels_per_point: f64,
     /// The new camera for the `arc_gpu::Viewport`, when it changed.
     pub camera: Option<ViewFrame>,
     /// The pre-selected object, for `arc_gpu::Viewport::set_highlight`.
@@ -281,7 +285,10 @@ impl ViewportWidget {
     pub fn show(&mut self, ui: &mut Ui, input: ViewportInput<'_>) -> ViewportOutput {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.id = Some(response.id);
-        let ppp = f64::from(ui.ctx().pixels_per_point());
+        // An image larger than the renderer draws has fewer pixels per point and is stretched.
+        let longest = f64::from(rect.width().max(rect.height()).max(1.0));
+        let limit = f64::from(SceneLimits::DEFAULT.max_image_side);
+        let ppp = f64::from(ui.ctx().pixels_per_point()).min(limit / longest);
         let scale = ppp * f64::from(input.scale.factor());
         let size = pixel_size(rect, ppp);
         self.gestures.set_scale(scale);
@@ -338,6 +345,7 @@ impl ViewportWidget {
         let mut out = ViewportOutput {
             response: response.clone(),
             size,
+            pixels_per_point: ppp,
             camera,
             hover: None,
             overlay: Overlay::new(),

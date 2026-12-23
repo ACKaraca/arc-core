@@ -451,3 +451,49 @@ fn the_viewport_exposes_its_name_role_selection_and_prompt() {
         Some("0 objects selected. Pick the first point")
     );
 }
+
+#[test]
+fn a25_a_viewport_wider_than_the_renderer_draws_asks_for_a_smaller_image() {
+    let ctx = egui::Context::default();
+    let colors = ThemeId::HighContrastLight.theme().colors;
+    let commands = ViewportCommands::default();
+    let tolerance = Tolerance::DEFAULT;
+    let frame = top(100.0);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(10_000.0, 400.0),
+        )),
+        ..Default::default()
+    };
+    let mut widget = ViewportWidget::new();
+    let mut size = None;
+    let mut full = ctx.run_ui(input, |ui| {
+        let out = widget.show(
+            ui,
+            ViewportInput {
+                texture: None,
+                frame: &frame,
+                prompt: None,
+                selected: 0,
+                picker: &mut Fake,
+                commands: &commands,
+                localize: &English,
+                colors: &colors,
+                scale: UiScale::NORMAL,
+                tolerance: &tolerance,
+                name: "Top",
+                time: 0.0,
+                product: None,
+            },
+        );
+        size = Some((out.size, out.pixels_per_point, out.response.rect));
+    });
+    full.textures_delta.clear();
+    let (size, ppp, rect) = size.unwrap();
+    assert_eq!(size[0], 8192);
+    // Both sides shrink by the same factor, so the picture stretches back without distortion.
+    let expected = (f64::from(rect.height()) * ppp).round();
+    assert!((f64::from(size[1]) - expected).abs() < 0.5, "{size:?}");
+    assert!(ppp < 1.0);
+}

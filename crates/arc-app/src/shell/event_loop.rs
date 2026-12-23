@@ -300,8 +300,13 @@ impl Handler {
             .ok_or_else(|| Error::new(codes::WINDOW_SURFACE_FAILED))?;
         config.format = format;
         let max = self.gpu.device().limits().max_texture_dimension_2d;
+        let refused = config.width > max || config.height > max;
         config.width = config.width.min(max);
         config.height = config.height.min(max);
+        if refused {
+            let error = Error::new(codes::WINDOW_SIZE_REFUSED);
+            self.shell.report(&self.app, error);
+        }
         if let Err(e) = self.gpu.configure_surface(&surface, &config) {
             self.shell.error(e);
         }
@@ -333,7 +338,7 @@ impl Handler {
             window,
             surface,
             config,
-            refused: false,
+            refused,
             egui,
             renderer,
             textures: BTreeMap::new(),
@@ -464,6 +469,45 @@ impl Handler {
         }
     }
 
+    /// Draws the interface of one window and shows it.
+    fn present(
+        w: &mut Open,
+        gpu: &Gpu,
+        jobs: &[egui::ClippedPrimitive],
+        screen: &egui_wgpu::ScreenDescriptor,
+        mut encoder: wgpu::CommandEncoder,
+        surface_texture: Option<wgpu::SurfaceTexture>,
+    ) {
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut buffers = w
+            .renderer
+            .update_buffers(device, queue, &mut encoder, jobs, screen);
+        if let Some(target) = &surface_texture {
+            let view = target
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("arc-app egui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            w.renderer.render(&mut pass.forget_lifetime(), jobs, screen);
+        }
+        buffers.push(encoder.finish());
+        queue.submit(buffers);
+        if let Some(target) = surface_texture {
+            queue.present(target);
+        }
+    }
+
     #[allow(clippy::too_many_lines, reason = "one frame of the window")]
     fn redraw(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
         // The renderer of egui panics on a lost device; `about_to_wait` replaces it.
@@ -538,33 +582,11 @@ impl Handler {
             }
             _ => None,
         };
-        let mut buffers = w
-            .renderer
-            .update_buffers(&device, &queue, &mut encoder, &jobs, &screen);
-        if let Some(target) = &surface_texture {
-            let view = target
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("arc-app egui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            w.renderer
-                .render(&mut pass.forget_lifetime(), &jobs, &screen);
-        }
-        buffers.push(encoder.finish());
-        queue.submit(buffers);
-        if let Some(target) = surface_texture {
-            queue.present(target);
+        // A device can be lost while the frame is built, and egui-wgpu panics on a lost one. The
+        // loss callback runs when the device is polled; `about_to_wait` replaces the device.
+        let _ = device.poll(wgpu::PollType::Poll);
+        if !gpu.is_lost() {
+            Self::present(w, &gpu, &jobs, &screen, encoder, surface_texture);
         }
         for id in &full.textures_delta.free {
             w.renderer.free_texture(id);
@@ -715,10 +737,12 @@ impl ApplicationHandler for Handler {
                 self.sync_windows(event_loop);
                 self.request_redraw_all();
             }
+            // A minimized window keeps the size it had.
+            WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {}
             WindowEvent::Resized(size) => {
                 let mut wanted = w.config.clone();
-                wanted.width = size.width.max(1);
-                wanted.height = size.height.max(1);
+                wanted.width = size.width;
+                wanted.height = size.height;
                 let problem = if gpu.is_lost() {
                     None
                 } else {

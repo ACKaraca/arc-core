@@ -3596,7 +3596,7 @@ impl Panel for ViewportPanel {
         // crosshair sits and what the status bar reads.
         let resolved = frame.as_ref().and_then(|f| f.cursor);
         *cursor_digits = frame.as_ref().and_then(|f| f.precision).unwrap_or(3);
-        let ppp = f64::from(ui.ctx().pixels_per_point());
+        let ppp = out.pixels_per_point;
         let at = resolved
             .filter(|_| out.pointer_model.is_some())
             .and_then(|[x, y]| out.projection.model_to_pixel(&Point3::new(x, y, 0.0)))

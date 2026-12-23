@@ -1220,7 +1220,8 @@ needs no window:
   `winit`, restores its placement from the window-state file, presents through a surface of the
   `arc-gpu` device (`Gpu::instance`, `Gpu::adapter`; a non-sRGB surface format), keeps the last
   size the device accepted when it refuses a window size and reports that once
-  (`app.window.size_refused`), replaces a lost device (`Gpu::recreate`, `Shell::replace_gpu`: new
+  (`app.window.size_refused`; also once when a window opens larger than the device takes, and a
+  minimized window keeps its size), replaces a lost device (`Gpu::recreate`, `Shell::replace_gpu`: new
   windows, new viewports, every open document extracted again; a failed attempt is retried every
   two seconds), copies each new
   viewport frame into an `Rgba8Unorm` texture registered with the `egui-wgpu` renderer, saves the
