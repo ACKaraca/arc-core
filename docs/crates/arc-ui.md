@@ -305,7 +305,8 @@ Objects are listed as hyphenated identifier texts.
   them, else the space divides in proportion to what the parts need; a separator stops there.
 - A dragged tab joins a group at the tab position under the pointer or, over the middle of its
   content, at the end; over a group's outer quarter on a side it splits the group there; within
-  10 points of an outer edge of the area it docks along that edge; outside the window, or with
+  10 points of an outer edge of the area (4 at the top, where the tabs are) it docks along that
+  edge; outside the window, or with
   Ctrl (Command on macOS) held, it floats at the pointer. Before the release, the area it will
   take is shaded (the layout function run on a copy with the move applied), an insertion line
   shows a tab position, and a translucent copy of the panel follows the pointer. Escape ends the

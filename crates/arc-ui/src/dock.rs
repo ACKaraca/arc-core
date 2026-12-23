@@ -47,6 +47,8 @@ pub const MIN_FRACTION: f32 = 0.05;
 pub const MIN_PANE: egui::Vec2 = vec2(120.0, 80.0);
 /// The distance in points from an outer edge of the area within which a dragged tab docks there.
 const OUTER_EDGE: f32 = 10.0;
+/// The same at the top edge, where the tabs are.
+const TOP_EDGE: f32 = 4.0;
 /// The most the translucent copy of a dragged panel measures, in points.
 const GHOST: egui::Vec2 = vec2(240.0, 160.0);
 /// The largest coordinate of a floating window, in logical points.
@@ -1104,8 +1106,9 @@ impl DockArea {
         let edges = [
             (pos.x - area.left(), Side::Left),
             (area.right() - pos.x, Side::Right),
-            (pos.y - area.top(), Side::Top),
             (area.bottom() - pos.y, Side::Bottom),
+            // Counted as if the band were as wide as the others.
+            ((pos.y - area.top()) * OUTER_EDGE / TOP_EDGE, Side::Top),
         ];
         if let Some((_, side)) = edges
             .into_iter()
@@ -1194,6 +1197,7 @@ impl DockArea {
     }
 
     /// While a tab of this area is dragged: shows where it goes, and moves it on release.
+    #[allow(clippy::too_many_lines, reason = "one frame of the drag")]
     fn drag(
         self,
         ui: &Ui,
@@ -1279,7 +1283,21 @@ impl DockArea {
         }
         // The translucent copy of the panel travels with the pointer.
         let scale = (GHOST.x / size.x).min(GHOST.y / size.y).min(1.0);
-        let ghost = Rect::from_min_size(pos + vec2(t.metrics.icon, t.metrics.icon), size * scale);
+        let (size, off) = (size * scale, t.metrics.icon);
+        // Beside the pointer, on the other side of it where the window ends.
+        let screen = ctx.content_rect();
+        let beside = |p: f32, length: f32, end: f32| {
+            if p + off + length > end {
+                p - off - length
+            } else {
+                p + off
+            }
+        };
+        let at = egui::pos2(
+            beside(pos.x, size.x, screen.right()),
+            beside(pos.y, size.y, screen.bottom()),
+        );
+        let ghost = Rect::from_min_size(at, size);
         painter.rect(
             ghost,
             radius,
