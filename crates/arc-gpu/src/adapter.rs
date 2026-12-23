@@ -185,15 +185,18 @@ pub struct Gpu {
     queue: wgpu::Queue,
     report: Arc<AdapterReport>,
     health: Arc<Health>,
+    settings: Arc<GpuSettings>,
 }
 
-/// The limits every device is created with.
-fn required_limits() -> wgpu::Limits {
-    wgpu::Limits::downlevel_defaults()
+/// The limits a device is created with on an adapter offering `offered`: the downlevel
+/// defaults, with textures as large as the adapter allows, so a window surface can be as large
+/// as the screen.
+fn required_limits(offered: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits::downlevel_defaults().using_resolution(offered.clone())
 }
 
 fn suitable(adapter: &wgpu::Adapter) -> bool {
-    required_limits().check_limits(&adapter.limits())
+    wgpu::Limits::downlevel_defaults().check_limits(&adapter.limits())
         && adapter
             .get_downlevel_capabilities()
             .flags
@@ -256,13 +259,50 @@ impl Gpu {
         let Some((rank, _, adapter)) = ranked.into_iter().next() else {
             return Err(Error::new(codes::ADAPTER_NOT_FOUND));
         };
-        Self::from_adapter(instance, adapter, rank.0 > 0)
+        Self::from_adapter(instance, adapter, rank.0 > 0, settings.clone())
+    }
+
+    /// A new device by the settings this one was created with, for after a device loss.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gpu::new`].
+    pub fn recreate(&self) -> Result<Self> {
+        Self::new(&self.settings)
+    }
+
+    /// Configures a window surface on this device. A configuration the device refuses, such as a
+    /// size beyond its texture limit, is returned here instead of failing the next render.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.validation` or `gpu.out_of_memory` for a refused configuration; `gpu.timeout`.
+    pub fn configure_surface(
+        &self,
+        surface: &wgpu::Surface<'_>,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> Result<()> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        surface.configure(&self.device, config);
+        let validation = block_on(validation.pop(), REQUEST_TIMEOUT)?;
+        let memory = block_on(memory.pop(), REQUEST_TIMEOUT)?;
+        if let Some(error) = memory {
+            return Err(Error::new(codes::OUT_OF_MEMORY).with_detail("device", error.to_string()));
+        }
+        match validation {
+            Some(error) => {
+                Err(Error::new(codes::VALIDATION).with_detail("device", error.to_string()))
+            }
+            None => Ok(()),
+        }
     }
 
     fn from_adapter(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         fallback: bool,
+        settings: GpuSettings,
     ) -> Result<Self> {
         let info = adapter.get_info();
         let backend = BackendKind::from_wgpu(info.backend)
@@ -288,7 +328,7 @@ impl Gpu {
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("arc-gpu device"),
             required_features: wgpu::Features::empty(),
-            required_limits: required_limits(),
+            required_limits: required_limits(&adapter.limits()),
             ..wgpu::DeviceDescriptor::default()
         };
         let (device, queue) = block_on(adapter.request_device(&descriptor), REQUEST_TIMEOUT)?
@@ -324,6 +364,7 @@ impl Gpu {
                 max_samples: samples,
             }),
             health,
+            settings: Arc::new(settings),
         })
     }
 
@@ -433,6 +474,25 @@ mod tests {
                 (Gl, Discrete),
                 (Gl, Software),
             ]
+        );
+    }
+
+    #[test]
+    fn a_device_takes_the_texture_sizes_of_its_adapter_and_nothing_more() {
+        let offered = wgpu::Limits {
+            max_texture_dimension_2d: 16_384,
+            ..wgpu::Limits::default()
+        };
+        let asked = required_limits(&offered);
+        let baseline = wgpu::Limits::downlevel_defaults();
+        assert_eq!(asked.max_texture_dimension_2d, 16_384);
+        assert_eq!(asked.max_bind_groups, baseline.max_bind_groups);
+        assert_eq!(asked.max_buffer_size, baseline.max_buffer_size);
+
+        let gpu = Gpu::new(&GpuSettings::default()).expect("an adapter");
+        assert_eq!(
+            gpu.device().limits().max_texture_dimension_2d,
+            gpu.adapter().limits().max_texture_dimension_2d
         );
     }
 

@@ -254,6 +254,10 @@ fn store_revoke(store: &mut SettingsStore, file: Option<&Path>, client: &str) ->
 struct TraceLog;
 
 impl Log for TraceLog {
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "the log macros grow branches when a dependency turns on `tracing/log`"
+    )]
     fn log(&self, level: LogLevel, event: &str, _detail: &str) {
         match level {
             LogLevel::Debug => tracing::debug!(event = event, "automation"),

@@ -828,6 +828,8 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   per side), the camera for `arc_gpu::Viewport::set_camera`, the pre-selected object for
   `set_highlight`, the rubber-band overlay for `set_overlay`, the selection intent, the prompt
   answer for `CommandLine::answer` and the errors of the frame.
+  A widget longer than the renderer draws (`max_image_side`) asks for fewer pixels per point on
+  both sides, which `ViewportOutput::pixels_per_point` reports; the picture is stretched back.
 - Rubber bands are `arc-gpu` overlay primitives in screen pixels: a window is a closed solid
   outline in the viewport selection token, a crossing a dashed outline (6 points on, 4 off, at
   most 256 dashes per side) in the pre-selection token, each over a fill of its token at alpha

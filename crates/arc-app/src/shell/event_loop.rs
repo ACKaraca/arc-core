@@ -37,6 +37,8 @@ use crate::single_instance::SingleInstance;
 const FORWARD_POLL: Duration = Duration::from_millis(250);
 /// The longest wait for a redraw that no input asks for.
 const MAX_WAKE: Duration = Duration::from_secs(60);
+/// The shortest time between two attempts to replace a lost graphics device.
+const DEVICE_RETRY: Duration = Duration::from_secs(2);
 use crate::window_state::{Monitor, Placement, WindowStates, clamp, rescale};
 
 /// The identifier of the main window in the window-state file.
@@ -130,6 +132,8 @@ pub fn run(startup: Startup) -> Result<()> {
         automation: Automation::new(),
         automation_dir: startup.automation_dir,
         automation_applied: None,
+        reopen: false,
+        replaced: None,
     };
     event_loop.run_app(&mut handler).map_err(window_error)?;
     handler.failure.map_or(Ok(()), Err)
@@ -147,7 +151,10 @@ struct Open {
     key: String,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
+    /// The last configuration the device accepted.
     config: wgpu::SurfaceConfiguration,
+    /// The device refused the window's size, and that was reported.
+    refused: bool,
     egui: egui_winit::State,
     renderer: egui_wgpu::Renderer,
     textures: BTreeMap<TabId, Registered>,
@@ -182,6 +189,32 @@ struct Handler {
     automation_dir: Option<PathBuf>,
     /// The effective value of the automation switch the socket was last applied for.
     automation_applied: Option<bool>,
+    /// The windows of a lost device are gone and the new ones are not open yet.
+    reopen: bool,
+    /// When a lost device was last replaced.
+    replaced: Option<Instant>,
+}
+
+/// Configures a surface with `wanted`. When the device refuses it, the surface is configured
+/// with `good` again, which stays as it is; the refusal is returned the first time in a row.
+fn keep_last_good<C>(
+    good: &mut C,
+    wanted: C,
+    refused: &mut bool,
+    mut configure: impl FnMut(&C) -> Result<()>,
+) -> Option<Error> {
+    match configure(&wanted) {
+        Ok(()) => {
+            *good = wanted;
+            *refused = false;
+            None
+        }
+        Err(e) => {
+            // It worked before; if it does not now, the next frame tries again.
+            let _ = configure(good);
+            (!std::mem::replace(refused, true)).then_some(e)
+        }
+    }
 }
 
 fn monitors(event_loop: &ActiveEventLoop) -> (Vec<Monitor>, usize) {
@@ -287,7 +320,17 @@ impl Handler {
             .get_default_config(self.gpu.adapter(), size.width.max(1), size.height.max(1))
             .ok_or_else(|| Error::new(codes::WINDOW_SURFACE_FAILED))?;
         config.format = format;
-        surface.configure(self.gpu.device(), &config);
+        let max = self.gpu.device().limits().max_texture_dimension_2d;
+        let refused = config.width > max || config.height > max;
+        config.width = config.width.min(max);
+        config.height = config.height.min(max);
+        if refused {
+            let error = Error::new(codes::WINDOW_SIZE_REFUSED);
+            self.shell.report(&self.app, error);
+        }
+        if let Err(e) = self.gpu.configure_surface(&surface, &config) {
+            self.shell.error(e);
+        }
         let ctx = egui::Context::default();
         platform::install_fonts(&ctx);
         #[allow(clippy::cast_possible_truncation, reason = "a scale factor")]
@@ -316,6 +359,7 @@ impl Handler {
             window,
             surface,
             config,
+            refused,
             egui,
             renderer,
             textures: BTreeMap::new(),
@@ -449,8 +493,51 @@ impl Handler {
         }
     }
 
+    /// Draws the interface of one window and shows it.
+    fn present(
+        w: &mut Open,
+        gpu: &Gpu,
+        jobs: &[egui::ClippedPrimitive],
+        screen: &egui_wgpu::ScreenDescriptor,
+        mut encoder: wgpu::CommandEncoder,
+        surface_texture: Option<wgpu::SurfaceTexture>,
+    ) {
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let mut buffers = w
+            .renderer
+            .update_buffers(device, queue, &mut encoder, jobs, screen);
+        if let Some(target) = &surface_texture {
+            let view = target
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("arc-app egui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            w.renderer.render(&mut pass.forget_lifetime(), jobs, screen);
+        }
+        buffers.push(encoder.finish());
+        queue.submit(buffers);
+        if let Some(target) = surface_texture {
+            queue.present(target);
+        }
+    }
+
     #[allow(clippy::too_many_lines, reason = "one frame of the window")]
     fn redraw(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        // The renderer of egui panics on a lost device; `about_to_wait` replaces it.
+        if self.gpu.is_lost() {
+            return;
+        }
         let device = self.gpu.device().clone();
         let queue = self.gpu.queue().clone();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -512,39 +599,22 @@ impl Handler {
         let surface_texture = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                w.surface.configure(&device, &w.config);
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Lost
+            | wgpu::CurrentSurfaceTexture::Validation => {
+                // Draw again on the fresh surface, so the old picture does not stay.
+                if gpu.configure_surface(&w.surface, &w.config).is_ok() && !w.refused {
+                    w.window.request_redraw();
+                }
                 None
             }
             _ => None,
         };
-        let mut buffers = w
-            .renderer
-            .update_buffers(&device, &queue, &mut encoder, &jobs, &screen);
-        if let Some(target) = &surface_texture {
-            let view = target
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("arc-app egui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            w.renderer
-                .render(&mut pass.forget_lifetime(), &jobs, &screen);
-        }
-        buffers.push(encoder.finish());
-        queue.submit(buffers);
-        if let Some(target) = surface_texture {
-            queue.present(target);
+        // A device can be lost while the frame is built, and egui-wgpu panics on a lost one. The
+        // loss callback runs when the device is polled; `about_to_wait` replaces the device.
+        let _ = device.poll(wgpu::PollType::Poll);
+        if !gpu.is_lost() {
+            Self::present(w, &gpu, &jobs, &screen, encoder, surface_texture);
         }
         for id in &full.textures_delta.free {
             w.renderer.free_texture(id);
@@ -680,7 +750,7 @@ impl ApplicationHandler for Handler {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let main = self.window.as_ref().is_some_and(|w| w.window.id() == id);
-        let device = self.gpu.device().clone();
+        let gpu = self.gpu.clone();
         let Some(w) = self.open_mut(id) else {
             return;
         };
@@ -695,11 +765,24 @@ impl ApplicationHandler for Handler {
                 self.sync_windows(event_loop);
                 self.request_redraw_all();
             }
+            // A minimized window keeps the size it had.
+            WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {}
             WindowEvent::Resized(size) => {
-                w.config.width = size.width.max(1);
-                w.config.height = size.height.max(1);
-                w.surface.configure(&device, &w.config);
+                let mut wanted = w.config.clone();
+                wanted.width = size.width;
+                wanted.height = size.height;
+                let problem = if gpu.is_lost() {
+                    None
+                } else {
+                    keep_last_good(&mut w.config, wanted, &mut w.refused, |c| {
+                        gpu.configure_surface(&w.surface, c)
+                    })
+                };
                 w.window.request_redraw();
+                if let Some(e) = problem {
+                    let e = Error::new(codes::WINDOW_SIZE_REFUSED).with_source(e);
+                    self.shell.report(&self.app, e);
+                }
                 self.save_placement(event_loop, Some(id));
             }
             WindowEvent::Moved(_) => self.save_placement(event_loop, Some(id)),
@@ -724,8 +807,17 @@ impl ApplicationHandler for Handler {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.receive_forwarded();
         self.apply_automation();
+        // The loss callback runs when the device is polled.
+        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        if self.reopen || self.gpu.is_lost() {
+            self.replace_device(event_loop);
+        }
         let now = Instant::now();
         let mut next = self.instance.as_ref().map(|_| now + FORWARD_POLL);
+        if self.reopen || self.gpu.is_lost() {
+            let retry = now + DEVICE_RETRY;
+            next = Some(next.map_or(retry, |n| n.min(retry)));
+        }
         for w in self.window.iter_mut().chain(&mut self.floating) {
             match w.wake {
                 Some(at) if at <= now => {
@@ -748,6 +840,41 @@ impl ApplicationHandler for Handler {
 }
 
 impl Handler {
+    /// After a device loss: a new device and new windows on it, with every document drawn again.
+    /// What cannot be made yet is tried again later, so the loss never ends the program.
+    fn replace_device(&mut self, event_loop: &ActiveEventLoop) {
+        if self.replaced.is_some_and(|at| at.elapsed() < DEVICE_RETRY) {
+            return;
+        }
+        self.replaced = Some(Instant::now());
+        if self.gpu.is_lost() {
+            let gpu = match self.gpu.recreate() {
+                Ok(gpu) => gpu,
+                Err(e) => {
+                    self.shell.error(e);
+                    return;
+                }
+            };
+            if !self.reopen {
+                self.save_placement(event_loop, None);
+            }
+            self.reopen = true;
+            self.floating.clear();
+            self.window = None;
+            self.gpu = gpu.clone();
+            self.shell.replace_gpu(&self.app, gpu);
+        }
+        match self.open_window(event_loop, None) {
+            Ok(w) => {
+                w.window.request_redraw();
+                self.window = Some(w);
+                self.reopen = false;
+                self.sync_windows(event_loop);
+            }
+            Err(e) => self.shell.error(e),
+        }
+    }
+
     /// Opens the files other starts forwarded, through the application's open flow. Paths are
     /// not logged.
     fn receive_forwarded(&mut self) {
@@ -792,5 +919,32 @@ impl Handler {
         ) {
             self.shell.error(e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_size_keeps_the_last_good_one_and_is_reported_once() {
+        let (mut good, mut refused) = (1000_u32, false);
+        let mut set = Vec::new();
+        let mut reports = 0;
+        for wanted in [3000, 9000, 9001, 2000, 9002] {
+            let problem = keep_last_good(&mut good, wanted, &mut refused, |size| {
+                set.push(*size);
+                if *size > 4096 {
+                    return Err(Error::new(codes::WINDOW_SIZE_REFUSED));
+                }
+                Ok(())
+            });
+            reports += u32::from(problem.is_some());
+        }
+        // Every refusal is followed by the last good size, so the surface stays usable.
+        assert_eq!(set, [3000, 9000, 3000, 9001, 3000, 2000, 9002, 2000]);
+        assert_eq!(good, 2000);
+        // Once for the two refusals in a row, once more after a size that worked.
+        assert_eq!(reports, 2);
     }
 }
