@@ -127,6 +127,7 @@ app-close-discard = Don't Save
 app-close-cancel = Cancel
 app-window-failed = The application window could not be opened.
 app-window-surface-failed = The graphics device cannot draw into the application window.
+app-window-size-refused = The graphics device cannot draw a window this large. The picture keeps the last size that worked; make the window smaller.
 
 app-menu-file = File
 app-menu-edit = Edit

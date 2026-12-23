@@ -294,6 +294,12 @@ pub mod codes {
         category: Category::FailedOperation,
         message_id: "app-window-surface-failed",
     };
+    /// The GPU device refused a window size; the window keeps the last size that worked.
+    pub const WINDOW_SIZE_REFUSED: ErrorCode = ErrorCode {
+        code: "app.window.size_refused",
+        category: Category::FailedOperation,
+        message_id: "app-window-size-refused",
+    };
 
     /// Every code of this crate, for the registry check.
     pub const ALL: &[ErrorCode] = &[
@@ -341,6 +347,7 @@ pub mod codes {
         DOCUMENT_NO_PATH,
         WINDOW_FAILED,
         WINDOW_SURFACE_FAILED,
+        WINDOW_SIZE_REFUSED,
     ];
 }
 

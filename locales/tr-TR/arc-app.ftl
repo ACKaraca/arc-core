@@ -99,6 +99,7 @@ app-close-discard = Kaydetme
 app-close-cancel = Vazgeç
 app-window-failed = Uygulama penceresi açılamadı.
 app-window-surface-failed = Grafik aygıtı uygulama penceresine çizim yapamıyor.
+app-window-size-refused = Grafik aygıtı bu büyüklükte bir pencereye çizim yapamıyor. Görüntü, çalışan son boyutta kalıyor; pencereyi küçültün.
 
 app-menu-file = Dosya
 app-menu-edit = Düzenle

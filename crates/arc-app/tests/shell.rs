@@ -1887,6 +1887,34 @@ fn a_document_that_was_never_shown_does_not_keep_the_shell_busy() {
 }
 
 #[test]
+fn a_new_device_after_a_loss_draws_the_open_document_again() {
+    let gpu = arc_gpu::Gpu::new(&arc_gpu::GpuSettings::default()).unwrap();
+    let dir = TempDir::new("new-device");
+    let mut app = app(&dir.0.join("data"), false);
+    let mut shell = Shell::new(&app, config(), Some(gpu.clone()));
+    let ctx = egui::Context::default();
+    app.new_document().unwrap();
+    let settle = |shell: &mut Shell, app: &mut Application| {
+        for _ in 0..200 {
+            frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+            shell.settle(app, shell::WAIT);
+            if !shell.busy() {
+                break;
+            }
+        }
+        shell.viewport_frames()
+    };
+    let before = settle(&mut shell, &mut app);
+    assert_eq!(before.len(), 1);
+    shell.replace_gpu(&app, gpu.recreate().unwrap());
+    assert!(shell.viewport_frames().is_empty());
+    let after = settle(&mut shell, &mut app);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].0, before[0].0);
+    assert!(shell.errors().is_empty(), "{:?}", shell.errors());
+}
+
+#[test]
 fn the_start_screen_starts_with_a_product_entry_and_edits_the_recent_list() {
     let dir = TempDir::new("start-screen");
     let seen = Arc::new(Mutex::new(Seen {

@@ -913,6 +913,16 @@ fn session(app: &Application, surface: Surface) -> Session {
     session
 }
 
+/// A driver that extracts the whole of `document`.
+fn extraction_of(
+    extractors: &ExtractorRegistry,
+    document: &arc_doc::Document,
+) -> Result<ExtractionDriver> {
+    let driver = ExtractionDriver::new(extractors.clone(), EXTRACTION_WORKERS)?;
+    driver.submit_changes(&document.snapshot(), &Changes::All);
+    Ok(driver)
+}
+
 /// The controller's output; without a selection of its own the status reads the tab's selection.
 fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> InteractionOutput {
     let mut out = controller.output();
@@ -1378,12 +1388,34 @@ impl Shell {
         }
     }
 
+    /// Continues on `gpu`, a new device after the old one was lost: every tab gets a new viewport
+    /// and extracts its document again. Cameras, selections and running tools stay.
+    pub fn replace_gpu(&mut self, app: &Application, gpu: Gpu) {
+        self.gpu = Some(gpu);
+        // Built into textures of the old renderer.
+        self.icons = None;
+        self.icons_failed = None;
+        let mut errors = Vec::new();
+        for (id, view) in &mut self.views {
+            view.viewport = None;
+            view.hover_pick = Arc::default();
+            view.display.forget();
+            if let Ok(tab) = app.tab(*id) {
+                match extraction_of(&self.extractors, tab.document()) {
+                    Ok(driver) => view.extraction = Some(driver),
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+        for e in errors {
+            self.error(e);
+        }
+    }
+
     fn new_view(&self, document: &arc_doc::Document) -> Result<View> {
         let events = document.subscribe();
         let extraction = if self.gpu.is_some() {
-            let driver = ExtractionDriver::new(self.extractors.clone(), EXTRACTION_WORKERS)?;
-            driver.submit_changes(&document.snapshot(), &Changes::All);
-            Some(driver)
+            Some(extraction_of(&self.extractors, document)?)
         } else {
             None
         };
@@ -3565,7 +3597,7 @@ impl Panel for ViewportPanel {
         // crosshair sits and what the status bar reads.
         let resolved = frame.as_ref().and_then(|f| f.cursor);
         *cursor_digits = frame.as_ref().and_then(|f| f.precision).unwrap_or(3);
-        let ppp = f64::from(ui.ctx().pixels_per_point());
+        let ppp = out.pixels_per_point;
         let at = resolved
             .filter(|_| out.pointer_model.is_some())
             .and_then(|[x, y]| out.projection.model_to_pixel(&Point3::new(x, y, 0.0)))
