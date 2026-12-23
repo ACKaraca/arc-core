@@ -184,14 +184,19 @@ pub(super) fn dialog(
                     _ => (NAME, egui::TextEdit::singleline(text)),
                 };
                 let label = ui.label(label.text(localize));
-                let response = ui.add(field.desired_width(f32::INFINITY));
-                let response = response.labelled_by(label.id);
-                if ui.memory(|memory| memory.focused().is_none()) {
-                    response.request_focus();
-                }
+                // A long text scrolls: the buttons stay in the window.
+                let response = egui::ScrollArea::vertical()
+                    .max_height(m.row_height * 10.0)
+                    .show(ui, |ui| ui.add(field.desired_width(f32::INFINITY)))
+                    .inner
+                    .labelled_by(label.id);
+                // Asked first: taking the focus back would hide that Enter gave it up.
                 enter = question != Question::Import
                     && response.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !enter && ui.memory(|memory| memory.focused().is_none()) {
+                    response.request_focus();
+                }
             }
             ui.add_space(m.margin);
             ui.horizontal(|ui| {

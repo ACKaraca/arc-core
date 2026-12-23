@@ -2049,17 +2049,11 @@ fn a_workspace_is_saved_and_the_last_arrangement_returns_at_the_next_start() {
     shell.layout_mut().close("test.line").unwrap();
     let changed = shell.layout().clone();
 
-    let dialog = choose_workspace_entry(&mut shell, &mut app, &ctx, "Save As…");
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Save As…");
     let typed = vec![egui::Event::Text("Narrow".into())];
     frame(&mut shell, &mut app, &ctx, typed, Vec::new(), false);
-    frame(
-        &mut shell,
-        &mut app,
-        &ctx,
-        click(button(&dialog.nodes, "OK")),
-        Vec::new(),
-        false,
-    );
+    let enter = vec![key(egui::Key::Enter, egui::Modifiers::NONE)];
+    frame(&mut shell, &mut app, &ctx, enter, Vec::new(), false);
     assert_eq!(shell.workspaces().unwrap().active().name(), "Narrow");
 
     // The built-in one is as delivered; the arrangement of the saved one comes back with it.
@@ -2105,6 +2099,21 @@ fn a_workspace_is_saved_and_the_last_arrangement_returns_at_the_next_start() {
         ["Default", "Narrow", "Narrow 2"]
     );
 
+    // A long text scrolls: the buttons stay in the window.
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Add from Text\u{2026}");
+    let long = vec![egui::Event::Paste("line\n".repeat(36))];
+    frame(&mut shell, &mut app, &ctx, long, Vec::new(), false);
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    let dialog = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    let cancel = button(&dialog.nodes, "Cancel");
+    assert!(
+        cancel.bounds().unwrap().y1 <= 600.0,
+        "{:?}",
+        cancel.bounds()
+    );
+    let cancel = click(cancel);
+    frame(&mut shell, &mut app, &ctx, cancel, Vec::new(), false);
+
     // Delete asks first.
     let dialog = choose_workspace_entry(&mut shell, &mut app, &ctx, "Delete");
     assert_eq!(shell.workspaces().unwrap().names().len(), 3);
@@ -2141,7 +2150,10 @@ fn a_floating_window_that_moved_keeps_its_place_in_the_arrangement() {
     let floated = [1.0, 2.0, 300.0, 200.0];
     shell.layout_mut().float("test.line", floated).unwrap();
     let id = shell.windows()[0].id.clone();
+    shell.place_window(&id, Some([50.0, 60.0]), [320.0, 240.0]);
     let moved = [50.0, 60.0, 320.0, 240.0];
-    shell.place_window(&id, moved);
+    assert_eq!(shell.layout().floating()[0].rect, moved);
+    // A window system that does not say where the window is moves nothing.
+    shell.place_window(&id, None, [320.0, 240.0]);
     assert_eq!(shell.layout().floating()[0].rect, moved);
 }

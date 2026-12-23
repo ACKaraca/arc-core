@@ -1198,7 +1198,8 @@ needs no window:
   is reported and written back unchanged; a damaged file is set aside as a settings file is, and
   a file that cannot be read is reported once and left as it is for the whole session.
 - A floating window's place is part of the arrangement and of the workspaces saved from it
-  (`Shell::place_window`); switching moves the open windows.
+  (`Shell::place_window`); switching moves the open windows. A window system that does not say
+  where a window is leaves the kept position as it is.
 - A floating window without a saved placement is brought onto a screen before it opens.
 
 ### Floating dock trees as windows (CORE-APP-002, CORE-UI-001)

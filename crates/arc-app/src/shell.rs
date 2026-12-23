@@ -1390,13 +1390,20 @@ impl Shell {
 
     /// Records that window `id` now stands at `rect` (screen rectangle in logical points), so
     /// that the arrangement and the workspaces saved from it keep the place.
-    pub fn place_window(&mut self, id: &str, rect: [f32; 4]) {
+    pub fn place_window(&mut self, id: &str, position: Option<[f32; 2]>, size: [f32; 2]) {
         let windows = self.windows();
-        let Some(at) = windows.iter().position(|w| w.id == id) else {
+        let Some((at, window)) = windows.iter().enumerate().find(|(_, w)| w.id == id) else {
             return;
         };
-        let near = |w: &WindowModel| w.rect.iter().zip(rect).all(|(a, b)| (a - b).abs() < 2.0);
-        if !windows.get(at).is_some_and(near) {
+        let [x, y, ..] = window.rect;
+        let [left, top] = position.unwrap_or([x, y]);
+        let rect = [left, top, size[0], size[1]];
+        if window
+            .rect
+            .iter()
+            .zip(rect)
+            .any(|(a, b)| (a - b).abs() >= 2.0)
+        {
             self.layout.set_floating_rect(at, rect);
         }
     }

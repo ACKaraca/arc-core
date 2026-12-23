@@ -251,6 +251,12 @@ fn placement(rect: [f32; 4], monitor: &Monitor) -> Placement {
     }
 }
 
+/// Physical pixels as logical points at `monitor`'s scale: what [`placement`] multiplies back.
+fn logical(pixels: [f64; 2], monitor: &Monitor) -> [f32; 2] {
+    #[allow(clippy::cast_possible_truncation, reason = "screen coordinates")]
+    pixels.map(|v| (v / monitor.scale) as f32)
+}
+
 /// The size of the main window when no placement was saved: 1440 by 900 points, at most nine
 /// tenths of the primary monitor.
 fn default_size(monitor: Option<&Monitor>) -> [f64; 2] {
@@ -370,25 +376,24 @@ impl Handler {
 
     /// Saves the placement of window `id`, or of every window with `None`.
     fn save_placement(&mut self, event_loop: &ActiveEventLoop, id: Option<WindowId>) {
-        let (list, _) = monitors(event_loop);
+        let (list, primary) = monitors(event_loop);
         let windows = self.window.iter().chain(&self.floating);
         for w in windows.filter(|w| id.is_none_or(|id| w.window.id() == id)) {
-            let position = w.window.outer_position().unwrap_or_default();
+            // Some window systems do not say where a window is.
+            let at = w.window.outer_position().ok();
+            let position = at.unwrap_or_default();
             let size = w.window.inner_size();
             // A minimized window reports a place that is no place.
             if w.window.is_minimized() == Some(true) {
                 continue;
             }
-            if w.key != MAIN_WINDOW && !w.window.is_maximized() {
-                let s = w.window.scale_factor();
-                #[allow(clippy::cast_possible_truncation, reason = "screen coordinates")]
-                let rect = [
-                    (f64::from(position.x) / s) as f32,
-                    (f64::from(position.y) / s) as f32,
-                    (f64::from(size.width) / s) as f32,
-                    (f64::from(size.height) / s) as f32,
-                ];
-                self.shell.place_window(&w.key, rect);
+            if w.key != MAIN_WINDOW
+                && !w.window.is_maximized()
+                && let Some(monitor) = list.get(primary)
+            {
+                let at = at.map(|p| logical([p.x.into(), p.y.into()], monitor));
+                let size = logical([size.width.into(), size.height.into()], monitor);
+                self.shell.place_window(&w.key, at, size);
             }
             self.states.save(
                 &list,
@@ -942,6 +947,19 @@ impl Handler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_place_survives_the_way_to_the_layout_and_back() {
+        let monitor = Monitor {
+            position: [0, 0],
+            size: [3840, 2160],
+            scale: 1.5,
+        };
+        let [x, y] = logical([3000.0, 150.0], &monitor);
+        let [w, h] = logical([600.0, 450.0], &monitor);
+        let back = placement([x, y, w, h], &monitor);
+        assert_eq!((back.position, back.size), ([3000, 150], [600, 450]));
+    }
 
     #[test]
     fn a_refused_size_keeps_the_last_good_one_and_is_reported_once() {
