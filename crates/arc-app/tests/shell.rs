@@ -22,7 +22,7 @@ use arc_app::product::{Entry, FileType, PathDialog, PathFilter, PathMode, Produc
 use arc_app::recent::RecentFiles;
 use arc_app::shell::platform::{self, Done, FileDialogs, NativeMenu};
 use arc_app::shell::{
-    self, CommandLinePanel, FrameInput, Request, Shell, ShellConfig, ViewportPanel,
+    self, CommandLinePanel, FrameInput, Request, Shell, ShellConfig, UserFiles, ViewportPanel,
 };
 use arc_base::error::Value;
 use arc_base::{IdGenerator, Limits};
@@ -49,6 +49,12 @@ impl Localize for Names {
         }
         Some(
             match id {
+                "app-menu-view" => "View",
+                "app-workspaces" => "Workspaces",
+                "app-workspace-default" => "Default",
+                "app-workspace-save-as" => "Save As…",
+                "app-workspace-delete" => "Delete",
+                "app-workspace-ok" => "OK",
                 "app-close-save" => "Save",
                 "app-close-discard" => "Discard",
                 "app-close-cancel" => "Cancel",
@@ -1935,4 +1941,80 @@ fn the_start_screen_starts_with_a_product_entry_and_edits_the_recent_list() {
     press(&mut app, "test-design");
     assert_eq!(app.tabs().len(), 1);
     assert_eq!(seen.lock().unwrap().invoked, ["test.design"]);
+}
+
+/// Opens View, then Workspaces, then clicks the entry `name` (CORE-UI-002).
+fn choose_workspace_entry(
+    shell: &mut Shell,
+    app: &mut Application,
+    ctx: &egui::Context,
+    name: &str,
+) -> Run {
+    let step = |shell: &mut Shell, app: &mut Application, events| {
+        frame(shell, app, ctx, events, Vec::new(), false);
+        // A dialog takes a frame to size itself before it can be used.
+        frame(shell, app, ctx, Vec::new(), Vec::new(), false);
+        frame(shell, app, ctx, Vec::new(), Vec::new(), false)
+    };
+    let shown = step(shell, app, Vec::new());
+    let shown = step(shell, app, click(button(&shown.nodes, "View")));
+    let submenu = shown
+        .nodes
+        .iter()
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Workspaces")))
+        .unwrap();
+    let shown = step(shell, app, click(submenu));
+    let entry = shown
+        .nodes
+        .iter()
+        .find(|n| n.label() == Some(name))
+        .unwrap_or_else(|| panic!("no entry {name}"));
+    step(shell, app, click(entry))
+}
+
+#[test]
+fn a_workspace_is_saved_and_the_last_arrangement_returns_at_the_next_start() {
+    let dir = TempDir::new("workspaces");
+    let files = || UserFiles {
+        settings: dir.0.join("user.toml"),
+        recent: dir.0.join("recent.toml"),
+    };
+    let start = |app: &mut Application| {
+        let mut shell = Shell::new(app, config(), None);
+        shell.start(app, Some(files()));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        (shell, ctx)
+    };
+    let mut app = app(&dir.0.join("data"), false);
+    let (mut shell, ctx) = start(&mut app);
+    let delivered = shell.layout().clone();
+    shell.layout_mut().close("test.line").unwrap();
+    let changed = shell.layout().clone();
+
+    let dialog = choose_workspace_entry(&mut shell, &mut app, &ctx, "Save As…");
+    let typed = vec![egui::Event::Text("Narrow".into())];
+    frame(&mut shell, &mut app, &ctx, typed, Vec::new(), false);
+    frame(
+        &mut shell,
+        &mut app,
+        &ctx,
+        click(button(&dialog.nodes, "OK")),
+        Vec::new(),
+        false,
+    );
+    assert_eq!(shell.workspaces().unwrap().active().name(), "Narrow");
+
+    // The built-in one is as delivered; the arrangement of the saved one comes back with it.
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Default");
+    assert_eq!(shell.layout(), &delivered);
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Narrow");
+    assert_eq!(shell.layout(), &changed);
+
+    let (mut shell, ctx) = start(&mut app);
+    assert_eq!(shell.layout(), &changed);
+    assert_eq!(shell.workspaces().unwrap().names(), ["Default", "Narrow"]);
+    choose_workspace_entry(&mut shell, &mut app, &ctx, "Delete");
+    assert_eq!(shell.workspaces().unwrap().names(), ["Default"]);
+    assert_eq!(shell.layout(), &delivered);
 }

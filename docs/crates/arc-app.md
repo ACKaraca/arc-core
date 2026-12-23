@@ -1174,6 +1174,19 @@ needs no window:
   holds the same formatted text as the files, so a value logged as `Redacted` is `[redacted]`
   there too; the shell logs dropped file paths only that way.
 
+### Workspaces in the shell (CORE-UI-002)
+
+- The View menu's Workspaces submenu lists the built-in workspace (the product's default layout,
+  named `Default` and shown translated) and the user's own, and saves the arrangement into the
+  active one or under a new name, renames, deletes, resets, copies one as export text to the
+  clipboard and adds one from export text. The model is `arc_ui::Workspaces`.
+- With `UserFiles`, `workspaces.toml` beside the settings file keeps the saved workspaces, the
+  active name and the current arrangement, each as an export text. It is written when they
+  change (not during a drag) and at quit, and read by `Shell::start`, so the last arrangement
+  returns. Panels the product no longer registers are closed; an entry this version cannot read
+  is reported and written back unchanged; a damaged file is set aside as a settings file is.
+- A floating window without a saved placement is brought onto a screen before it opens.
+
 ### Floating dock trees as windows (CORE-APP-002, CORE-UI-001)
 
 - `Shell::windows()` models one secondary window per floating tree of the layout: its

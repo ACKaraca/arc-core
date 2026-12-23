@@ -17,6 +17,7 @@ use arc_ui::{
 };
 
 use super::Action;
+use super::workspaces::{self, WorkspaceAction, WorkspaceRows};
 
 use crate::application::{Application, TabId};
 
@@ -31,6 +32,8 @@ pub enum ShellAction {
     HidePanel(String),
     /// Puts the product's default layout back.
     ResetLayout,
+    /// Switches, saves or changes a workspace.
+    Workspace(WorkspaceAction),
     /// Makes a document tab the active one.
     ActivateTab(TabId),
     /// Closes a document tab, asking about unsaved changes.
@@ -601,7 +604,12 @@ const RIBBON_UNFOLD: Message = Message {
 
 /// Draws the View menu into the menu bar `ui`: a check mark per panel (clicking toggles it),
 /// zoom to the extents and the layout reset. Returns what the user chose.
-pub fn view_menu(ui: &mut Ui, rows: &[PanelRow], localize: &dyn Localize) -> Option<ShellAction> {
+pub fn view_menu(
+    ui: &mut Ui,
+    rows: &[PanelRow],
+    workspaces: &WorkspaceRows,
+    localize: &dyn Localize,
+) -> Option<ShellAction> {
     let mut chosen = None;
     ui.menu_button(MENU_VIEW.text(localize), |ui| {
         for row in rows {
@@ -622,6 +630,10 @@ pub fn view_menu(ui: &mut Ui, rows: &[PanelRow], localize: &dyn Localize) -> Opt
         }
         if ui.button(MENU_RESET.text(localize)).clicked() {
             chosen = Some(ShellAction::ResetLayout);
+            ui.close();
+        }
+        if let Some(action) = workspaces::menu(ui, workspaces, localize) {
+            chosen = Some(ShellAction::Workspace(action));
             ui.close();
         }
     });
@@ -683,6 +695,8 @@ pub struct ChromeFrame<'a> {
     pub entries: &'a [arc_ui::Entry],
     /// The rows of the View menu.
     pub rows: &'a [PanelRow],
+    /// The workspaces of the View menu.
+    pub workspaces: &'a WorkspaceRows,
     /// The toolbar items.
     pub tools: &'a [ToolView],
     /// The status toggles.
@@ -726,7 +740,7 @@ pub fn show_frame(ui: &mut Ui, frame: &ChromeFrame<'_>, actions: &mut Vec<Action
         .show(ui, |ui| {
             let (intent, (chosen, quick, tab)) =
                 arc_ui::menu::show_menu_bar_with(ui, frame.entries, |ui| {
-                    let chosen = view_menu(ui, frame.rows, frame.localize);
+                    let chosen = view_menu(ui, frame.rows, frame.workspaces, frame.localize);
                     let mut quick = None;
                     if !frame.quick.is_empty() {
                         gap_line(ui);
