@@ -701,6 +701,8 @@ impl shell::Interaction for FakeController {
                     id: "yes".into(),
                     label: "test-option-yes".into(),
                     shortcut: Some('y'),
+                    tooltip: None,
+                    selected: false,
                 }],
                 parameters: Vec::new(),
             },
