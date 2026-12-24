@@ -35,6 +35,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install unzip, which the runner image lacks and cargo-audit's archive needs
+        if: matrix.os == 'windows-latest'
+        run: choco install unzip --no-progress -y
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: cargo-nextest,cargo-deny,cargo-audit
