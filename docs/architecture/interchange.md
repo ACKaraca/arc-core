@@ -119,9 +119,10 @@ levels) and preserved records, and produces a loss report like every other reade
 identifier is the record's handle. The drafting import (`arc-draft-dxf`) binds each object it creates
 from a file record to that handle, and binds an existing object of the same name when the object has no
 binding yet; an export can write the bound handles back. Bound: layers, linetypes, text and dimension
-styles, block records, and the entities of the model space and of blocks. Not bound: records without a
+styles, block records, layouts and their viewports, and the entities of the model space, of layouts and of
+blocks. Not bound: records without a
 handle, records whose handle a preserved record of the file also holds, repeated handles after the
-first, paper-space entities, the `BLOCK` and `ENDBLK` records of a block, attribute definitions and
+first, entities of a paper space without a layout, the `BLOCK` and `ENDBLK` records of a block, attribute definitions and
 attribute values, and records kept as preserved data. The rules, the reasons and the limits are in
 the crate specification.
 

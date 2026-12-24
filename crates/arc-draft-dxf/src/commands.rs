@@ -183,6 +183,10 @@ pub struct ImportResult {
     pub dim_styles: u64,
     /// Block definitions created.
     pub blocks: u64,
+    /// Layouts created, each a layout space with its settings.
+    pub layouts: u64,
+    /// Viewports created in layouts.
+    pub viewports: u64,
     /// Entities created.
     pub entities: u64,
     /// Every object created, in creation order; present when `list_created` was requested.
@@ -263,6 +267,8 @@ fn import(ctx: &mut Context<'_>, p: ImportParams) -> Result<ImportResult> {
         text_styles: applied.text_styles,
         dim_styles: applied.dim_styles,
         blocks: applied.blocks,
+        layouts: applied.layouts,
+        viewports: applied.viewports,
         entities: applied.entities,
         created,
         report: report_json(&report)?,

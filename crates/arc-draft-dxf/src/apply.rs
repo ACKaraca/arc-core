@@ -11,6 +11,7 @@ use arc_doc::relationship::ReferenceField;
 use arc_doc::source_map::RECORD_KIND as SOURCE_RECORD_KIND;
 use arc_doc::{ColorValue, GeometryBytes, Header, Snapshot, SourceMap, StoredForeign, Value};
 use arc_draft::dimension::DefinitionPoint;
+use arc_draft::layout::{LAYOUT, VIEWPORT};
 use arc_draft::text::paragraphs_value;
 use arc_draft::types::{
     BLOCK, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, ENTITIES, LAYER, LINE,
@@ -25,8 +26,8 @@ use crate::fields::{Builder, Reader};
 use crate::plan::{
     Appearance, AttributeSpec, BlockSpec, By, Container, DimStyleSpec, ElementSpec, EntitySpec,
     FOREIGN_APPID, FOREIGN_CLASS, FOREIGN_DICTIONARY, FOREIGN_FORMAT, FOREIGN_HEADER,
-    FOREIGN_XDATA, FamilySpec, ForeignSpec, HatchSpec, LayerSpec, LinetypeSpec, Op, Plan, Shape,
-    TextStyleSpec,
+    FOREIGN_XDATA, FamilySpec, ForeignSpec, HatchSpec, LayerSpec, LayoutSpec, LinetypeSpec, Op,
+    Plan, Shape, TextStyleSpec, ViewportSpec,
 };
 
 /// An object an import created, in creation order.
@@ -61,7 +62,11 @@ pub struct Applied {
     pub dim_styles: u64,
     /// Block definitions.
     pub blocks: u64,
-    /// Entities, in the space and in blocks.
+    /// Layouts: a layout space with its settings.
+    pub layouts: u64,
+    /// Viewports of layouts.
+    pub viewports: u64,
+    /// Entities, in the space, in layouts and in blocks.
     pub entities: u64,
     /// Every object created, in creation order (definitions first, then entities).
     pub created: Vec<Created>,
@@ -101,6 +106,8 @@ struct Ids {
     text_styles: BTreeMap<String, ObjectId>,
     dim_styles: BTreeMap<String, ObjectId>,
     blocks: BTreeMap<String, ObjectId>,
+    /// The layout spaces of the plan, in order.
+    layouts: Vec<ObjectId>,
 }
 
 /// The objects of type `key` by lowercase name.
@@ -115,6 +122,24 @@ fn existing(snapshot: &Snapshot, key: &str) -> BTreeMap<String, ObjectId> {
         }
     }
     out
+}
+
+/// `name`, or the first of `name (2)`, `name (3)`, … that `taken` does not hold. `taken` maps the
+/// names in use, in lower case, to the next number to try; the result is added to it.
+pub(crate) fn free_name(name: &str, taken: &mut BTreeMap<String, u32>) -> String {
+    let key = name.to_lowercase();
+    let mut n = taken.get(&key).copied().unwrap_or(1);
+    let mut free = name.to_owned();
+    // Room for the longest number within the bound of a name.
+    let stem = crate::map_tables::truncate(name, 240);
+    while taken.contains_key(&free.to_lowercase()) {
+        n = n.max(2);
+        free = format!("{stem} ({n})");
+        n = n.saturating_add(1);
+    }
+    taken.insert(key, n);
+    taken.insert(free.to_lowercase(), 2);
+    free
 }
 
 /// The first free draw-order key of `space`.
@@ -192,6 +217,8 @@ struct Applier<'c, 'a> {
     xdata_rows: BTreeMap<ObjectId, Vec<i64>>,
     /// The version name of the file, the rows' `source_version`.
     version: String,
+    /// The names of the spaces, for [`free_name`].
+    space_names: BTreeMap<String, u32>,
 }
 
 /// Creates the objects of `plan` in the transaction of `ctx`: definitions first, then the
@@ -223,6 +250,7 @@ pub fn apply(ctx: &mut Context<'_>, space: ObjectId, plan: &Plan) -> Result<Appl
             text_styles: existing(&snapshot, arc_draft::style::TEXT_STYLE),
             dim_styles: existing(&snapshot, arc_draft::style::DIM_STYLE),
             blocks: BTreeMap::new(),
+            layouts: Vec::new(),
         },
         order: BTreeMap::from([(space, next_order(&snapshot, space))]),
         snapshot,
@@ -231,7 +259,12 @@ pub fn apply(ctx: &mut Context<'_>, space: ObjectId, plan: &Plan) -> Result<Appl
         applied: Applied::default(),
         xdata_rows: BTreeMap::new(),
         version: plan.version.clone(),
+        space_names: BTreeMap::new(),
     };
+    applier.space_names = existing(&applier.snapshot, SPACE)
+        .into_keys()
+        .map(|name| (name, 2))
+        .collect();
     applier.xdata_rows = xdata_rows(&applier.snapshot);
     let taken = existing(&applier.snapshot, BLOCK);
     let total = plan.ops.len().max(1);
@@ -394,14 +427,7 @@ impl Applier<'_, '_> {
 
     /// Adds the foreign data row of `spec`, attached to its space or block.
     fn foreign(&mut self, spec: &ForeignSpec, version: &str) -> Result<()> {
-        let owner = match &spec.container {
-            Container::Space => self.space,
-            Container::Block(name) => *self
-                .ids
-                .blocks
-                .get(&name.to_lowercase())
-                .ok_or_else(|| invalid("block"))?,
-        };
+        let owner = self.container(&spec.container)?;
         self.ctx.txn()?.add_foreign(StoredForeign {
             id: 0,
             source_format: FOREIGN_FORMAT.to_owned(),
@@ -426,6 +452,8 @@ impl Applier<'_, '_> {
             Op::TextStyle(s) => self.text_style(s),
             Op::DimStyle(s) => self.dim_style(s),
             Op::Block(s) => self.block(s, taken),
+            Op::Layout(s) => self.layout(s),
+            Op::Viewport { container, spec } => self.viewport(container, spec),
             Op::Entity { container, spec } => self.entity(container, spec),
         }
     }
@@ -543,15 +571,89 @@ impl Applier<'_, '_> {
         self.extended(id, &s.xdata, s.source)
     }
 
+    /// The space or block that `container` names.
+    fn container(&self, container: &Container) -> Result<ObjectId> {
+        match container {
+            Container::Space => Some(self.space),
+            Container::Block(name) => self.ids.blocks.get(&name.to_lowercase()).copied(),
+            Container::Layout(at) => self.ids.layouts.get(*at).copied(),
+        }
+        .ok_or_else(|| invalid("container"))
+    }
+
+    fn layout(&mut self, s: &LayoutSpec) -> Result<()> {
+        let name = free_name(&s.name, &mut self.space_names);
+        let mut b = self.builder(SPACE);
+        b.set("name", Value::String(name))?
+            .set("kind", Value::Enum(SpaceKind::Layout as u32))?
+            .set("unit", Value::Enum(s.unit.code()))?;
+        let space = self.create(SPACE, None, b.values)?;
+        self.ids.layouts.push(space);
+        self.bind(space, SPACE, s.space_source)?;
+        self.extended(space, &s.space_xdata, s.space_source)?;
+        let [left, bottom, right, top] = s.margins.map(Value::F64);
+        let mut b = self.builder(LAYOUT);
+        b.set_opt("paper_name", s.paper_name.clone().map(Value::String))?
+            .set("paper_width", Value::F64(s.paper[0]))?
+            .set("paper_height", Value::F64(s.paper[1]))?
+            .set("orientation", Value::Enum(u32::from(s.landscape)))?
+            .set("margin_left", left)?
+            .set("margin_bottom", bottom)?
+            .set("margin_right", right)?
+            .set("margin_top", top)?
+            .set("origin", Value::Point2(s.origin))?
+            .set("plot_scale", Value::F64(s.plot_scale))?
+            .set_opt("plot_style_table", s.style_table.clone().map(Value::String))?
+            .set("plot_area", Value::Enum(s.area))?
+            .set_opt("window_min", s.window.map(|w| Value::Point2(w.0)))?
+            .set_opt("window_max", s.window.map(|w| Value::Point2(w.1)))?;
+        let id = self.create(LAYOUT, Some(space), b.values)?;
+        self.applied.layouts += 1;
+        self.bind(id, LAYOUT, s.source)?;
+        self.extended(id, &s.xdata, s.source)
+    }
+
+    fn viewport(&mut self, container: &Container, s: &ViewportSpec) -> Result<()> {
+        let owner = self.container(container)?;
+        let clip = s
+            .clip
+            .as_ref()
+            .map(|p| Value::Geometry(GeometryBytes(p.encode())));
+        let frozen = s
+            .frozen
+            .iter()
+            .filter_map(|n| self.ids.layers.get(&n.to_lowercase()))
+            .map(|id| {
+                Value::Record(vec![
+                    Some(Value::Reference(*id)),
+                    Some(Value::Bool(true)),
+                    None,
+                    None,
+                    None,
+                    None,
+                ])
+            })
+            .collect();
+        let mut b = self.builder(VIEWPORT);
+        b.set("model", Value::Reference(self.space))?
+            .set("center", Value::Point2(s.center))?
+            .set("width", Value::F64(s.width))?
+            .set("height", Value::F64(s.height))?
+            .set("view_center", Value::Point2(s.view_center))?
+            .set("scale", Value::F64(s.scale))?
+            .set("rotation", Value::F64(s.rotation))?
+            .set_opt("clip", clip)?
+            .set("locked", Value::Bool(s.locked))?
+            .set("annotation_scale", Value::F64(s.scale))?
+            .set("layer_overrides", Value::List(frozen))?;
+        let id = self.create(VIEWPORT, Some(owner), b.values)?;
+        self.applied.viewports += 1;
+        self.bind(id, VIEWPORT, s.source)?;
+        self.extended(id, &s.xdata, s.source)
+    }
+
     fn entity(&mut self, container: &Container, spec: &EntitySpec) -> Result<()> {
-        let owner = match container {
-            Container::Space => self.space,
-            Container::Block(name) => *self
-                .ids
-                .blocks
-                .get(&name.to_lowercase())
-                .ok_or_else(|| invalid("block"))?,
-        };
+        let owner = self.container(container)?;
         let (key, mut b) = self.shape(&spec.shape)?;
         self.common(&mut b, &spec.appearance)?;
         let order = self.order.entry(owner).or_insert(0);
