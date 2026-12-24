@@ -250,6 +250,7 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         ],
         appearance: appearance(),
         toolbar: Vec::new(),
+        offer_contextual_tabs: false,
         command_tabs: vec![CommandTab {
             label: TAB_HOME.message_id.into(),
             groups: vec![CommandGroup {

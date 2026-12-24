@@ -1037,7 +1037,9 @@ needs no window:
   submits it is active: subtle accent fill, accent icon and a line below. A
   contextual tab (`CommandTab::context`, a probe of the application and the active document
   tab) is shown only while the probe is true, in the accent color; it becomes current when it
-  appears and the tab chosen before returns when it goes. Labels and hints are message
+  appears and the tab chosen before returns when it goes. With
+  `ShellConfig::offer_contextual_tabs` it is only offered: the present tab stays current until
+  the user chooses it. Labels and hints are message
   identifiers like `ToolItem::Button`, and a click submits the item's `line`.
 - `ShellConfig::quick_access` items draw as icon-only buttons in the title row after the
   menus, with the label and hint as the tooltip.

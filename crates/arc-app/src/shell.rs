@@ -475,6 +475,9 @@ pub struct ShellConfig {
     pub toolbar: Vec<ToolItem>,
     /// The command tabs below the menu bar; when not empty they replace the flat `toolbar`.
     pub command_tabs: Vec<CommandTab>,
+    /// A contextual command tab that appears is only offered: the present tab stays current
+    /// until the user chooses the new one. When false the new tab becomes current.
+    pub offer_contextual_tabs: bool,
     /// Compact icon-only buttons drawn in the menu bar row after the menus.
     pub quick_access: Vec<ToolItem>,
     /// The product's icons: name and SVG source, drawn together with
@@ -834,6 +837,7 @@ pub struct Shell {
     holding: bool,
     toolbar: Vec<ToolItem>,
     command_tabs: Vec<CommandTab>,
+    offer_contextual_tabs: bool,
     quick_access: Vec<ToolItem>,
     product_icons: Vec<(String, String)>,
     /// The icon atlas of the last scale it was built for; `None` before the first build.
@@ -1081,6 +1085,7 @@ impl Shell {
             holding: false,
             toolbar: config.toolbar,
             command_tabs: config.command_tabs,
+            offer_contextual_tabs: config.offer_contextual_tabs,
             quick_access: config.quick_access,
             product_icons: config.icons,
             icons: None,
@@ -1985,6 +1990,7 @@ impl Shell {
                 ctx,
                 id,
                 &self.command_tabs,
+                self.offer_contextual_tabs,
                 app,
                 active,
                 running,

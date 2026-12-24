@@ -1431,10 +1431,12 @@ pub fn flat_toolbar_shown(tabs_configured: bool, main: bool) -> bool {
 /// per-window state kept in `ctx` under `state_id`) and the items of the current one. `None`
 /// when no tab is shown.
 #[must_use]
+#[allow(clippy::too_many_arguments, reason = "the parts of one frame's ribbon")]
 pub fn command_bar(
     ctx: &egui::Context,
     state_id: egui::Id,
     tabs: &[CommandTab],
+    offer_contextual: bool,
     app: &Application,
     active: Option<TabId>,
     running: Option<&str>,
@@ -1449,8 +1451,9 @@ pub fn command_bar(
         .collect();
     let visible = visible_tabs(&shown);
     let mut state: CommandTabsState = ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    // An offered tab is not one that takes over when it appears.
     state.update(&visible, &|i| {
-        tabs.get(i).is_some_and(|t| t.context.is_some())
+        !offer_contextual && tabs.get(i).is_some_and(|t| t.context.is_some())
     });
     let current = state.current(&visible)?;
     let collapsed = state.collapsed;
