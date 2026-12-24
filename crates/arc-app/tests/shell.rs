@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +22,8 @@ use arc_app::product::{Entry, FileType, PathDialog, PathFilter, PathMode, Produc
 use arc_app::recent::RecentFiles;
 use arc_app::shell::platform::{self, Done, FileDialogs, NativeMenu};
 use arc_app::shell::{
-    self, CommandLinePanel, FrameInput, Request, Shell, ShellConfig, UserFiles, ViewportPanel,
+    self, CommandLinePanel, CommandTab, ContextProbe, FrameInput, Request, Shell, ShellConfig,
+    UserFiles, ViewportPanel,
 };
 use arc_base::error::Value;
 use arc_base::{IdGenerator, Limits};
@@ -202,6 +203,7 @@ fn config() -> ShellConfig {
         appearance: arc_ui::Appearance::default(),
         toolbar: Vec::new(),
         command_tabs: Vec::new(),
+        offer_contextual_tabs: false,
         quick_access: Vec::new(),
         icons: Vec::new(),
         status: Vec::new(),
@@ -2156,4 +2158,50 @@ fn a_floating_window_that_moved_keeps_its_place_in_the_arrangement() {
     // A window system that does not say where the window is moves nothing.
     shell.place_window(&id, None, [320.0, 240.0]);
     assert_eq!(shell.layout().floating()[0].rect, moved);
+}
+
+#[test]
+fn a_contextual_tab_takes_over_unless_the_shell_only_offers_it() {
+    for offer in [false, true] {
+        let tab = |label: &str, context| CommandTab {
+            label: label.into(),
+            groups: Vec::new(),
+            context,
+        };
+        let shown = Arc::new(AtomicBool::new(false));
+        let probe = Arc::clone(&shown);
+        let mut config = config();
+        config.command_tabs = vec![
+            tab("Home", None),
+            tab(
+                "Picked",
+                Some(ContextProbe(Arc::new(move |_, _| {
+                    probe.load(Ordering::Relaxed)
+                }))),
+            ),
+        ];
+        config.offer_contextual_tabs = offer;
+        let dir = TempDir::new(&format!("offered-{offer}"));
+        let mut app = app(&dir.0, false);
+        let mut shell = Shell::new(&app, config, None);
+        app.new_document().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let current = |shell: &mut Shell, app: &mut Application| {
+            frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+            let run = frame(shell, app, &ctx, Vec::new(), Vec::new(), false);
+            run.nodes
+                .iter()
+                .find(|n| {
+                    n.role() == accesskit::Role::Tab
+                        && n.toggled() == Some(accesskit::Toggled::True)
+                        && matches!(n.label(), Some("Home" | "Picked"))
+                })
+                .and_then(|n| n.label().map(str::to_owned))
+        };
+        assert_eq!(current(&mut shell, &mut app).as_deref(), Some("Home"));
+        shown.store(true, Ordering::Relaxed);
+        let expected = if offer { "Home" } else { "Picked" };
+        assert_eq!(current(&mut shell, &mut app).as_deref(), Some(expected));
+    }
 }
