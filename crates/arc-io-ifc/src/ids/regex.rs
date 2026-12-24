@@ -1,25 +1,25 @@
 //! The pattern language of XML Schema (`xs:pattern`), the subset the IDS restrictions use:
 //! alternation, groups, the quantifiers `? * + {n} {n,} {n,m}`, `.`, character classes with
 //! ranges, negation and subtraction, the escapes `\d \D \s \S \w \W \i \I \c \C \p{..} \P{..}` and
-//! the single-character escapes. A pattern matches a whole string. Matching is by backtracking
-//! with a step budget, so a hostile pattern cannot run unbounded.
+//! the single-character escapes. A pattern matches a whole string. Matching follows
+//! the set of positions a node can end at, so it recurses only as deep as the groups nest, and has a
+//! step budget, so a hostile pattern cannot run unbounded.
 //!
 //! Character categories (`\p{L}`, `\p{Lu}`, `\p{N}`, `\p{P}`, `\p{S}`, `\p{Z}` and their
 //! two-letter forms for the common ones) use the Unicode properties of the standard library, and
 //! the blocks `IsBasicLatin` and `IsLatin-1Supplement`; other categories are refused when the
 //! pattern is compiled.
 
+use std::collections::BTreeSet;
+
 /// The most characters of a pattern that are compiled.
 const MAX_PATTERN: usize = 4096;
 /// The most steps of one match before it is abandoned and fails.
-const STEP_BUDGET: u32 = 2_000_000;
+const STEP_BUDGET: usize = 2_000_000;
 /// The most repetitions one `{n,m}` quantifier allows.
 const MAX_REPEAT: u32 = 1000;
-/// The deepest nesting of groups.
+/// The deepest nesting of groups, and of class subtractions.
 const MAX_DEPTH: u32 = 64;
-/// The deepest recursion of one match. The matcher recurses about once per character consumed, so
-/// this bounds the native stack; a match that needs more fails like one over the step budget.
-const MAX_RECURSION: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Item {
@@ -187,7 +187,7 @@ impl Parser {
                 Ok(inner)
             }
             Some('.') => Ok(Node::Any),
-            Some('[') => Ok(Node::Class(self.class()?)),
+            Some('[') => Ok(Node::Class(self.class(0)?)),
             Some('\\') => self.escape().map(|item| match item {
                 Item::Char(c) => Node::Char(c),
                 other => Node::Class(Class {
@@ -247,7 +247,10 @@ impl Parser {
         }
     }
 
-    fn class(&mut self) -> ParseResult<Class> {
+    fn class(&mut self, depth: u32) -> ParseResult<Class> {
+        if depth > MAX_DEPTH {
+            return Err(PatternError("pattern nesting is too deep"));
+        }
         let negated = self.peek() == Some('^');
         if negated {
             self.pos += 1;
@@ -263,7 +266,7 @@ impl Parser {
                 '[' => return Err(PatternError("nested class outside a subtraction")),
                 '-' if self.peek() == Some('[') => {
                     self.pos += 1;
-                    subtract = Some(Box::new(self.class()?));
+                    subtract = Some(Box::new(self.class(depth + 1)?));
                     if self.next() != Some(']') {
                         return Err(PatternError("a subtraction ends the class"));
                     }
@@ -375,58 +378,39 @@ impl Class {
 
 struct Matcher<'a> {
     text: &'a [char],
-    steps: u32,
-    depth: u32,
+    steps: usize,
 }
 
 impl Matcher<'_> {
-    fn node(
-        &mut self,
-        node: &Node,
-        pos: usize,
-        k: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        self.steps += 1;
-        if self.steps > STEP_BUDGET || self.depth >= MAX_RECURSION {
-            return false;
+    /// The positions after `node` when it starts at any of `from`; none once the budget is spent.
+    fn ends(&mut self, node: &Node, from: &BTreeSet<usize>) -> BTreeSet<usize> {
+        self.steps += from.len().max(1);
+        if self.steps > STEP_BUDGET {
+            return BTreeSet::new();
         }
-        self.depth += 1;
-        let found = self.step(node, pos, k);
-        self.depth -= 1;
-        found
-    }
-
-    fn step(
-        &mut self,
-        node: &Node,
-        pos: usize,
-        k: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
         match node {
-            Node::Any => match self.text.get(pos) {
-                Some(c) if *c != '\n' && *c != '\r' => k(self, pos + 1),
-                _ => false,
-            },
-            Node::Char(x) => self.text.get(pos) == Some(x) && k(self, pos + 1),
-            Node::Class(class) => {
-                self.text.get(pos).is_some_and(|c| class.contains(*c)) && k(self, pos + 1)
+            Node::Any => self.after(from, |c| c != '\n' && c != '\r'),
+            Node::Char(x) => self.after(from, |c| c == *x),
+            Node::Class(class) => self.after(from, |c| class.contains(c)),
+            Node::Seq(items) => {
+                let mut at = from.clone();
+                for item in items {
+                    if at.is_empty() {
+                        break;
+                    }
+                    at = self.ends(item, &at);
+                }
+                at
             }
-            Node::Seq(items) => self.seq(items, pos, k),
-            Node::Alt(branches) => branches.iter().any(|b| self.node(b, pos, k)),
-            Node::Repeat(inner, min, max) => self.repeat(inner, *min, *max, 0, pos, k),
+            Node::Alt(branches) => branches.iter().flat_map(|b| self.ends(b, from)).collect(),
+            Node::Repeat(inner, min, max) => self.repeat(inner, *min, *max, from),
         }
     }
 
-    fn seq(
-        &mut self,
-        items: &[Node],
-        pos: usize,
-        k: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        match items.split_first() {
-            None => k(self, pos),
-            Some((first, rest)) => self.node(first, pos, &mut |m: &mut Self, p| m.seq(rest, p, k)),
-        }
+    /// The positions after the character at each of `from` that `accepts` takes.
+    fn after(&self, from: &BTreeSet<usize>, accepts: impl Fn(char) -> bool) -> BTreeSet<usize> {
+        let taken = |p: &&usize| self.text.get(**p).is_some_and(|c| accepts(*c));
+        from.iter().filter(taken).map(|p| p + 1).collect()
     }
 
     fn repeat(
@@ -434,74 +418,24 @@ impl Matcher<'_> {
         inner: &Node,
         min: u32,
         max: Option<u32>,
-        count: u32,
-        pos: usize,
-        k: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        if count == 0
-            && let Some(one) = self.single(inner)
-        {
-            return self.run(one, min, max, pos, k);
-        }
-        if max.is_none_or(|m| count < m)
-            && self.node(inner, pos, &mut |m: &mut Self, p| {
-                // An iteration that consumes nothing cannot make progress.
-                p != pos && m.repeat(inner, min, max, count + 1, p, k)
-            })
-        {
-            return true;
-        }
-        count >= min && k(self, pos)
-    }
-
-    /// The node itself when it matches exactly one character and has no alternatives.
-    fn single<'n>(&self, node: &'n Node) -> Option<&'n Node> {
-        matches!(node, Node::Any | Node::Char(_) | Node::Class(_)).then_some(node)
-    }
-
-    fn one(&self, node: &Node, pos: usize) -> bool {
-        match (node, self.text.get(pos)) {
-            (Node::Any, Some(c)) => *c != '\n' && *c != '\r',
-            (Node::Char(x), Some(c)) => c == x,
-            (Node::Class(class), Some(c)) => class.contains(*c),
-            _ => false,
-        }
-    }
-
-    /// A repetition of a one-character node without recursion per character: the longest run,
-    /// then shorter ones, as the backtracking of [`Self::repeat`] would try them.
-    fn run(
-        &mut self,
-        one: &Node,
-        min: u32,
-        max: Option<u32>,
-        pos: usize,
-        k: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let most = max.map_or(usize::MAX, |m| m as usize);
-        let mut length = 0;
-        while length < most && self.one(one, pos + length) {
-            self.steps += 1;
-            if self.steps > STEP_BUDGET {
-                return false;
+        from: &BTreeSet<usize>,
+    ) -> BTreeSet<usize> {
+        let mut new = from.clone();
+        for _ in 0..min {
+            if new.is_empty() {
+                return new;
             }
-            length += 1;
+            new = self.ends(inner, &new);
         }
-        let least = min as usize;
-        while length >= least {
-            if k(self, pos + length) {
-                return true;
-            }
-            if length == 0 {
-                break;
-            }
-            length -= 1;
-            self.steps += 1;
-            if self.steps > STEP_BUDGET {
-                return false;
-            }
+        let mut all = new.clone();
+        let mut count = min;
+        // A position reached before was reached with fewer repetitions, so only new ones go on.
+        while !new.is_empty() && max.is_none_or(|m| count < m) {
+            new = self.ends(inner, &new);
+            new.retain(|p| all.insert(*p));
+            count = count.saturating_add(1);
         }
-        false
+        all
     }
 }
 
@@ -531,13 +465,12 @@ impl Pattern {
     #[must_use]
     pub fn is_match(&self, text: &str) -> bool {
         let chars: Vec<char> = text.chars().collect();
-        let len = chars.len();
         let mut matcher = Matcher {
             text: &chars,
             steps: 0,
-            depth: 0,
         };
-        matcher.node(&self.root, 0, &mut |_, p| p == len)
+        let ends = matcher.ends(&self.root, &BTreeSet::from([0]));
+        matcher.steps <= STEP_BUDGET && ends.contains(&chars.len())
     }
 }
 
@@ -558,6 +491,8 @@ mod tests {
         assert!(m(".*DT.*", "ABCDT01"));
         assert!(m("a|bc", "bc") && !m("a|bc", "ab"));
         assert!(m("(ab)+c?", "ababc") && m("(ab)+c?", "ab") && !m("(ab)+c?", "a"));
+        assert!(m("(a?){2}", "a") && m("(a|b?)*c", "abac") && !m("(ab){2,3}", "ab"));
+        assert!(m("(a|ab)(c|bcd)", "abcd") && m("(ab){2,3}", "ababab"));
         assert!(m("x{2,}", "xxxx") && !m("x{2,}", "x") && m("x{0,1}", ""));
     }
 
@@ -584,14 +519,18 @@ mod tests {
             assert!(Pattern::new(bad).is_err(), "{bad}");
         }
         assert!(Pattern::new(&"a".repeat(5000)).is_err());
+        assert!(Pattern::new(&format!("{}a{}", "[a-".repeat(1000), "]".repeat(1000))).is_err());
         assert!(Pattern::new(&format!("{}a{}", "(".repeat(100), ")".repeat(100))).is_err());
     }
 
     #[test]
     fn a_catastrophic_pattern_stops_at_the_budget() {
-        let p = Pattern::new("(a+)+b").unwrap();
         let start = std::time::Instant::now();
-        assert!(!p.is_match(&"a".repeat(60)));
+        assert!(!m("(a+)+b", &"a".repeat(60)));
+        assert!(!m(
+            "(((a{0,1000}){0,1000}){0,1000})*b",
+            &"a".repeat(100_000)
+        ));
         assert!(start.elapsed().as_secs() < 10);
     }
 
@@ -599,12 +538,11 @@ mod tests {
     fn a_long_text_does_not_exhaust_the_stack() {
         // Run on a thread with a small stack: matching must not recurse once per character.
         let worker = std::thread::Builder::new()
-            .stack_size(1 << 20)
+            .stack_size(1 << 18)
             .spawn(|| {
                 let long = "a".repeat(1_000_000);
-                // A group recurses per repetition; past the bound it fails, without a crash.
                 assert!(
-                    !Pattern::new("(ab)*")
+                    Pattern::new("(ab)*")
                         .unwrap()
                         .is_match(&"ab".repeat(500_000))
                 );
