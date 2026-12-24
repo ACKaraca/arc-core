@@ -9,6 +9,7 @@ use arc_doc::{ColorSource, Value};
 use arc_draft::array::ARRAY;
 use arc_draft::dimension::{DefinitionPoint, Kind as DimensionKind};
 use arc_draft::display::DisplayOptions;
+use arc_draft::layout::{LAYOUT, VIEWPORT};
 use arc_draft::order::sorted;
 use arc_draft::text::{Paragraph, Stack, paragraphs_of};
 use arc_draft::types::{self, BLOCK_REF, ENTITIES, POINT, SPLINE, WIPEOUT};
@@ -56,6 +57,10 @@ impl Exporter<'_> {
             let Some(key) = snapshot.type_key(handle) else {
                 continue;
             };
+            // The settings and viewports of a layout are written with its LAYOUT object.
+            if [LAYOUT, VIEWPORT].contains(&key.as_str()) {
+                continue;
+            }
             if !ENTITIES.contains(&key.as_str()) {
                 self.rep
                     .note(reasons::EXPORT_UNMAPPED, key.as_str(), None, &[]);
@@ -145,7 +150,8 @@ impl Exporter<'_> {
         self.array_budget -= count;
         let z = r.f64_or("elevation", 0.0);
         let scale = expansion.scale;
-        let scale = [scale.x, scale.y, scale.z];
+        let raw = expansion.block.map_or(Ok(1.0), |b| self.sheet_factor(b))?;
+        let scale = [scale.x * raw, scale.y * raw, scale.z * raw];
         let props = self.props(r, false);
         let mut out = Vec::with_capacity(expansion.items.len());
         let mut first = None;
@@ -707,6 +713,20 @@ impl Exporter<'_> {
         )
     }
 
+    /// The factor that writes the size at which a sheet shows `block`: a file shows a block on a
+    /// sheet at its raw size, the drafting model converts its unit to the unit of the sheet. 1
+    /// outside a sheet.
+    fn sheet_factor(&self, block: ObjectId) -> Result<f64> {
+        let Some(sheet) = self.sheet_unit else {
+            return Ok(1.0);
+        };
+        let object = self.snapshot.get(self.snapshot.resolve(block)?)?;
+        let unit = Reader::new(self.snapshot.registry(), types::BLOCK, &object.values)
+            .enum_code("unit")
+            .and_then(types::SpaceUnit::of);
+        Ok(unit.map_or(1.0, |unit| unit.factor_to(sheet)))
+    }
+
     fn insert(&mut self, r: &Reader<'_>, z: f64, handle: Handle) -> Result<Option<EntityKind>> {
         let Some(block) = r.reference("block") else {
             return Ok(None);
@@ -719,6 +739,8 @@ impl Exporter<'_> {
             Some(Value::Vector3(s)) => [s.x, s.y, s.z],
             _ => [1.0; 3],
         };
+        let raw = self.sheet_factor(block)?;
+        let scale = scale.map(|s| s * raw);
         let rotation = r.f64_or("rotation", 0.0);
         let attribs = self.attribs(r, block, handle, (position, scale, rotation), z)?;
         Ok(Some(EntityKind::Insert(Insert {
@@ -874,7 +896,7 @@ fn ellipse(e: &arc_geom::Ellipse2, z: f64, start: f64, end: f64) -> Ellipse {
     }
 }
 
-fn lw_polyline(p: &Polyline2) -> LwPolyline {
+pub(crate) fn lw_polyline(p: &Polyline2) -> LwPolyline {
     LwPolyline {
         flags: i16::from(p.is_closed()),
         constant_width: None,

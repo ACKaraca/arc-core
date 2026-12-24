@@ -245,6 +245,7 @@ impl Mapper<'_> {
             return;
         };
         let block_name = block.name.clone();
+        let block_unit = block.unit;
         let known: BTreeSet<String> = block
             .attributes
             .iter()
@@ -268,6 +269,14 @@ impl Mapper<'_> {
                 *s = 1.0;
                 self.note_what(reasons::VALUE_ADJUSTED, e, "scale");
             }
+        }
+        // A block is shown on a sheet at its raw size, whatever its unit; the drafting model
+        // converts from the unit of the block to the unit of the space.
+        if let Container::Layout(at) = container
+            && let Some(sheet) = self.layouts.get(*at)
+        {
+            let raw = 1.0 / block_unit.factor_to(sheet.unit);
+            scale = scale.map(|s| s * raw);
         }
         let mut attributes = Vec::new();
         for child in &i.attribs {

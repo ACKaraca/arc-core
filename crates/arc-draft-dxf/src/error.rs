@@ -63,7 +63,7 @@ pub mod reasons {
         message_id: "draft-dxf-loss-foreign-overflow",
     };
 
-    /// A paper space entity was not imported.
+    /// An entity of a paper space without a layout was not imported.
     pub const PAPER_SPACE_SKIPPED: Reason = Reason {
         code: "draft.dxf.paper_space_skipped",
         outcome: Outcome::Dropped,
@@ -71,7 +71,7 @@ pub mod reasons {
         message_id: "draft-dxf-loss-paper-space-skipped",
     };
 
-    /// Records of the OBJECTS section (dictionaries, layouts, groups) were not imported.
+    /// Records of the OBJECTS section (empty layouts, groups) were not imported.
     pub const OBJECTS_SKIPPED: Reason = Reason {
         code: "draft.dxf.objects_skipped",
         outcome: Outcome::Dropped,

@@ -51,7 +51,7 @@ fn inserts(plan: &arc_draft_dxf::Plan) -> Vec<(Option<String>, String)> {
             Op::Entity { container, spec } => match &spec.shape {
                 Shape::Insert(i) => Some((
                     match container {
-                        Container::Space => None,
+                        Container::Space | Container::Layout(_) => None,
                         Container::Block(name) => Some(name.clone()),
                     },
                     i.block.clone(),

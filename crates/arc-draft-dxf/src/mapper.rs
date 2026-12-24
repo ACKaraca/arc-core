@@ -15,8 +15,8 @@ use crate::header;
 use crate::plan::{
     Appearance, BlockSpec, Container, DimStyleSpec, EntitySpec, FOREIGN_APPID, FOREIGN_CLASS,
     FOREIGN_DICTIONARY, FOREIGN_ENTITY, FOREIGN_HEADER, FOREIGN_OBJECT, ForeignSpec, ImportOptions,
-    LayerSpec, LinetypeSpec, MAX_FOREIGN_RECORDS, MAX_HEADER_VARIABLES, NamedSource, Op, Plan,
-    Shape, TextStyleSpec, encode_record,
+    LayerSpec, LayoutSpec, LinetypeSpec, MAX_FOREIGN_RECORDS, MAX_HEADER_VARIABLES, NamedSource,
+    Op, Plan, Shape, TextStyleSpec, ViewportSpec, encode_record,
 };
 use crate::records;
 use crate::report::Reporter;
@@ -81,6 +81,10 @@ pub(crate) struct Mapper<'a> {
     pub(crate) dim_styles: Defs<DimStyleSpec>,
     pub(crate) blocks: Defs<BlockSpec>,
     pub(crate) style_by_handle: BTreeMap<u64, String>,
+    pub(crate) layouts: Vec<LayoutSpec>,
+    pub(crate) viewports: Vec<(Container, ViewportSpec)>,
+    /// The positions among the file's objects of the LAYOUT objects that became layouts.
+    pub(crate) mapped_layouts: BTreeSet<usize>,
     pub(crate) entities: Vec<(Container, EntitySpec)>,
     pub(crate) foreign: Vec<ForeignSpec>,
     pub(crate) edges: BTreeMap<String, BTreeSet<String>>,
@@ -140,6 +144,9 @@ impl<'a> Mapper<'a> {
             dim_styles: Defs::default(),
             blocks: Defs::default(),
             style_by_handle: BTreeMap::new(),
+            layouts: Vec::new(),
+            viewports: Vec::new(),
+            mapped_layouts: BTreeSet::new(),
             entities: Vec::new(),
             foreign: Vec::new(),
             edges: BTreeMap::new(),
@@ -212,6 +219,7 @@ impl<'a> Mapper<'a> {
         self.map_tables();
         self.map_blocks();
         self.map_model_space();
+        self.map_layouts();
         self.limit_depth();
         self.skip_rest();
     }
@@ -229,7 +237,8 @@ impl<'a> Mapper<'a> {
                 continue;
             };
             let from = match container {
-                Container::Space => 0,
+                // Nothing refers to a space or a layout, so they are one root.
+                Container::Space | Container::Layout(_) => 0,
                 Container::Block(name) => block_node(&mut ids, name),
             };
             positions.push(at);
@@ -320,16 +329,18 @@ impl<'a> Mapper<'a> {
             .map(|b| b.entities.as_slice())
             .unwrap_or_default();
         for e in from_block.iter().chain(d.entities.iter()) {
-            if e.props.paper_space {
-                self.note(
-                    reasons::PAPER_SPACE_SKIPPED,
-                    e.kind.type_name(),
-                    e.source_id(),
-                );
-                continue;
+            // The paper space of the ENTITIES section is mapped with the layouts.
+            if !e.props.paper_space {
+                let f = self.factor;
+                self.add_entity(e, &Container::Space, f);
             }
-            let f = self.factor;
-            self.add_entity(e, &Container::Space, f);
+        }
+        for e in from_block.iter().filter(|e| e.props.paper_space) {
+            self.note(
+                reasons::PAPER_SPACE_SKIPPED,
+                e.kind.type_name(),
+                e.source_id(),
+            );
         }
     }
 
@@ -377,7 +388,7 @@ impl<'a> Mapper<'a> {
     }
 
     /// Adds the row for `record` without a loss item; `false` when it does not fit the bounds.
-    fn keep_quiet(
+    pub(crate) fn keep_quiet(
         &mut self,
         record: &PreservedRecord,
         record_kind: &'static str,
@@ -430,8 +441,10 @@ impl<'a> Mapper<'a> {
         let d = self.d;
         let mut skipped = 0_u64;
         let mut dictionaries = Vec::new();
-        for o in &d.objects {
+        let mut first = None;
+        for (at, o) in d.objects.iter().enumerate() {
             match &o.kind {
+                _ if self.mapped_layouts.contains(&at) => {}
                 arc_io_dxf::ObjectKind::Preserved(record) => {
                     self.keep(record, FOREIGN_OBJECT, &Container::Space);
                 }
@@ -439,6 +452,9 @@ impl<'a> Mapper<'a> {
                     dictionaries.push((records::dictionary_record(o, dict), o.source_id()));
                 }
                 _ => {
+                    if skipped == 0 {
+                        first = o.source_id();
+                    }
                     skipped += 1;
                     if !o.xdata.is_empty() {
                         self.note(reasons::XDATA_OMITTED, o.kind.type_name(), o.source_id());
@@ -448,21 +464,10 @@ impl<'a> Mapper<'a> {
         }
         self.keep_all("DICTIONARY", FOREIGN_DICTIONARY, dictionaries);
         if skipped > 0 {
-            let handle = d
-                .objects
-                .iter()
-                .find(|o| {
-                    !matches!(
-                        o.kind,
-                        arc_io_dxf::ObjectKind::Preserved(_)
-                            | arc_io_dxf::ObjectKind::Dictionary(_)
-                    )
-                })
-                .and_then(|o| o.source_id());
             self.rep.note_n(
                 reasons::OBJECTS_SKIPPED,
                 "OBJECTS",
-                hex(handle),
+                hex(first),
                 skipped,
                 &[],
             );
@@ -618,6 +623,15 @@ impl<'a> Mapper<'a> {
             .into_iter()
             .partition(|(c, _)| matches!(c, Container::Block(_)));
         in_blocks.extend(in_space);
+        ops.extend(self.layouts.into_iter().map(|s| Op::Layout(Box::new(s))));
+        ops.extend(
+            self.viewports
+                .into_iter()
+                .map(|(container, spec)| Op::Viewport {
+                    container,
+                    spec: Box::new(spec),
+                }),
+        );
         ops.extend(in_blocks.into_iter().map(|(container, spec)| Op::Entity {
             container,
             spec: Box::new(spec),
@@ -670,6 +684,13 @@ impl<'a> Mapper<'a> {
         }
         for block in &mut self.blocks.items {
             claim_source(&mut seen, rep, "BLOCK_RECORD", &mut block.source);
+        }
+        for layout in &mut self.layouts {
+            claim_source(&mut seen, rep, "BLOCK_RECORD", &mut layout.space_source);
+            claim_source(&mut seen, rep, "LAYOUT", &mut layout.source);
+        }
+        for (_, viewport) in &mut self.viewports {
+            claim_source(&mut seen, rep, "VIEWPORT", &mut viewport.source);
         }
         for (_, spec) in &mut self.entities {
             claim_source(&mut seen, rep, "ENTITY", &mut spec.source);

@@ -374,6 +374,68 @@ pub struct BlockSpec {
     pub source: Option<Handle>,
 }
 
+/// A layout to create: a layout space and its settings. Lengths are in `unit`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutSpec {
+    /// The name.
+    pub name: String,
+    /// The unit of the sheet.
+    pub unit: SpaceUnit,
+    /// The name of the paper size.
+    pub paper_name: Option<String>,
+    /// The width and height of the paper as named.
+    pub paper: [f64; 2],
+    /// Whether the sheet lies across the paper.
+    pub landscape: bool,
+    /// The left, bottom, right and top margins of the sheet.
+    pub margins: [f64; 4],
+    /// The plot origin.
+    pub origin: Point2,
+    /// The plotted length per sheet length.
+    pub plot_scale: f64,
+    /// The name of the plot style table.
+    pub style_table: Option<String>,
+    /// The enum code of the plotted area: 0 layout, 1 extents, 2 window.
+    pub area: u32,
+    /// The corners of the plotted window.
+    pub window: Option<(Point2, Point2)>,
+    /// Extended data of the block record of the paper space, kept with the space.
+    pub space_xdata: Vec<Group>,
+    /// Extended data of the LAYOUT object, kept with the settings.
+    pub xdata: Vec<Group>,
+    /// The DXF handle of the block record of the paper space.
+    pub space_source: Option<Handle>,
+    /// The DXF handle of the LAYOUT object.
+    pub source: Option<Handle>,
+}
+
+/// A sheet viewport to create in a layout; it shows the target model space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportSpec {
+    /// The center on the sheet.
+    pub center: Point2,
+    /// The width on the sheet.
+    pub width: f64,
+    /// The height on the sheet.
+    pub height: f64,
+    /// The model point shown at the center.
+    pub view_center: Point2,
+    /// The paper length per model length in one unit.
+    pub scale: f64,
+    /// The turn of the model on the sheet in radians.
+    pub rotation: f64,
+    /// The closed boundary on the sheet when it is not the rectangle.
+    pub clip: Option<Polyline2>,
+    /// Whether the view is locked.
+    pub locked: bool,
+    /// The names of the layers frozen in the viewport.
+    pub frozen: Vec<String>,
+    /// Extended data of the entity.
+    pub xdata: Vec<Group>,
+    /// The DXF handle of the entity.
+    pub source: Option<Handle>,
+}
+
 /// Where an entity goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Container {
@@ -381,6 +443,8 @@ pub enum Container {
     Space,
     /// The block definition of that name.
     Block(String),
+    /// The layout of that index among the layouts of the plan.
+    Layout(usize),
 }
 
 /// One creation operation.
@@ -396,6 +460,15 @@ pub enum Op {
     DimStyle(DimStyleSpec),
     /// A block definition, without its entities.
     Block(BlockSpec),
+    /// A layout, without its entities and viewports.
+    Layout(Box<LayoutSpec>),
+    /// A viewport of a layout.
+    Viewport {
+        /// The layout.
+        container: Container,
+        /// The viewport.
+        spec: Box<ViewportSpec>,
+    },
     /// An entity of a space or block.
     Entity {
         /// The container.
@@ -442,6 +515,10 @@ pub const FOREIGN_DICTIONARY: &str = "dictionary";
 /// its `data` a record of kind `XDATA` whose groups are the extended data as in the file.
 pub const FOREIGN_XDATA: &str = "xdata";
 
+/// The `record_kind` of the plot settings of a layout, as in the file without its handles, with
+/// the tab order of the layout (group 71) first. The row's object is the layout space; the export writes the settings of the layout over them.
+pub const FOREIGN_LAYOUT: &str = "layout";
+
 /// The most header variables one import keeps as rows; further variables, and those beyond the
 /// string bound of the limits, are counted in the loss report (`draft.dxf.foreign_overflow`).
 pub const MAX_HEADER_VARIABLES: usize = 1_024;
@@ -463,8 +540,8 @@ pub struct ForeignSpec {
 #[derive(Debug, Clone)]
 pub struct Plan {
     /// The operations in creation order: linetypes, layers, text styles, dimension styles,
-    /// block definitions, then entities (blocks first, then the model space, each in file
-    /// order).
+    /// block definitions, layouts, then viewports and entities (blocks first, then the model space
+    /// and the layouts, each in file order).
     pub ops: Vec<Op>,
     /// The rows kept as foreign data: the header variables first ([`FOREIGN_HEADER`], at most
     /// [`MAX_HEADER_VARIABLES`]), then the records of the entities and objects in file order (at

@@ -2,7 +2,7 @@
 
 The shared mapping between the neutral drawing model of `arc-io-dxf` and the drafting model of
 `arc-draft`, with the commands that import a DXF file into a model space and export a model space
-to a DXF file. Layer 4. The architecture of the neutral-model rule is in
+to a DXF file, with the layouts that show it. Layer 4. The architecture of the neutral-model rule is in
 [interchange.md](../architecture/interchange.md); the format crate is specified in
 [arc-io.md](arc-io.md) (section "DXF as implemented") and the drafting types in
 [arc-draft.md](arc-draft.md).
@@ -11,15 +11,15 @@ to a DXF file. Layer 4. The architecture of the neutral-model rule is in
 
 - The import plan: a pure function from a `Drawing` to the creation operations of drafting objects
   and a loss report.
-- The export: a pure function from a snapshot (one model space, the tables and the blocks of the
-  document) to a `Drawing` and a loss report.
+- The export: a pure function from a snapshot (one model space with its layouts, the tables and the
+  blocks of the document) to a `Drawing` and a loss report.
 - The commands `core.draft.import.dxf` and `core.draft.export.dxf`.
 - The 256-entry indexed color table and the insertion-unit table of the format.
 
 ## Stays in products
 
-Everything that depends on a product object model: DWG mapping, dynamic block behavior, paper
-space and layouts, associative dimensions and hatches, product-specific options and presets, and
+Everything that depends on a product object model: DWG mapping, dynamic block behavior,
+associative dimensions and hatches, product-specific options and presets, and
 the fidelity level a product promises. A product that needs a different mapping depends on
 `arc-io-dxf` and writes its own; it can still reuse the commands of this crate.
 
@@ -107,7 +107,8 @@ removes the objects and their bindings.
   - an object whose handle a preserved record of the file also holds: the record keeps the handle and
     the object is created unbound (`draft.dxf.handle_duplicate`);
   - a repeated handle after the first occurrence (`draft.dxf.handle_duplicate`);
-  - an entity on paper space, which is not imported;
+  - an entity on a paper space that no layout object names, which is not imported, the viewport
+    that shows a sheet itself, and a polyline that became the clip boundary of a viewport;
   - the `BLOCK` and `ENDBLK` records of a block; only the block record is bound;
   - the attribute definitions (`ATTDEF`) of a block, and the attribute values (`ATTRIB`) of a block
     reference, whose values the reference holds;
@@ -217,9 +218,9 @@ the unit of the space as `$INSUNITS` and the unit of each block in its block rec
 | LTYPE | `core.draft.linetype` | Dash, gap, dot (length 0), text and shape elements with scale, rotation, offset, text and style name; `Continuous`, `ByLayer` and `ByBlock` entries are built in and not created; a pattern without positive total length is reported (`draft.dxf.linetype_invalid`); more than 256 elements are cut |
 | STYLE | `core.draft.text_style` | Font file name without directory and extension, height, width factor, oblique angle (limited to 85 degrees), backwards and upside-down flags, vertical flag; shape files are skipped |
 | DIMSTYLE | `core.draft.dim_style` | Name and the variables 40, 41, 42, 44, 140, 144, 147 (to `overall_scale`, `arrow_size`, `extension_offset`, `extension_beyond`, `text_height`, `measurement_scale`, `text_gap`) and 271 (`precision`); other variables stay in the neutral model |
-| BLOCK with its entities | `core.draft.block` and the entities it owns | Base point (x, y), unit, `ATTDEF` as attribute definitions (tag, prompt, default, constant, invisible, preset, position); the `*Model_Space` block contributes its entities to the model space, `*Paper_Space` blocks, external references and the anonymous blocks of dimensions that nothing inserts are not imported |
+| BLOCK with its entities | `core.draft.block` and the entities it owns | Base point (x, y), unit, `ATTDEF` as attribute definitions (tag, prompt, default, constant, invisible, preset, position); the `*Model_Space` block contributes its entities to the model space and the `*Paper_Space` blocks theirs to the layouts (see [Layouts](#layouts)); external references and the anonymous blocks of dimensions that nothing inserts are not imported |
 | INSERT | `core.draft.block_ref` | Position, per-axis scale (a zero or non-finite scale becomes 1), rotation, attribute values for tags the block defines; an array (columns and rows) is expanded into single references; a reference to a missing block, or one that would make a block contain itself, is not imported; a reference whose level exceeds the drafting model's nesting limit is not imported (see [Nesting limit](#nesting-limit)) |
-| VPORT, VIEW, UCS, APPID, classes, other tables and sections | none | Listed in the report as skipped tables; the OBJECTS section (dictionaries, layouts, groups) is counted in one item |
+| VPORT, VIEW, UCS, APPID, classes, other tables and sections | none | Listed in the report as skipped tables; the objects of the OBJECTS section that are not kept or mapped are counted in one item |
 
 ### Entities
 
@@ -237,9 +238,10 @@ the unit of the space as `$INSUNITS` and the unit of each block in its block rec
 | DIMENSION | `core.draft.dimension` | Rotated, aligned, two-line angular, three-point angular, radial, diameter and ordinate dimensions with their definition points, as non-associative dimensions (`draft.dxf.dimension_nonassociative`); the text `<>` stands for the measurement; the anonymous block of the file is not used |
 | HATCH | `core.draft.hatch` | Boundary loops of polylines with bulges, chains of line and arc edges (closed within a relative tolerance of 1e-6, reversed edges are turned) and single full circle or ellipse edges; solid fill or pattern lines stored inline in the final frame of the hatch (offset converted to shift and spacing); island style normal, outer and ignore; a loop with ellipse or spline edges drops the hatch (`draft.dxf.hatch_dropped`); gradient fills and pattern names without lines become solid fills (`draft.dxf.hatch_approximated`) |
 | WIPEOUT | `core.draft.wipeout` | The clip boundary (rectangle or polygon) in world coordinates; the frame flag is not kept |
-| LEADER, SOLID, TRACE, 3DFACE, VIEWPORT, IMAGE, ATTRIB and ATTDEF outside their block | none | Reported with their kind and handle (`draft.dxf.entity_unmapped`) |
+| VIEWPORT on a sheet | `core.draft.viewport` | See [Layouts](#layouts) |
+| LEADER, SOLID, TRACE, 3DFACE, IMAGE, ATTRIB and ATTDEF outside their block | none | Reported with their kind and handle (`draft.dxf.entity_unmapped`) |
 | Preserved records (types the neutral model does not type) | foreign data rows | Kept and reported (`draft.dxf.record_preserved`), see below |
-| Entities of paper space | none | Reported (`draft.dxf.paper_space_skipped`) |
+| Entities of a paper space that no layout object names | none | Reported (`draft.dxf.paper_space_skipped`) |
 
 Records the neutral model does not type (`PreservedRecord`: entities of a type unknown to the
 format crate, in the model space or in a block, and the like records of the OBJECTS section) are
@@ -319,6 +321,38 @@ model holds header angles in degrees, as the DXF text does, and the list of angl
 Entities are created in file order, each on top of the previous one in the draw order; an import
 into a space that has entities goes on top of them.
 
+### Layouts
+
+Each LAYOUT object whose block record names a `*Paper_Space` block becomes a layout space with one
+`core.draft.layout`. The entities of the ENTITIES section that lie on paper belong to the space their
+owner names, or to `*Paper_Space`. A layout that states no paper size and holds nothing but the
+viewport of the sheet itself is the placeholder every file has; it is not imported, and the export
+writes one when the document has no layout.
+
+| DXF | Drafting object | Notes |
+|---|---|---|
+| LAYOUT name, block record | space of kind `layout` | A name the document has gets a number, as a block does. The space is bound to the block record, its settings to the LAYOUT object |
+| Paper unit | unit of the space | Inches or millimeters. A sheet in another unit is written in millimeters with the conversion in its plot scale |
+| Paper size, name, margins, origin | `core.draft.layout` | Millimeters in the file. A plot turned by a quarter is `landscape`, and the margins turn with the sheet. A missing paper size becomes 210 by 297 mm, and margins that leave no area become 0 (`draft.dxf.value_adjusted`) |
+| Plot scale, area, style table | `plot_scale`, `plot_area`, `plot_style_table` | The areas are the layout, the extents and a window; any other one becomes the layout (reported) |
+| Other plot settings and the tab order | foreign data row (`record_kind` `layout`) | Written back under the settings of the layout, without handles |
+| VIEWPORT | `core.draft.viewport` showing the target model space | Center, size, scale (sheet height over view height, in one unit), twist, target, lock, frozen layers as layer overrides. The annotation scale is the scale of the view |
+| Clip boundary of a viewport | `clip` | A closed LWPOLYLINE, which is then not an entity of the sheet. Any other boundary is reported and the rectangle clips |
+| Viewport number 1 | none | It shows the sheet itself; the export writes it from the paper size |
+| Viewport that is off, in perspective, or not looking straight down | none | `draft.dxf.entity_unmapped` |
+| Other entities of the sheet | as in the model space | Coordinates are kept as they are. The scale of a block reference is changed so that the block appears at its raw size on the sheet; the export changes it back |
+
+A viewport has no layer in the drafting model: its frame is not drawn. The layer of the file is
+reported (`draft.dxf.value_adjusted`), and frames and clip boundaries are written on `Defpoints`, which
+the export adds as a layer that is not plotted.
+
+The export writes every layout that has no viewport or has one that shows the exported model space.
+The layouts of a file come first, in their tab order, then the others by name; the first is the active
+one. Another layout, and a viewport that shows another model space, is reported
+(`draft.dxf.export_unmapped`). A name that is reserved (`Model`), taken, or holds a character the
+format refuses is changed (`draft.dxf.name_adjusted`). Overrides of a viewport other than frozen layers
+are not written (`draft.dxf.export_approximated`).
+
 ### Export
 
 The export writes the entities of the model space in draw order and, per block of the document,
@@ -326,8 +360,8 @@ its entities, attribute definitions and base point, with the standard structure 
 tables VPORT, LTYPE (with `ByBlock`, `ByLayer` and `Continuous`), LAYER (with layer `0`), STYLE,
 APPID (the stored entries, with `ACAD` unless the file has it, and the applications that written
 extended data names), DIMSTYLE (each with its standard entry) and `BLOCK_RECORD`, the blocks
-`*Model_Space` and `*Paper_Space`, and a root dictionary with the layout dictionary and the layouts
-`Model` and `Layout1`, to which the entries of the file's root dictionaries are merged. Every drafted
+`*Model_Space` and one `*Paper_Space` per layout, and a root dictionary with the layout dictionary, the
+layout `Model` and the [layouts](#layouts), to which the entries of the file's root dictionaries are merged. Every drafted
 record has a handle and an owner assigned by the export; a stored record keeps its own owner rules
 (see References below).
 
@@ -523,11 +557,10 @@ objects are written with, and in which bindings the map holds.
 
 Not preserved by this crate, after this unit:
 
-- Typed objects of the OBJECTS section other than dictionaries: XRECORD, LAYOUT and GROUP are skipped
+- Typed objects of the OBJECTS section other than dictionaries and layouts: XRECORD and GROUP are skipped
   (`draft.dxf.objects_skipped`). A preserved record or dictionary that refers to one of them keeps its
   number under the handle rule, and a dictionary entry that names one is dropped.
-- The VPORT, VIEW and UCS tables, tables and sections the model does not type, and the paper space.
-  They are reported (`draft.dxf.table_skipped`) and not written.
+- The VPORT, VIEW and UCS tables, and tables and sections the model does not type. They are reported (`draft.dxf.table_skipped`) and not written.
 - Extended data listed under "Not kept" above and the extended data of entities that are not mapped.
 - References to objects the import dropped (a typed object of the OBJECTS section, a table, a block
   record that is not bound) are written as the null handle, as every reference to nothing the output
@@ -569,8 +602,7 @@ writes have no associative array:
   written. An array holds at most 10,000 items, which `core.draft.array.create` enforces with
   `draft.array.too_many_items`.
 - An array has no attribute values, so its references carry no ATTRIB records.
-- Arrays owned by a layout are not written: the export writes one model space, as it does for every
-  paper-space entity.
+- Arrays owned by a layout are written on its sheet the same way.
 
 ### Loss reasons
 
@@ -659,7 +691,7 @@ cancellation, roots and permissions, every surface, name reuse, block cycles and
 property test that exports random documents of the mapped kinds, imports the result into an empty
 space and compares the content, and its reverse for hand-built neutral drawings. The unit rule of block
 definitions is tested on the displayed geometry (`tests/block_units.rs`), and the linetype element
-lengths and offsets are tested in `tests/mapping.rs`. The nesting limit
+lengths and offsets are tested in `tests/mapping.rs`, and the layouts in `tests/layouts.rs`. The nesting limit
 is tested on chains of 64 and 65 references (the deepest one dropped, exactly one item), on a wide
 graph with shared sub-blocks, and through the import command, which must complete.
 

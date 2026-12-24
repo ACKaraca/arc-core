@@ -58,6 +58,8 @@ fn the_plan_creates_definitions_before_the_entities_that_use_them() {
             Op::TextStyle(_) => "style",
             Op::DimStyle(_) => "dimstyle",
             Op::Block(_) => "block",
+            Op::Layout(_) => "layout",
+            Op::Viewport { .. } => "viewport",
             Op::Entity { .. } => "entity",
         })
         .collect();

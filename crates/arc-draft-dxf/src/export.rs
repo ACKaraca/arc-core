@@ -2,7 +2,7 @@
 //!
 //! [`export_drawing`] is a pure function of a snapshot. It builds the structure the format
 //! requires (the standard table entries, the model and paper space blocks and their block
-//! records, the layout dictionary and the two layouts) around the content. Every record gets a
+//! records, the layout dictionary and the layouts) around the content. Every record gets a
 //! handle and an owner here, so the writer assigns none.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,11 +27,12 @@ use arc_io_dxf::{
 use crate::apply::{bound_handles, model_space_unit};
 use crate::color::to_true;
 use crate::error::{codes, reasons};
+use crate::export_layouts::Sheet;
 use crate::fields::Reader;
 use crate::header;
 use crate::plan::{
     FOREIGN_APPID, FOREIGN_CLASS, FOREIGN_DICTIONARY, FOREIGN_ENTITY, FOREIGN_FORMAT,
-    FOREIGN_HEADER, FOREIGN_OBJECT, FOREIGN_XDATA, decode_record,
+    FOREIGN_HEADER, FOREIGN_LAYOUT, FOREIGN_OBJECT, FOREIGN_XDATA, decode_record,
 };
 use crate::records;
 use crate::report::Reporter;
@@ -50,6 +51,9 @@ pub const ARRAY_REFERENCE_BUDGET: u64 = 1_000_000;
 /// The handles that must remain above the first assigned one: an export with fewer than 2^32
 /// handles to assign above its start is refused, so that no handle wraps.
 const HANDLE_ROOM: u64 = 1 << 32;
+
+/// The layer of the frames and clip boundaries of viewports, which are not plotted.
+pub(crate) const FRAME_LAYER: &str = "Defpoints";
 
 fn exhausted() -> Error {
     Error::new(codes::HANDLE_SPACE_EXHAUSTED)
@@ -115,6 +119,10 @@ pub(crate) struct Exporter<'a> {
     exhausted: bool,
     /// The block references the arrays may still expand to in this export.
     pub(crate) array_budget: u64,
+    /// The unit of the sheet whose entities are being written, `None` elsewhere.
+    pub(crate) sheet_unit: Option<SpaceUnit>,
+    /// Whether the output holds viewports, so the layer [`FRAME_LAYER`] is needed.
+    framed: bool,
     /// Whether the output is binary: a stored value the writer refuses in that form is omitted.
     pub(crate) binary: bool,
     /// The extended data of each object, as the rows hold it (bounded and checked for the form).
@@ -466,6 +474,7 @@ fn foreign_by_object(
         let kind = match row.record_kind.as_str() {
             FOREIGN_ENTITY => FOREIGN_ENTITY,
             FOREIGN_OBJECT => FOREIGN_OBJECT,
+            FOREIGN_LAYOUT => FOREIGN_LAYOUT,
             _ => continue,
         };
         let Some(bytes) = row
@@ -766,26 +775,26 @@ pub fn export_drawing_for_mode(
     if u64::MAX - next < HANDLE_ROOM {
         return Err(exhausted());
     }
-    let foreign = foreign_by_object(snapshot);
-    let header_rows = stored_rows(snapshot, space, FOREIGN_HEADER);
     let mut ex = Exporter {
         snapshot,
         rep: pre,
         next,
         layers,
         linetypes,
-        text_styles: BTreeMap::new(),
-        dim_styles: BTreeMap::new(),
-        blocks: BTreeMap::new(),
+        text_styles: named(snapshot, TEXT_STYLE).into_iter().collect(),
+        dim_styles: named(snapshot, DIM_STYLE).into_iter().collect(),
+        blocks: named(snapshot, BLOCK).into_iter().collect(),
         count: 0,
         style_handles: BTreeMap::new(),
         bound,
         taken: BTreeSet::new(),
         used,
         written: Vec::new(),
-        foreign,
+        foreign: foreign_by_object(snapshot),
         exhausted: false,
         array_budget: limits.record_count.min(ARRAY_REFERENCE_BUDGET),
+        sheet_unit: None,
+        framed: false,
         binary,
         xdata: stored.xdata,
         map: BTreeMap::new(),
@@ -800,16 +809,16 @@ pub fn export_drawing_for_mode(
         nulled_references: 0,
         entry_budget: limits.record_count,
     };
-    ex.text_styles = named(snapshot, TEXT_STYLE).into_iter().collect();
-    ex.dim_styles = named(snapshot, DIM_STYLE).into_iter().collect();
-    ex.blocks = named(snapshot, BLOCK).into_iter().collect();
     let mut drawing = ex.build(space, unit)?;
-    set_header(&mut ex, &header_rows, &mut drawing);
+    set_header(
+        &mut ex,
+        &stored_rows(snapshot, space, FOREIGN_HEADER),
+        &mut drawing,
+    );
     if ex.exhausted {
         return Err(exhausted());
     }
-    let entities = ex.count;
-    let handles = std::mem::take(&mut ex.written);
+    let (entities, handles) = (ex.count, std::mem::take(&mut ex.written));
     let report = ex.rep.finish("2018", Direction::Export);
     Ok(Exported {
         drawing,
@@ -840,19 +849,21 @@ impl Exporter<'_> {
             self.note_source(source, root);
         }
         let model_record = self.handle();
-        let paper_record = self.handle();
-        let (tables, block_handles) = self.tables(model_record, paper_record)?;
-        let mut blocks = vec![
-            self.structural_block("*Model_Space", model_record),
-            self.structural_block("*Paper_Space", paper_record),
-        ];
+        let mut sheets = self.sheets(space)?;
+        self.framed = sheets.iter().any(|s| s.space.is_some());
+        let (tables, block_handles) = self.tables(model_record, &sheets)?;
+        let mut blocks = vec![self.structural_block("*Model_Space", model_record)];
+        for sheet in &sheets {
+            blocks.push(self.structural_block(&sheet.block, sheet.record));
+        }
         let mut ids: Vec<(ObjectId, Handle)> = block_handles.into_iter().collect();
         ids.sort_by_key(|(id, _)| (self.blocks.get(id).cloned(), *id));
         for (id, record) in ids {
             blocks.push(self.block(id, record)?);
         }
-        let entities = self.container_entities(space, model_record)?;
-        let objects = self.layout_objects(root, model_record, paper_record);
+        let mut entities = self.container_entities(space, model_record)?;
+        entities.extend(self.sheet_entities((space, unit), &mut sheets, &mut blocks)?);
+        let objects = self.layout_objects(root, model_record, &sheets)?;
         // The export writes its own layouts dictionary, so the file's layouts dictionary (the
         // target of its root's `ACAD_LAYOUT` entry) is not written and its number names ours.
         let layouts = objects.get(1).and_then(|o| o.head.handle);
@@ -947,6 +958,11 @@ impl Exporter<'_> {
         }
         for e in &mut drawing.entities {
             self.rewrite_entity(e, root);
+        }
+        for object in &mut drawing.objects {
+            if matches!(object.kind, ObjectKind::Layout(_)) {
+                self.rewrite_xdata(&mut object.xdata);
+            }
         }
         self.rewrite_tables(&mut drawing.tables);
         self.merge_root(drawing, root);
@@ -1352,10 +1368,14 @@ impl Exporter<'_> {
         }
     }
 
-    fn layout_objects(&mut self, root: Handle, model: Handle, paper: Handle) -> Vec<Object> {
+    fn layout_objects(
+        &mut self,
+        root: Handle,
+        model: Handle,
+        sheets: &[Sheet],
+    ) -> Result<Vec<Object>> {
         let layouts_dict = self.handle();
         let model_layout = self.handle();
-        let paper_layout = self.handle();
         let object = |handle: Handle, owner: Handle, kind: ObjectKind| {
             let mut o = Object::new(kind);
             o.head.handle = Some(handle);
@@ -1367,16 +1387,16 @@ impl Exporter<'_> {
             handle,
             hard_owner: true,
         };
-        let layout = |name: &str, order: i16, record: Handle| {
-            ObjectKind::Layout(Layout {
-                name: name.to_owned(),
-                flags: 1,
-                tab_order: order,
-                block_record: Some(record),
-                ..Layout::default()
-            })
-        };
-        vec![
+        let mut layouts = Vec::with_capacity(sheets.len());
+        let mut entries = Vec::with_capacity(sheets.len() + 1);
+        for (at, sheet) in sheets.iter().enumerate() {
+            let order = i16::try_from(at + 1).unwrap_or(i16::MAX);
+            let layout = self.layout_object(sheet, order, layouts_dict)?;
+            entries.push(entry(&sheet.name, layout.head.handle.unwrap_or_default()));
+            layouts.push(layout);
+        }
+        entries.push(entry("Model", model_layout));
+        let mut objects = vec![
             object(
                 root,
                 Handle(0),
@@ -1391,19 +1411,30 @@ impl Exporter<'_> {
                 root,
                 ObjectKind::Dictionary(Dictionary {
                     cloning: Some(1),
-                    entries: vec![entry("Layout1", paper_layout), entry("Model", model_layout)],
+                    entries,
                     ..Dictionary::default()
                 }),
             ),
-            object(model_layout, layouts_dict, layout("Model", 0, model)),
-            object(paper_layout, layouts_dict, layout("Layout1", 1, paper)),
-        ]
+            object(
+                model_layout,
+                layouts_dict,
+                ObjectKind::Layout(Layout {
+                    name: "Model".to_owned(),
+                    flags: 1,
+                    tab_order: 0,
+                    block_record: Some(model),
+                    ..Layout::default()
+                }),
+            ),
+        ];
+        objects.extend(layouts);
+        Ok(objects)
     }
 
     fn tables(
         &mut self,
         model: Handle,
-        paper: Handle,
+        sheets: &[Sheet],
     ) -> Result<(Tables, BTreeMap<ObjectId, Handle>)> {
         let mut tables = Tables::default();
         let mut appids: Table<AppId> = self.table(Handle(0));
@@ -1451,7 +1482,7 @@ impl Exporter<'_> {
         tables.linetypes = Some(self.linetype_table()?);
         tables.layers = Some(self.layer_table()?);
         tables.dimstyles = Some(self.dim_style_table()?);
-        let (records, handles) = self.block_records(model, paper)?;
+        let (records, handles) = self.block_records(model, sheets)?;
         tables.block_records = Some(records);
         Ok((tables, handles))
     }
@@ -1459,7 +1490,7 @@ impl Exporter<'_> {
     fn block_records(
         &mut self,
         model: Handle,
-        paper: Handle,
+        sheets: &[Sheet],
     ) -> Result<(Table<BlockRecord>, BTreeMap<ObjectId, Handle>)> {
         let mut table: Table<BlockRecord> = self.table(Handle(0));
         let owner = table.head.handle.unwrap_or_default();
@@ -1469,7 +1500,13 @@ impl Exporter<'_> {
             e
         };
         table.entries.push(record(self, "*Model_Space", model, 0));
-        table.entries.push(record(self, "*Paper_Space", paper, 0));
+        for sheet in sheets {
+            let mut entry = record(self, &sheet.block, sheet.record, 0);
+            if let Some(space) = sheet.space {
+                entry.xdata = self.xdata_of(space);
+            }
+            table.entries.push(entry);
+        }
         let mut handles = BTreeMap::new();
         let ids: Vec<(ObjectId, String)> =
             self.blocks.iter().map(|(i, n)| (*i, n.clone())).collect();
@@ -1493,12 +1530,21 @@ impl Exporter<'_> {
     fn layer_table(&mut self) -> Result<Table<Layer>> {
         let mut table: Table<Layer> = self.table(Handle(0));
         let owner = table.head.handle.unwrap_or_default();
-        let (names, _) = names_with_standard(&["0"], named(self.snapshot, LAYER));
+        let standard: &[&str] = if self.framed {
+            &["0", FRAME_LAYER]
+        } else {
+            &["0"]
+        };
+        let (names, _) = names_with_standard(standard, named(self.snapshot, LAYER));
         let by_name = by_lowercase(&self.layers);
         for name in names {
             let entry = match by_name.get(&name.to_lowercase()) {
                 Some(id) => self.layer_entry(owner, *id, &name)?,
-                None => self.entry(owner, &name, 0, plain_layer()),
+                None => {
+                    let mut layer = plain_layer();
+                    layer.plot = Some(name != FRAME_LAYER);
+                    self.entry(owner, &name, 0, layer)
+                }
             };
             table.entries.push(entry);
         }
