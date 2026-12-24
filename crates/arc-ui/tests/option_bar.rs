@@ -23,6 +23,7 @@ impl Localize for Names {
         Some(
             match id {
                 "cmd-line" => "Line",
+                "cmd-line-tip" => "Draws a line",
                 "cmd-arc" => "Arc",
                 "cmd-radius" => "Radius",
                 "cmd-through" => "Through",
@@ -42,11 +43,15 @@ fn controls() -> PromptControls {
                 id: "line".into(),
                 label: "cmd-line".into(),
                 shortcut: Some('l'),
+                tooltip: Some("cmd-line-tip".into()),
+                selected: true,
             },
             OptionControl {
                 id: "arc".into(),
                 label: "cmd-arc".into(),
                 shortcut: None,
+                tooltip: None,
+                selected: false,
             },
         ],
         parameters: vec![ParameterControl {
@@ -124,6 +129,24 @@ fn new_context() -> egui::Context {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     ctx
+}
+
+#[test]
+fn a_hovered_option_says_what_it_does_and_the_one_in_use_is_pressed() {
+    let ctx = new_context();
+    ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+    let controls = controls();
+    let mut bar = OptionBar::default();
+    let (first, _) = run(&ctx, &mut bar, &controls, vec![]);
+    let button = node(&first, accesskit::Role::Button, "Line (l)").expect("keyword button");
+    assert_eq!(button.toggled(), Some(accesskit::Toggled::True));
+    let hover = vec![egui::Event::PointerMoved(center(&button))];
+    run(&ctx, &mut bar, &controls, hover);
+    // The tooltip opens a frame after the pointer rests.
+    run(&ctx, &mut bar, &controls, vec![]);
+    let (shown, _) = run(&ctx, &mut bar, &controls, vec![]);
+    let said = |n: &accesskit::Node| n.value() == Some("Draws a line");
+    assert!(shown.nodes.iter().any(said));
 }
 
 #[test]

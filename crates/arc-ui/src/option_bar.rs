@@ -32,6 +32,10 @@ pub struct OptionControl {
     pub label: String,
     /// The shortcut letter, shown in brackets after the label.
     pub shortcut: Option<char>,
+    /// The message identifier of what the button does, shown on hover.
+    pub tooltip: Option<String>,
+    /// Whether the option is the one in use: the button is drawn pressed.
+    pub selected: bool,
 }
 
 /// One allowed value of a keyword parameter.
@@ -129,7 +133,11 @@ impl OptionBar {
                 if let Some(c) = option.shortcut {
                     text = format!("{text} ({c})");
                 }
-                if ui.add(Button::new(text)).clicked() && chosen.is_none() {
+                let mut response = ui.add(Button::new(text).selected(option.selected));
+                if let Some(tooltip) = &option.tooltip {
+                    response = response.on_hover_text(resolve(localize, tooltip, &[]));
+                }
+                if response.clicked() && chosen.is_none() {
                     chosen = Some(option.id.clone());
                 }
             }

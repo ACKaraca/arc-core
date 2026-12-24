@@ -652,13 +652,15 @@ Objects are listed as hyphenated identifier texts.
 
 - `PromptControls` is the plain description of the active prompt that the application fills from
   `arc_command`: `options` (the keyword options of the current `Prompt`, each with its identifier,
-  label message identifier and shortcut letter) and `parameters` (each with its name, label
+  label message identifier, shortcut letter, the message identifier of a tooltip and whether it
+  is the option in use) and `parameters` (each with its name, label
   message identifier, current value as text, `editable` and the keyword `choices` it accepts, at
   most 16 drawn, each with its identifier and label message identifier). For a parameter the value
   is the preset or the latest answer; `editable` is set only for the parameter the current prompt
   asks for. Empty controls draw nothing and need no prompt.
 - `OptionBar::show` draws a button per option, its label followed by the shortcut in brackets as
-  the command line shows it, and a labeled field per parameter. Parameters other than the one
+  the command line shows it, pressed when the option is the one in use and with its tooltip on
+  hover, and a labeled field per parameter. Parameters other than the one
   the prompt asks for show their value as text. The parameter the prompt asks for draws its field
   and one button per choice; a click on a choice button, or Enter while it is focused, returns the
   choice's identifier as the text the command line takes for the value. A click on an option
