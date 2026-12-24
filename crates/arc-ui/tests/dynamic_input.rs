@@ -13,7 +13,7 @@
 
 use arc_ui::dynamic_input::{Relative, place};
 use arc_ui::egui::{self, accesskit};
-use arc_ui::{DynamicInput, Localize};
+use arc_ui::{DynamicEvent, DynamicField, DynamicInput, Localize, show_fields};
 
 struct Names;
 
@@ -184,6 +184,47 @@ fn tab_moves_between_the_fields_and_typing_locks_only_the_focused_one() {
     );
     assert!(input.is_locked(1), "typing locks the angle field");
     assert!(!input.is_locked(0), "the distance field stays unlocked");
+}
+
+#[test]
+fn enter_comes_after_the_text_typed_before_it_in_the_same_frame() {
+    let ctx = new_context();
+    let fields = [DynamicField {
+        label: "ui-dynamic-distance".into(),
+        text: "4.2".into(),
+        locked: true,
+        focused: true,
+        ..DynamicField::default()
+    }];
+    let frame = |events: Vec<egui::Event>| {
+        let mut out = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(viewport()),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            let at = egui::pos2(100.0, 100.0);
+            out = show_fields(ui.ctx(), &Names, "cmd-point", viewport(), at, &fields);
+        })
+        .textures_delta
+        .clear();
+        out
+    };
+    frame(Vec::new());
+    frame(Vec::new());
+    let edited = DynamicEvent::Edited {
+        index: 0,
+        text: "4.25".into(),
+    };
+    assert_eq!(
+        frame(vec![egui::Event::Text("5".into()), key(egui::Key::Enter)]),
+        [edited.clone(), DynamicEvent::Enter { index: 0 }]
+    );
+    assert_eq!(
+        frame(vec![key(egui::Key::Enter), egui::Event::Text("5".into())]),
+        [DynamicEvent::Enter { index: 0 }, edited]
+    );
 }
 
 #[test]

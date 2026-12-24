@@ -104,7 +104,7 @@ impl QuantityField {
         arc_solve::parse_quantity(text, &context, self.decimal_separator, self.dimension)
     }
 
-    /// `text` with the first number written like grouped thousands read as such: one to three
+    /// `text` with every number written like grouped thousands read as such: one to three
     /// digits, the separator that is not the decimal one and exactly three digits (`1,250` where
     /// the decimals follow a point). `None` when no number is written so.
     fn grouped(&self, text: &str) -> Option<String> {
@@ -113,18 +113,25 @@ impl QuantityField {
             ',' => '.',
             _ => return None,
         };
-        let run = text
-            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
-            .find(|run| {
-                let mut parts = run.split(group);
+        let outside = |c: char| !(c.is_ascii_digit() || c == '.' || c == ',');
+        let other: String = text
+            .split_inclusive(outside)
+            .map(|piece| {
+                let mut parts = piece.trim_end_matches(outside).split(group);
                 let head = parts.next().unwrap_or_default();
                 let three = |p: &str| p.chars().take_while(char::is_ascii_digit).count() == 3;
-                (1..=3).contains(&head.len())
+                let thousands = (1..=3).contains(&head.len())
                     && head.bytes().all(|b| b.is_ascii_digit())
                     && !head.starts_with('0')
-                    && parts.next().is_some_and(three)
-            })?;
-        Some(text.replacen(run, &run.replace(group, ""), 1))
+                    && parts.next().is_some_and(three);
+                if thousands {
+                    piece.replace(group, "")
+                } else {
+                    piece.to_owned()
+                }
+            })
+            .collect();
+        (other != text).then_some(other)
     }
 
     /// `text` as the parser reads it: the minus sign as a hyphen, no decimal mark left at the
@@ -168,16 +175,20 @@ impl QuantityField {
         localize: &dyn Localize,
     ) -> Option<Echo> {
         let q = self.read(text, current).ok()?;
-        let mut line = format!("= {}", self.display(q));
+        let mut line = format!("= {}", self.faithful(q));
         let say = |id: &str, value: Quantity| {
-            resolve(localize, id, &[("value", Value::Text(self.display(value)))])
+            resolve(
+                localize,
+                id,
+                &[("value", Value::Text(self.faithful(value)))],
+            )
         };
         let other = self.grouped(text).and_then(|t| self.read(&t, current).ok());
         if let Some(other) = other {
             let or = say(messages::QUANTITY_OR.message_id, other);
             line = format!("{line} · {or}");
         } else if let Some(old) = current
-            && self.display(old) != self.display(q)
+            && self.faithful(old) != self.faithful(q)
         {
             let was = say(messages::QUANTITY_WAS.message_id, old);
             line = format!("{line} {was}");
@@ -186,6 +197,20 @@ impl QuantityField {
             text: line,
             warning: other.is_some(),
         })
+    }
+
+    /// `q` as [`Self::display`] writes it, with the decimals it takes not to round it away:
+    /// what an echo shows is what Enter sets.
+    fn faithful(&self, q: Quantity) -> String {
+        let mut field = *self;
+        while field.hidden_rounding(q).is_some() {
+            let Some(format) = field.format.as_mut().filter(|f| f.precision < 12) else {
+                break;
+            };
+            format.precision += 1;
+            format.rounding_increment = None;
+        }
+        field.display(q)
     }
 
     /// The value the shown number stands for, when it differs from `q` by more than a tolerance:
@@ -652,6 +677,11 @@ mod tests {
             let line = field.echo(text, None, &Ids).unwrap();
             assert_eq!((line.text.as_str(), line.warning), (echo, true));
         }
+        // The other reading takes every number as grouped, not only the first.
+        assert_eq!(
+            comma.grouped("1.250+2.500 m").as_deref(),
+            Some("1250+2500 m")
+        );
         for text in ["0,125", "12,5", "1,2500", "1250", "4,"] {
             assert!(!point.echo(text, None, &Ids).unwrap().warning, "{text}");
         }
@@ -694,6 +724,16 @@ mod tests {
         assert!((length.change("\u{2212}200").unwrap().unwrap().value() + 0.2).abs() < 1e-12);
         assert!(length.change("200").is_none());
         assert!(free.change("+200").is_none());
+    }
+
+    #[test]
+    fn a28_the_echo_does_not_round_away_what_enter_sets() {
+        let mut f = mm();
+        f.format = f.format.map(|d| DisplayFormat { precision: 0, ..d });
+        f.decimal_separator = ',';
+        let echo = |text: &str| f.echo(text, None, &Mixed).unwrap().text;
+        assert!(echo("1,25").starts_with("= 1,25 mm"), "{}", echo("1,25"));
+        assert!(echo("3").starts_with("= 3 mm"), "{}", echo("3"));
     }
 
     #[test]

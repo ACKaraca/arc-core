@@ -366,14 +366,19 @@ pub fn show_fields(
     let mut events = Vec::new();
     let ours = ctx.memory(|m| ids.iter().any(|id| m.has_focus(*id)));
     let mut keys = Vec::new();
+    // The keys pressed after the last edit of this pass are reported after that edit.
+    let mut late = Vec::new();
     if ours {
         let focused = ctx.memory(|m| ids.iter().position(|id| m.has_focus(*id)));
         if let Some(index) = focused {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
-                keys.push(DynamicEvent::Tab { index });
-            }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-                keys.push(DynamicEvent::Enter { index });
+            for (key, event) in [
+                (Key::Tab, DynamicEvent::Tab { index }),
+                (Key::Enter, DynamicEvent::Enter { index }),
+            ] {
+                let after = follows_the_edits(ctx, key);
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                    if after { &mut late } else { &mut keys }.push(event);
+                }
             }
         }
     }
@@ -452,7 +457,28 @@ pub fn show_fields(
     let name = messages::DYNAMIC_INPUT.text(localize);
     response.widget_info(|| WidgetInfo::labeled(Role::Group, true, name.as_str()));
     keys.extend(events);
+    keys.extend(late);
     keys
+}
+
+/// Whether `key` is pressed after the last event of the pass that edits a text.
+fn follows_the_edits(ctx: &Context, key: Key) -> bool {
+    let pressed = |event: &egui::Event, wanted: &[Key]| matches!(event, egui::Event::Key { key, pressed: true, .. } if wanted.contains(key));
+    ctx.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .take_while(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Cut
+                        | egui::Event::Ime(_)
+                ) && !pressed(e, &[Key::Backspace, Key::Delete])
+            })
+            .any(|e| pressed(e, &[key]))
+    })
 }
 
 /// The width of the widest of `names`: the column that puts the fields under one another.
