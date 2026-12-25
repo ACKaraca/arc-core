@@ -20,6 +20,7 @@ use arc_geom::encoding::GeomCodec;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::annotation_commands::scales_value;
 use crate::dimension::DIMENSION;
 use crate::error::codes;
 use crate::fonts::{FONT_TABLE, document_table, font_table_id};
@@ -921,6 +922,13 @@ pub struct CreateText {
     /// The layer, if any.
     #[serde(default)]
     pub layer: Option<IdParam>,
+    /// Whether the text is annotative: its sizes are paper sizes.
+    #[serde(default)]
+    pub annotative: bool,
+    /// The annotation scales it supports.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub scales: Vec<f64>,
 }
 
 /// Parameters of `core.draft.rich_text.create`.
@@ -964,6 +972,13 @@ pub struct CreateRichText {
     /// The layer, if any.
     #[serde(default)]
     pub layer: Option<IdParam>,
+    /// Whether the text is annotative: its sizes are paper sizes.
+    #[serde(default)]
+    pub annotative: bool,
+    /// The annotation scales it supports.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub scales: Vec<f64>,
 }
 
 /// Parameters of `core.draft.rich_text.set`.
@@ -1730,6 +1745,8 @@ fn create_text(ctx: &mut Context<'_>, p: CreateText) -> Result<Created> {
         (text_field::HEIGHT, Value::F64(p.height.unwrap_or(0.0))),
         (text_field::HALIGN, Value::Enum(p.halign as u32)),
         (text_field::VALIGN, Value::Enum(p.valign as u32)),
+        (text_field::TEXT_ANNOTATIVE, Value::Bool(p.annotative)),
+        (text_field::TEXT_SCALES, scales_value(&p.scales)?),
     ];
     kind.extend(
         p.style
@@ -1757,6 +1774,8 @@ fn create_rich_text(ctx: &mut Context<'_>, p: CreateRichText) -> Result<Created>
             text_field::COLUMN_HEIGHT,
             Value::F64(p.column_height.unwrap_or(0.0)),
         ),
+        (text_field::RICH_ANNOTATIVE, Value::Bool(p.annotative)),
+        (text_field::RICH_SCALES, scales_value(&p.scales)?),
     ];
     kind.extend(
         p.style

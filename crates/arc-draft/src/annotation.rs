@@ -248,7 +248,7 @@ pub struct Representation {
     /// The annotation scale: paper length per model length, positive.
     pub scale: f64,
     /// The position at this scale: a dimension's line position or a multi-leader's content
-    /// position; absent keeps the object's.
+    /// position, or a text's position; absent keeps the object's.
     pub position: Option<Point2>,
     /// The text position at this scale; absent keeps the object's.
     pub text_position: Option<Point2>,

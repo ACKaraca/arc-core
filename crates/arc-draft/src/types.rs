@@ -687,7 +687,6 @@ fn declarations() -> arc_base::Result<Vec<TypeDecl>> {
             vec![crate::external::findings],
         ),
     ];
-    let version = SchemaVersion::new(1, 0);
     table
         .into_iter()
         .chain(crate::layout::declarations())
@@ -700,6 +699,8 @@ fn declarations() -> arc_base::Result<Vec<TypeDecl>> {
         .chain(crate::leader::declarations())
         .chain(crate::plot_style::declarations())
         .map(|(key, fields, validators)| {
+            let minor = fields.last().map_or(0, |f| f.since_minor);
+            let version = SchemaVersion::new(1, minor);
             let mut decl = TypeDecl::new(TypeKey::new(key)?, Schema::new(version, fields));
             decl.validators = validators;
             Ok(decl)

@@ -15,16 +15,18 @@ use arc_doc::{Bound, ColorValue, FieldDecl, Finding, TypeValidator, Value, Value
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::scale_findings;
 use crate::error::codes;
 use crate::fields::{self, Field};
 use crate::style::{TEXT_STYLE, style_reference};
 use crate::types::{TEXT_BYTES, f64_at, finding, flag, real, variants};
 
 /// A single-line text: common fields, then `content`, `position`, `rotation`, `style`,
-/// `height`, `halign`, `valign`.
+/// `height`, `halign`, `valign`, `fields`, `annotative`, `scales`.
 pub const TEXT: &str = "core.draft.text";
 /// A multi-line rich text: common fields, then `paragraphs`, `position`, `rotation`, `style`,
-/// `height`, `width`, `attachment`, `columns`, `column_gutter`, `column_height`.
+/// `height`, `width`, `attachment`, `columns`, `column_gutter`, `column_height`,
+/// `annotative`, `scales`.
 pub const RICH_TEXT: &str = "core.draft.rich_text";
 
 /// The text height used when neither the text nor its style sets one.
@@ -61,6 +63,14 @@ pub mod field {
     pub const COLUMN_GUTTER: usize = KIND + 8;
     /// `column_height` of a rich text.
     pub const COLUMN_HEIGHT: usize = KIND + 9;
+    /// `annotative` of a single-line text (CORE-DRAFT-014): its sizes are paper sizes.
+    pub const TEXT_ANNOTATIVE: usize = KIND + 8;
+    /// `scales` of a single-line text.
+    pub const TEXT_SCALES: usize = KIND + 9;
+    /// `annotative` of a rich text.
+    pub const RICH_ANNOTATIVE: usize = KIND + 10;
+    /// `scales` of a rich text.
+    pub const RICH_SCALES: usize = KIND + 11;
 }
 
 /// Field indices of a text style.
@@ -437,6 +447,13 @@ fn placement() -> Vec<FieldDecl> {
     ]
 }
 
+/// `annotative` and `scales`, which schema version 1.1 of the text types appended.
+fn annotation_fields() -> impl Iterator<Item = FieldDecl> {
+    crate::annotation::fields()
+        .into_iter()
+        .map(|f| f.since_minor(1))
+}
+
 /// The fields of a single-line text after the common ones.
 pub(crate) fn text_fields() -> Vec<FieldDecl> {
     let mut fields = vec![
@@ -452,6 +469,7 @@ pub(crate) fn text_fields() -> Vec<FieldDecl> {
             .with_default(Value::Enum(0)),
     );
     fields.push(fields::list_decl());
+    fields.extend(annotation_fields());
     fields
 }
 
@@ -537,6 +555,7 @@ pub(crate) fn rich_text_fields() -> Vec<FieldDecl> {
     );
     fields.push(size("column_gutter"));
     fields.push(size("column_height"));
+    fields.extend(annotation_fields());
     fields
 }
 
@@ -557,6 +576,7 @@ pub(crate) fn text_findings(values: &[Option<Value>]) -> Vec<Finding> {
     {
         findings.push(finding(error));
     }
+    findings.extend(scale_findings(values, field::TEXT_SCALES));
     findings
 }
 
@@ -567,6 +587,7 @@ pub(crate) fn rich_text_findings(values: &[Option<Value>]) -> Vec<Finding> {
     if let Err(error) = validate(&paragraphs_of(values), &Limits::DEFAULT) {
         findings.push(finding(error));
     }
+    findings.extend(scale_findings(values, field::RICH_SCALES));
     findings
 }
 

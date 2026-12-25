@@ -440,8 +440,27 @@ impl Exporter<'_> {
             .and_then(|s| self.text_styles.get(&s).cloned())
     }
 
-    fn text(&mut self, r: &Reader<'_>, z: f64) -> EntityKind {
+    /// The position a text is written at and the factor of its sizes. The file has one size per
+    /// text: an annotative one is written as its first representation shows it, which is reported.
+    fn text_rendition(&mut self, r: &Reader<'_>, kind: &str) -> (Point2, f64) {
         let at = point_of(r.get("position")).unwrap_or_else(Point2::origin);
+        if !matches!(r.get("annotative"), Some(Value::Bool(true))) {
+            return (at, 1.0);
+        }
+        note_what(
+            &mut self.rep,
+            reasons::EXPORT_APPROXIMATED,
+            kind,
+            "annotation_scales",
+        );
+        let first = arc_draft::annotation::representations(r.get("scales"))
+            .into_iter()
+            .next();
+        first.map_or((at, 1.0), |f| (f.position.unwrap_or(at), 1.0 / f.scale))
+    }
+
+    fn text(&mut self, r: &Reader<'_>, z: f64) -> EntityKind {
+        let (at, factor) = self.text_rendition(r, arc_draft::text::TEXT);
         let (h, v) = (
             r.enum_code("halign").unwrap_or(0),
             r.enum_code("valign").unwrap_or(0),
@@ -450,11 +469,12 @@ impl Exporter<'_> {
         let height = r.f64_or("height", 0.0);
         EntityKind::Text(Text {
             insert: p3(at, z),
-            height: if height > 0.0 {
-                height
-            } else {
-                arc_draft::text::DEFAULT_HEIGHT
-            },
+            height: factor
+                * if height > 0.0 {
+                    height
+                } else {
+                    arc_draft::text::DEFAULT_HEIGHT
+                },
             value: r.text("content").unwrap_or_default().to_owned(),
             rotation: Some(r.f64_or("rotation", 0.0).to_degrees()).filter(|a| *a != 0.0),
             style: self.style_name(r),
@@ -466,7 +486,7 @@ impl Exporter<'_> {
     }
 
     fn rich_text(&mut self, r: &Reader<'_>, z: f64) -> EntityKind {
-        let at = point_of(r.get("position")).unwrap_or_else(Point2::origin);
+        let (at, factor) = self.text_rendition(r, arc_draft::text::RICH_TEXT);
         let paragraphs: Vec<Paragraph> = match r.get("paragraphs") {
             Some(Value::List(items)) => items.iter().filter_map(Paragraph::from_value).collect(),
             _ => Vec::new(),
@@ -514,12 +534,13 @@ impl Exporter<'_> {
         let height = r.f64_or("height", 0.0);
         EntityKind::MText(MText {
             insert: p3(at, z),
-            height: if height > 0.0 {
-                height
-            } else {
-                arc_draft::text::DEFAULT_HEIGHT
-            },
-            width: Some(r.f64_or("width", 0.0)).filter(|w| *w > 0.0),
+            height: factor
+                * if height > 0.0 {
+                    height
+                } else {
+                    arc_draft::text::DEFAULT_HEIGHT
+                },
+            width: Some(r.f64_or("width", 0.0) * factor).filter(|w| *w > 0.0),
             attachment: Some(
                 i16::try_from(r.enum_code("attachment").unwrap_or(0) + 1).unwrap_or(1),
             ),
