@@ -26,6 +26,7 @@ use arc_doc::{ColorValue, Snapshot, TypeKey, Value};
 use arc_geom::encoding::GeomCodec;
 use arc_geom::{Curve2, Loop2, Polyline2, Region};
 
+use crate::annotation::{Rendition, renditions, representations};
 use crate::appearance::{
     Level, Resolved, Setting, Source, Sourced, Style, default_color, layer_style_of, resolve,
     style_of,
@@ -909,9 +910,7 @@ fn entity_primitives(
             }
         }
         TEXT | RICH_TEXT => {
-            let layout = text_layout_of(reader, id, key, options)?;
-            let placement = text_placement(reader, id)?;
-            list.primitives = text_primitives(&layout, &placement, &base, &options.tolerance)?;
+            list.primitives = text_renditions(reader, id, key, &base, options)?;
         }
         crate::hatch::HATCH => {
             list.primitives = crate::hatch::primitives(reader, id, &base, options)?;
@@ -1112,16 +1111,17 @@ pub(crate) fn text_style_of(reader: &dyn Reader, style: Option<ObjectId>) -> Res
 
 /// The map of a text from text space to its container: translation to `position`, rotation,
 /// and the mirror flags of its style.
-fn text_placement(reader: &dyn Reader, id: ObjectId) -> Result<Transform2> {
+fn text_placement(reader: &dyn Reader, id: ObjectId, rendition: &Rendition) -> Result<Transform2> {
     let (_, _, backwards, upside_down) = text_style(reader, id)?;
-    let position = match reader.field(id, "position")? {
-        Some(Value::Point2(p)) => p,
+    let position = match (rendition.position, reader.field(id, "position")?) {
+        (Some(p), _) | (None, Some(Value::Point2(p))) => p,
         _ => Point2::origin(),
     };
     let rotation = read_number(reader, id, "rotation")?.unwrap_or(0.0);
     let (sin, cos) = rotation.sin_cos();
-    let fx = if backwards { -1.0 } else { 1.0 };
-    let fy = if upside_down { -1.0 } else { 1.0 };
+    let factor = rendition.factor;
+    let fx = if backwards { -factor } else { factor };
+    let fy = if upside_down { -factor } else { factor };
     Ok(Transform2::from_matrix_unchecked(Matrix3::new(
         cos * fx,
         -sin * fy,
@@ -1133,6 +1133,34 @@ fn text_placement(reader: &dyn Reader, id: ObjectId) -> Result<Transform2> {
         0.0,
         1.0,
     )))
+}
+
+/// The primitives of the text entity `id` for every rendition: one layout at the stored sizes,
+/// which an annotative text measures on paper, enlarged by the factor of the rendition.
+fn text_renditions(
+    reader: &dyn Reader,
+    id: ObjectId,
+    key: &str,
+    base: &Primitive,
+    options: &DisplayOptions,
+) -> Result<Vec<Primitive>> {
+    let layout = text_layout_of(reader, id, key, options)?;
+    let scales = representations(reader.field(id, "scales")?.as_ref());
+    let mut out = Vec::new();
+    for rendition in renditions(read_flag(reader, id, "annotative")?, &scales, 1.0) {
+        let base = Primitive {
+            annotation_scale: rendition.scale,
+            ..base.clone()
+        };
+        let placement = text_placement(reader, id, &rendition)?;
+        out.extend(text_primitives(
+            &layout,
+            &placement,
+            &base,
+            &options.tolerance,
+        )?);
+    }
+    Ok(out)
 }
 
 /// The primitives of a laid-out text mapped by `placement`: one stroke per curve of a stroke
@@ -1190,7 +1218,8 @@ pub(crate) fn text_primitives(
 }
 
 /// The layout of the text entity `entity` in `snapshot` with the fonts of `options`: the
-/// layout its display list draws, for plot and export.
+/// layout its display list draws, for plot and export. An annotative text is laid out at its paper
+/// sizes.
 ///
 /// # Errors
 ///

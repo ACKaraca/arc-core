@@ -818,7 +818,7 @@ by clips and wipeouts.
   item, and `Scene::path_of` the path of a picked segment, so picking and highlights resolve the
   block reference and the member.
 - **Entry points.** `extract_entity` extracts one entity by itself (its own list, primitives on
-  off or frozen layers left out, nothing for entities of block definitions) and
+  off or frozen layers and of annotation scales other than the current one left out, nothing for entities of block definitions) and
   `register_extractors` registers it for every drafting entity type in an `ExtractorRegistry`.
   Wipeouts cut other entities only in assembled lists: `space_extractions` extracts a space from
   `space_list`, one extraction per source object. `apply` applies extractions to a scene with

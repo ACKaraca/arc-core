@@ -935,7 +935,7 @@ pub fn extract_primitives_tolerant(
 }
 
 /// The extraction of one entity by itself: its display list with the primitives on off or
-/// frozen layers left out, as screen widths in a model space and paper widths in a layout. An
+/// frozen layers and those of annotation scales other than the current one left out, as screen widths in a model space and paper widths in a layout. An
 /// entity in a block definition has no items (its references draw it). Wipeouts cut other
 /// entities only in assembled lists ([`space_extractions`]): drawn one by one, a mask paints
 /// over the meshes beneath it but not over lines.
@@ -953,9 +953,13 @@ pub fn extract_entity(
         return Ok(DraftExtraction::default());
     };
     let list = entity_list(snapshot, entity, &display_options(options))?;
+    // The representations of an annotative entity lie over each other: one scale is shown.
+    let scale = options.display.annotation_scale;
+    #[expect(clippy::float_cmp, reason = "stored scales are compared exactly")]
     let visible: Vec<Primitive> = list
         .primitives
         .into_iter()
+        .filter(|p| p.annotation_scale.is_none_or(|s| s == scale))
         .filter(|p| !p.layers.iter().any(|l| layer_hidden(snapshot, *l)))
         .collect();
     let (widths, mask) = if is_layout(snapshot, space) {

@@ -16,6 +16,7 @@ mod support;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use arc_base::math::Point2;
 use arc_base::{Limits, ObjectId, Tolerance};
 use arc_doc::TypeKey;
 use arc_doc::graph::{DerivedKey, Evaluators};
@@ -848,4 +849,90 @@ fn the_font_validator_lists_substitutions_as_document_diagnostics() {
     assert_eq!(codes, ["draft.font.substituted"]);
     let names = arc_draft::fonts::substitutions(&f.document.snapshot(), &Fonts::default()).unwrap();
     assert_eq!(names[0].requested, "Old Drafting");
+}
+
+/// The bounds of the strokes of `text` in the model space list at the annotation scale `scale`.
+fn drawn_at(f: &Fixture, model: ObjectId, text: ObjectId, scale: f64) -> Option<(Point2, Point2)> {
+    let options = DisplayOptions {
+        annotation_scale: scale,
+        ..DisplayOptions::default()
+    };
+    let list = space_list(&f.document.snapshot(), Lists::Direct, model, &options).unwrap();
+    list.primitives
+        .iter()
+        .filter(|q| q.source == text)
+        .map(|q| {
+            let Shape::Stroke { curve, .. } = &q.shape else {
+                panic!("{q:?}")
+            };
+            let bb = curve.bounding_box().unwrap();
+            (bb.min(), bb.max())
+        })
+        .reduce(|a, b| (a.0.inf(&b.0), a.1.sup(&b.1)))
+}
+
+#[test]
+fn an_annotative_text_keeps_its_paper_size_at_every_scale() {
+    let mut f = Fixture::drafting();
+    let model = f.space("model");
+    let owner = model.to_string();
+    let words = "one two three";
+    let plain = json!({"owner": owner, "text": words, "position": [100.0, 50.0], "height": 2.5,
+                       "width": 12.0});
+    let mut scaled = plain.clone();
+    scaled["annotative"] = json!(true);
+    scaled["scales"] = json!([0.01, 0.02]);
+    let line = json!({"owner": owner, "content": words, "position": [100.0, 50.0], "height": 2.5});
+    let mut scaled_line = line.clone();
+    scaled_line["annotative"] = json!(true);
+    scaled_line["scales"] = json!([0.01, 0.02]);
+    for (create, plain, scaled) in [
+        ("core.draft.rich_text.create", plain, scaled),
+        ("core.draft.text.create", line, scaled_line),
+    ] {
+        let plain = f.create(create, plain);
+        let text = f.create(create, scaled);
+        let paper = drawn_at(&f, model, plain, 1.0).unwrap();
+        let size = paper.1 - paper.0;
+        // Another scale does not show it; a listed one shows it with the same line breaks.
+        assert!(drawn_at(&f, model, text, 1.0).is_none());
+        for scale in [0.01, 0.02] {
+            let model_size = drawn_at(&f, model, text, scale).unwrap();
+            let model_size = (model_size.1 - model_size.0) * scale;
+            assert!((model_size - size).norm() < 1e-6, "{model_size:?} {size:?}");
+        }
+        // One scale has its own position; moving the text moves both, scaling keeps the height.
+        f.set(
+            "core.draft.entity.modify",
+            &[text],
+            "scales",
+            json!([[0.01, null, null], [0.02, [500.0, 50.0], null]]),
+        );
+        f.run(
+            "core.draft.entity.transform",
+            json!({"objects": [text.to_string()], "transform": {"scale": 2.0}}),
+        )
+        .unwrap();
+        let near = drawn_at(&f, model, text, 0.01).unwrap();
+        let far = drawn_at(&f, model, text, 0.02).unwrap();
+        let unscaled = (near.1 - near.0) * 0.01;
+        assert!((unscaled - size).norm() < 1e-6);
+        // The insertion points are now at x = 200 and x = 1000.
+        assert!((near.0.x - 200.0).abs() < 100.0 && (far.0.x - 1000.0).abs() < 50.0);
+        // The scales are edited like those of a dimension, and undone.
+        let before = f.values(text);
+        f.run(
+            "core.draft.annotation.scales",
+            json!({"objects": [text.to_string()], "add": [0.05], "remove": [0.01]}),
+        )
+        .unwrap();
+        assert!(drawn_at(&f, model, text, 0.01).is_none());
+        assert!(drawn_at(&f, model, text, 0.05).is_some());
+        f.document.undo().wait().unwrap();
+        assert_eq!(f.values(text), before);
+        let twice = json!({"objects": [text.to_string()], "field": "scales",
+                           "value": [[0.01, null, null], [0.01, null, null]]});
+        assert!(f.run("core.draft.entity.modify", twice).is_err());
+    }
+    support::round_trip(&f);
 }

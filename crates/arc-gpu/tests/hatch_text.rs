@@ -933,3 +933,31 @@ fn outline_glyphs_keep_their_holes_and_follow_their_curves() {
     assert!(value(doc(1, 55.0, 195.0)) < 0.01);
     assert_eq!(options.glyphs.len(), 2);
 }
+
+#[test]
+fn an_entity_by_itself_shows_one_annotation_scale() {
+    let mut f = Fixture::new();
+    let space = f.space();
+    let mut create = |more: serde_json::Value| {
+        let mut params = json!({"owner": space.to_string(), "content": "AB", "position": [0.0, 0.0],
+                                "height": 2.5});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        f.create("core.draft.text.create", params)
+    };
+    let plain = create(json!({}));
+    let scaled = create(json!({"annotative": true, "scales": [0.5, 0.25]}));
+    let snapshot = f.document.snapshot();
+    let items = |id: ObjectId, scale: f64| {
+        let mut options = DraftOptions::default();
+        options.display.annotation_scale = scale;
+        let found = draft::extract_entity(&snapshot, id, &options).unwrap();
+        found.extraction.items.len()
+    };
+    assert!(items(plain, 1.0) > 0);
+    assert_eq!(items(scaled, 0.5), items(plain, 1.0));
+    assert_eq!(items(scaled, 0.25), items(plain, 1.0));
+    assert_eq!(items(scaled, 1.0), 0);
+}

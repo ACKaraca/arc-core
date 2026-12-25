@@ -344,8 +344,8 @@ uniform scale, `R` the rotation and `T` the translation, all about the origin. P
 | Kind | Transformed | Mirror | Associativity |
 |---|---|---|---|
 | point, line, ray, construction line, circle, arc, ellipse, elliptical arc, polyline, wipeout, spline | geometry; spline fit points | allowed | none |
-| single-line text | position, rotation, height | refused (`mirror`) | none |
-| rich text | position, rotation | refused (`mirror`); scale refused (`scale`) | none |
+| single-line text | position, rotation, height (not of an annotative text), annotative positions | refused (`mirror`) | none |
+| rich text | position, rotation, annotative positions | refused (`mirror`); scale refused (`scale`) unless it is annotative | none |
 | block reference, external reference | position, rotation, per-axis scale recomputed from the linear part | allowed | none; the linked drawing keeps its own coordinates, so a clip boundary does not move |
 | leader | points | allowed | none; text size comes from the style |
 | multi-leader | leader points, position, block scale | refused (`mirror`) with text, tolerance or block content | none |
@@ -524,12 +524,13 @@ is specified in [stroke-font-format.md](../architecture/stroke-font-format.md)
 
 ### Object types
 
-`register_types` also adds these types, each at schema version 1.0.
+`register_types` also adds these types: the two text types at schema version 1.1, which appended
+`annotative` and `scales`, and the font table at 1.0.
 
 | Type key | Fields |
 |---|---|
-| `core.draft.text` | common fields; `content` (one line, at most 4096 bytes); `position`; `rotation` in radians; `style` (a text style); `height` (0: the style's); `halign` (`left`, `center`, `right`); `valign` (`baseline`, `bottom`, `middle`, `top`); `fields`: up to 64 fields, see "Fields, tables and arrays as implemented" |
-| `core.draft.rich_text` | common fields; `paragraphs`; `position`; `rotation`; `style`; `height`; `width` (0: no wrapping); `attachment` (`top_left` … `bottom_right`, nine points); `columns` (1 to 64); `column_gutter`; `column_height` (0: one column) |
+| `core.draft.text` | common fields; `content` (one line, at most 4096 bytes); `position`; `rotation` in radians; `style` (a text style); `height` (0: the style's); `halign` (`left`, `center`, `right`); `valign` (`baseline`, `bottom`, `middle`, `top`); `fields`: up to 64 fields, see "Fields, tables and arrays as implemented"; `annotative`; `scales`, see "Annotation scaling" |
+| `core.draft.rich_text` | common fields; `paragraphs`; `position`; `rotation`; `style`; `height`; `width` (0: no wrapping); `attachment` (`top_left` … `bottom_right`, nine points); `columns` (1 to 64); `column_gutter`; `column_height` (0: one column); `annotative`; `scales` |
 | `core.draft.font_table` | `entries`: up to 4096 records of `requested`, `substitute` |
 
 A paragraph is a record of `alignment` (`left`, `center`, `right`, `justify`), `indent_first`,
@@ -693,8 +694,8 @@ concerned. A change of the provider or the user table takes new `DisplayOptions`
 
 | Command | Effect |
 |---|---|
-| `core.draft.text.create` | Creates a single-line text in `owner` with `content`, `position` and optional `rotation`, `style`, `height`, `halign`, `valign`, `layer` |
-| `core.draft.rich_text.create` | Creates a rich text from `paragraphs` or plain `text` (not both) at `position`, with optional `rotation`, `style`, `height`, `width`, `attachment`, `columns`, `column_gutter`, `column_height`, `layer` |
+| `core.draft.text.create` | Creates a single-line text in `owner` with `content`, `position` and optional `rotation`, `style`, `height`, `halign`, `valign`, `layer`, `annotative`, `scales` |
+| `core.draft.rich_text.create` | Creates a rich text from `paragraphs` or plain `text` (not both) at `position`, with optional `rotation`, `style`, `height`, `width`, `attachment`, `columns`, `column_gutter`, `column_height`, `layer`, `annotative`, `scales` |
 | `core.draft.rich_text.set` | Replaces the paragraphs of rich texts with `paragraphs` or plain `text` |
 | `core.draft.font.substitute` | Sets the document's substitute for `requested` to `substitute`, or removes the entry without `substitute`; creates the table on first use |
 
@@ -872,13 +873,15 @@ next chain command.
 
 ### Annotation scaling (CORE-DRAFT-014)
 
-- An annotative dimension, leader or multi-leader stores one representation per supported scale
+- An annotative dimension, leader, multi-leader, text or rich text stores one representation per supported scale
   (paper length per model length). Its style sizes (text height, gaps, arrow size, extension
   offset and overshoot, landing length, and the multi-leader's block scale) are paper sizes: the
   representation of scale s divides them by s, so they measure their paper size in a viewport of
   annotation scale s. A representation's `position` replaces the dimension's `line_position` or
   the multi-leader's `position`, and its `text_position` the dimension's text position; a leader
-  uses neither. Adding a scale never changes existing representations.
+  uses neither. Every size an annotative text or rich text stores or takes from its style (heights,
+  widths, indents, tab stops, columns) is a paper size, so its lines break alike at every scale, and
+  a representation's `position` replaces the text's `position`. Adding a scale never changes existing representations.
 - A non-annotative object multiplies dimension style sizes by the style's `overall_scale` (leader
   sizes are used as they are) and is shown at every scale.
 - The display list of an annotative object holds the primitives of every representation, each
@@ -911,7 +914,7 @@ so a change of any of these regenerates it.
 | `core.draft.chain.respace` | Sets an optional new `spacing` and spaces the chain again |
 | `core.draft.leader.create` | Creates a leader in `owner` through `points` with optional `spline`, `arrow`, `style`, `layer`, `annotative`, `scales` |
 | `core.draft.multileader.create` | Creates a multi-leader in `owner` with `leaders`, `position` and optional `direction`, `content`, `text`, `block`, `block_scale`, `tolerance`, `attachment`, `style`, `layer`, `annotative`, `scales` |
-| `core.draft.annotation.scales` | Sets `annotative` of dimensions, leaders and multi-leaders, adds a representation for each scale of `add` they lack and removes those of `remove` |
+| `core.draft.annotation.scales` | Sets `annotative` of dimensions, leaders, multi-leaders, texts and rich texts, adds a representation for each scale of `add` they lack and removes those of `remove` |
 
 Other fields change through `core.draft.entity.modify`.
 

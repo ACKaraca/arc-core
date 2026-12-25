@@ -19,8 +19,10 @@
 //!   transform of this command gives: a uniform scale and an orthogonal map keep orthogonal
 //!   columns; the check is a guard). The linked drawing of an external reference is in its own
 //!   coordinates, so its clip boundary does not change;
-//! - a single-line text: position, rotation and height, in any form except a mirror;
-//! - a rich text: position and rotation, for translations and rotations only;
+//! - a single-line text: position, rotation, height and annotative positions, in any form except a
+//!   mirror; the height of an annotative text is a paper size and stays;
+//! - a rich text: position, rotation and annotative positions, for translations and rotations, and
+//!   for a scale only when it is annotative;
 //! - a leader: its points; a multileader: its leader points, position and block scale, refused
 //!   for a mirror unless it has no content (text reads in one direction);
 //! - a hatch: its loops, origin and pick point; a pattern hatch also turns its pattern angle and
@@ -308,37 +310,7 @@ fn changes(
             out
         }
         types::BLOCK_REF => block_reference(snapshot, key, &values, map)?,
-        TEXT => {
-            if map.mirrors() {
-                return Err(refuse(key, "mirror"));
-            }
-            let rotation = number(field("rotation")).unwrap_or(0.0);
-            let height = number(field("height")).unwrap_or(0.0);
-            vec![
-                (
-                    "position",
-                    Value::Point2(map.point(point(field("position")))),
-                ),
-                ("rotation", Value::F64(rotation + map.angle)),
-                ("height", Value::F64(height * map.scale)),
-            ]
-        }
-        RICH_TEXT => {
-            if map.mirrors() {
-                return Err(refuse(key, "mirror"));
-            }
-            if map.scale != 1.0 {
-                return Err(refuse(key, "scale"));
-            }
-            let rotation = number(field("rotation")).unwrap_or(0.0);
-            vec![
-                (
-                    "position",
-                    Value::Point2(map.point(point(field("position")))),
-                ),
-                ("rotation", Value::F64(rotation + map.angle)),
-            ]
-        }
+        TEXT | RICH_TEXT => text_changes(snapshot, key, &values, map)?,
         crate::leader::LEADER => leader_changes(snapshot, key, &values, map)?,
         crate::leader::MULTILEADER => multileader_changes(snapshot, key, &values, map)?,
         crate::hatch::HATCH => hatch_changes(snapshot, key, &values, map, limits, selected)?,
@@ -350,6 +322,38 @@ fn changes(
         types::EXTERNAL_REF => block_reference(snapshot, key, &values, map)?,
         _ => return Err(refuse(key, "unsupported")),
     })
+}
+
+/// The changes of a single-line or rich text: its position, rotation and annotative positions, and
+/// the height of a single-line text. The sizes of an annotative text are paper sizes and stay.
+fn text_changes(
+    snapshot: &Snapshot,
+    key: &str,
+    values: &[Option<Value>],
+    map: &Affine,
+) -> Result<Vec<(&'static str, Value)>> {
+    let field = |name: &str| stored(snapshot, key, values, name);
+    if map.mirrors() {
+        return Err(refuse(key, "mirror"));
+    }
+    let annotative = matches!(field("annotative"), Some(Value::Bool(true)));
+    if key == RICH_TEXT && map.scale != 1.0 && !annotative {
+        return Err(refuse(key, "scale"));
+    }
+    let rotation = number(field("rotation")).unwrap_or(0.0);
+    let mut out = vec![
+        (
+            "position",
+            Value::Point2(map.point(point(field("position")))),
+        ),
+        ("rotation", Value::F64(rotation + map.angle)),
+    ];
+    if key == TEXT && !annotative {
+        let height = number(field("height")).unwrap_or(0.0);
+        out.push(("height", Value::F64(height * map.scale)));
+    }
+    out.extend(mapped_representations(field("scales"), map));
+    Ok(out)
 }
 
 /// The changes of a leader: its points and its annotative positions.

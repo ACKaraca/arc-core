@@ -15,6 +15,7 @@ use crate::dimension::{
 };
 use crate::error::codes;
 use crate::leader::{LEADER, MULTILEADER, line, multi};
+use crate::text::{RICH_TEXT, TEXT};
 
 /// The kind of a new dimension.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -311,7 +312,7 @@ pub struct Respace {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scales {
-    /// Dimensions, leaders and multi-leaders.
+    /// Dimensions, leaders, multi-leaders, texts and rich texts.
     #[schemars(length(min = 1, max = 10000))]
     pub objects: Vec<IdParam>,
     /// A new value of `annotative`.
@@ -331,7 +332,7 @@ fn scale_invalid() -> Error {
     Error::new(codes::ANNOTATION_SCALE_INVALID)
 }
 
-fn scales_value(scales: &[f64]) -> Result<Value> {
+pub(crate) fn scales_value(scales: &[f64]) -> Result<Value> {
     let mut reps: Vec<Representation> = Vec::new();
     for s in scales {
         if !(s.is_finite() && *s > 0.0) || reps.iter().any(|r| r.scale == *s) {
@@ -633,7 +634,11 @@ fn set_scales(ctx: &mut Context<'_>, p: Scales) -> Result<()> {
     let txn = ctx.txn()?;
     for IdParam(id) in p.objects {
         let snapshot = txn.snapshot().clone();
-        expect(&snapshot, id, &[DIMENSION, LEADER, MULTILEADER])?;
+        expect(
+            &snapshot,
+            id,
+            &[DIMENSION, LEADER, MULTILEADER, TEXT, RICH_TEXT],
+        )?;
         crate::lock::check_entity(&snapshot, id)?;
         let values = values_of(&snapshot, id)?;
         // The annotative fields are the last two of every annotative type.

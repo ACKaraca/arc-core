@@ -20,6 +20,7 @@ use arc_io_dxf::model::{
     Class, Dictionary, DictionaryEntry, Object, ObjectKind, Table, TableEntry, XData,
 };
 use arc_io_dxf::{Drawing, Entity, EntityKind, Group, Handle, PreservedRecord, ReadOptions, Value};
+use serde_json::json;
 use support::{Env, bytes, drawing, line, on_layer, with_handle};
 
 const FILE: &str = "p.dxf";
@@ -624,4 +625,30 @@ fn binary_chunks_over_the_text_bound_omit_the_extended_data() {
     }]);
     let p = plan(&d, &ImportOptions::default());
     assert_eq!(reason_count(&p.report, "draft.dxf.xdata_omitted"), 1);
+}
+
+#[test]
+fn an_annotative_text_is_written_as_its_first_scale_shows_it() {
+    let mut env = Env::new();
+    let space = env.space("model", "millimeter");
+    let text = json!({"owner": space.to_string(), "content": "A", "position": [1.0, 2.0], "height": 2.5,
+                      "annotative": true, "scales": [0.02, 0.01]});
+    env.run("core.draft.text.create", text);
+    let rich = json!({"owner": space.to_string(), "text": "B", "position": [1.0, 2.0], "height": 2.5,
+                      "width": 10.0, "annotative": true, "scales": [0.02]});
+    env.run("core.draft.rich_text.create", rich);
+    let out = export(&env, space, &HandlePolicy::Assign);
+    let mut sizes: Vec<(f64, Option<f64>)> = Vec::new();
+    for entity in &out.drawing.entities {
+        match &entity.kind {
+            EntityKind::Text(t) => sizes.push((t.height, None)),
+            EntityKind::MText(t) => sizes.push((t.height, t.width)),
+            _ => {}
+        }
+    }
+    assert_eq!(sizes, [(125.0, None), (125.0, Some(500.0))]);
+    assert_eq!(
+        reason_count(&out.report, "draft.dxf.export_approximated"),
+        2
+    );
 }
