@@ -826,7 +826,7 @@ mod tests {
             out = Some(widget.show(
                 ui,
                 ViewportInput {
-                    texture: None,
+                    image: None,
                     frame: &frame,
                     prompt: None,
                     selected: 0,

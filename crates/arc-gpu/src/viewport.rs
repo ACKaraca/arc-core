@@ -152,6 +152,8 @@ pub struct Frame {
     pub number: u64,
     /// Why it was drawn.
     pub reasons: DirtyReasons,
+    /// The camera it was drawn for, which the caller's camera has left behind while it moves.
+    pub camera: ViewFrame,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
@@ -807,6 +809,7 @@ fn render_loop(
             state.latest = Some(Arc::new(Frame {
                 number: state.frames,
                 reasons,
+                camera: inputs.frame,
                 width,
                 height,
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
@@ -1140,6 +1143,8 @@ mod tests {
         assert!(viewport.dirty().camera);
         release.send(()).unwrap();
         started.recv_timeout(WAIT).unwrap();
+        // The held frame says which camera it shows, though the caller is far ahead of it.
+        assert_eq!(viewport.latest_frame().unwrap().camera, view(11.0));
         release.send(()).unwrap();
         viewport.sync(WAIT).unwrap();
         // The held frame and one frame for the latest camera.

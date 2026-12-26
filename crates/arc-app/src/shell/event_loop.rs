@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use arc_base::{Error, Result};
 use arc_gpu::{Gpu, wgpu};
-use arc_ui::egui;
+use arc_ui::{ViewportImage, egui};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
@@ -143,7 +143,7 @@ pub fn run(startup: Startup) -> Result<()> {
 struct Registered {
     number: u64,
     texture: wgpu::Texture,
-    id: egui::TextureId,
+    image: ViewportImage,
 }
 
 struct Open {
@@ -496,9 +496,9 @@ impl Handler {
                         device,
                         &view,
                         wgpu::FilterMode::Linear,
-                        r.id,
+                        r.image.texture,
                     );
-                    r.id
+                    r.image.texture
                 }
                 None => w
                     .renderer
@@ -509,7 +509,11 @@ impl Handler {
                 Registered {
                     number: frame.number,
                     texture,
-                    id,
+                    image: ViewportImage {
+                        texture: id,
+                        camera: frame.camera,
+                        size: [frame.width, frame.height],
+                    },
                 },
             );
         }
@@ -581,14 +585,14 @@ impl Handler {
         raw.viewports.entry(raw.viewport_id).or_default().inner_rect =
             egui_winit::inner_rect_in_points(&w.window, points);
         let ctx = w.egui.egui_ctx().clone();
-        let textures: BTreeMap<TabId, egui::TextureId> =
-            w.textures.iter().map(|(t, r)| (*t, r.id)).collect();
+        let images: BTreeMap<TabId, ViewportImage> =
+            w.textures.iter().map(|(t, r)| (*t, r.image)).collect();
         let input = FrameInput {
             raw,
             time: self.started.elapsed().as_secs_f64(),
             localize: &self.localizer,
             language: self.localizer.active().language.as_str(),
-            textures: &textures,
+            images: &images,
             menu_intents: if main { self.menu.poll() } else { Vec::new() },
             native_menu: self.native_menu,
         };

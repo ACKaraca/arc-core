@@ -301,7 +301,7 @@ fn frame(
     menu_intents: Vec<Intent>,
     native_menu: bool,
 ) -> Run {
-    let textures = BTreeMap::new();
+    let images = BTreeMap::new();
     let mut out = shell.frame(
         app,
         ctx,
@@ -317,7 +317,7 @@ fn frame(
             time: 1.0,
             localize: &Names,
             language: "en",
-            textures: &textures,
+            images: &images,
             menu_intents,
             native_menu,
         },

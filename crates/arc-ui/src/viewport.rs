@@ -134,9 +134,9 @@ pub struct ProductInput<'a> {
 
 /// What one frame of the widget reads.
 pub struct ViewportInput<'a> {
-    /// The texture of the latest rendered frame, registered by the caller; `None` paints the
-    /// viewport background only.
-    pub texture: Option<TextureId>,
+    /// The latest rendered frame, registered by the caller; `None` paints the viewport background
+    /// only.
+    pub image: Option<ViewportImage>,
     /// The current camera.
     pub frame: &'a ViewFrame,
     /// The active prompt, when a command is prompting.
@@ -161,6 +161,17 @@ pub struct ViewportInput<'a> {
     pub time: f64,
     /// The product's pointer handler, overlays and dynamic input; `None` for none of them.
     pub product: Option<ProductInput<'a>>,
+}
+
+/// A rendered frame as the widget shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportImage {
+    /// The registered texture.
+    pub texture: TextureId,
+    /// The camera the frame was drawn for.
+    pub camera: ViewFrame,
+    /// Its width and height in pixels.
+    pub size: [u32; 2],
 }
 
 /// What one frame of the widget produced.
@@ -450,7 +461,11 @@ impl ViewportWidget {
             input.colors,
             &self.display,
         );
-        paint_texture(&painter, rect, input.texture);
+        if let Some(image) = &input.image {
+            let at = image_rect(image, rect, ppp, &out.projection, input.tolerance);
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(image.texture, at, uv, Color32::WHITE);
+        }
         if !overlays.is_empty() {
             paint_overlays(
                 ui,
@@ -819,15 +834,42 @@ pub fn paint_crosshair(ui: &Ui, rect: Rect, colors: &Colors, pointer: Pos2) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
 }
 
-/// Paints the image of the registered texture over the background, when there is one.
-fn paint_texture(painter: &egui::Painter, rect: Rect, texture: Option<TextureId>) {
-    if let Some(texture) = texture {
-        painter.image(
-            texture,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
+/// Where `image` lies in the widget at `rect` under the current projection. The renderer works
+/// behind the pointer, so the latest image can show an older camera or size: it is moved and
+/// scaled to the current one and stays with the overlays, which are painted for the current one.
+/// Exact for a parallel view; in a perspective view, exact on the plane through the old target.
+/// A turned view shows the image in place: no move or scale of an image is a turn.
+fn image_rect(
+    image: &ViewportImage,
+    rect: Rect,
+    ppp: f64,
+    projection: &ViewProjection,
+    tolerance: &Tolerance,
+) -> Rect {
+    let (old, new) = (&image.camera, projection.frame());
+    if old == new && image.size == projection.size() {
+        return rect;
+    }
+    let turned = (old.forward() - new.forward()).norm() > tolerance.angular
+        || (old.up() - new.up()).norm() > tolerance.angular;
+    let [w, h] = image.size;
+    let placed = || {
+        let half = f64::from(h) / 2.0;
+        let units = half / ViewProjection::new(*old, w, h).pixels_per_unit()?;
+        let center = projection.model_to_pixel(&old.target())?;
+        let top = projection.model_to_pixel(&(old.target() + old.up() * units))?;
+        let scale = (center[1] - top[1]) / half;
+        let points = |px: f64| (px / ppp) as f32;
+        let placed = Rect::from_center_size(
+            rect.min + egui::vec2(points(center[0]), points(center[1])),
+            egui::vec2(points(f64::from(w) * scale), points(f64::from(h) * scale)),
         );
+        (placed.is_finite() && placed.is_positive()).then_some(placed)
+    };
+    if turned {
+        rect
+    } else {
+        placed().unwrap_or(rect)
     }
 }
 

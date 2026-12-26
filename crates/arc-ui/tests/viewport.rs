@@ -28,7 +28,7 @@ use arc_mesh::TriMesh;
 use arc_ui::egui::{self, accesskit};
 use arc_ui::{
     Intent, Localize, ScenePicker, ScrollDevice, ThemeId, UiScale, ViewLink, ViewPicker,
-    ViewportCommands, ViewportInput, ViewportOutput, ViewportWidget, object_list,
+    ViewportCommands, ViewportImage, ViewportInput, ViewportOutput, ViewportWidget, object_list,
 };
 
 struct English;
@@ -184,7 +184,11 @@ fn clicking_an_object_rendered_by_the_adapter_gives_its_selection_intent() {
             widget.show(
                 ui,
                 ViewportInput {
-                    texture,
+                    image: texture.map(|texture| ViewportImage {
+                        texture,
+                        camera: frame,
+                        size: [400, 300],
+                    }),
                     frame: &frame,
                     prompt: None,
                     selected: 0,
@@ -311,7 +315,7 @@ impl Two {
                     outs.push(widget.show(
                         col,
                         ViewportInput {
-                            texture: None,
+                            image: None,
                             frame,
                             prompt: None,
                             selected: 0,
@@ -420,7 +424,7 @@ fn a25_a_viewport_wider_than_the_renderer_draws_asks_for_a_smaller_image() {
         let out = widget.show(
             ui,
             ViewportInput {
-                texture: None,
+                image: None,
                 frame: &frame,
                 prompt: None,
                 selected: 0,
@@ -446,6 +450,113 @@ fn a25_a_viewport_wider_than_the_renderer_draws_asks_for_a_smaller_image() {
     assert!(ppp < 1.0);
 }
 
+/// Where the widget paints an image drawn for `drawn` at `size` while its camera is `now`, and
+/// what it returned.
+fn painted_image(
+    drawn: ViewFrame,
+    size: [u32; 2],
+    now: &ViewFrame,
+) -> (egui::Rect, ViewportOutput) {
+    let texture = egui::TextureId::User(7);
+    let ctx = egui::Context::default();
+    let colors = ThemeId::Dark.theme().colors;
+    let mut out = None;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 300.0),
+        )),
+        ..Default::default()
+    };
+    let mut full = ctx.run_ui(input, |ui| {
+        out = Some(ViewportWidget::new().show(
+            ui,
+            ViewportInput {
+                image: Some(ViewportImage {
+                    texture,
+                    camera: drawn,
+                    size,
+                }),
+                frame: now,
+                prompt: None,
+                selected: 0,
+                picker: &mut Fake,
+                commands: &ViewportCommands::default(),
+                localize: &English,
+                colors: &colors,
+                scale: UiScale::NORMAL,
+                tolerance: &Tolerance::DEFAULT,
+                name: "Top",
+                time: 0.0,
+                product: None,
+            },
+        ));
+    });
+    full.textures_delta.clear();
+    let at = full
+        .shapes
+        .iter()
+        .find(|s| s.shape.texture_id() == texture)
+        .expect("the image is painted")
+        .shape
+        .visual_bounding_rect();
+    (at, out.unwrap())
+}
+
+#[test]
+fn an_image_of_an_older_camera_stays_with_the_overlays() {
+    // Far from the origin, as in a drawing with site coordinates.
+    let view = |x: f64, y: f64, projection| {
+        let target = Point3::new(500_000.0 + x, 4_000_000.0 + y, 0.0);
+        ViewFrame::new(
+            target + Vector3::new(0.0, 0.0, 50.0),
+            target,
+            Vector3::y(),
+            projection,
+            1.0,
+            1000.0,
+        )
+        .unwrap()
+    };
+    let flat = |height| Projection::Orthographic { height };
+    let deep = Projection::Perspective { vertical_fov: 0.8 };
+    let old = view(0.0, 0.0, flat(100.0));
+    let size = painted_image(old, [1, 1], &old).1.size;
+    let half = [size[0] / 2, size[1]];
+    for (what, drawn, size, now) in [
+        ("panned", old, size, view(30.0, -12.0, flat(100.0))),
+        ("zoomed", old, size, view(4.0, 7.0, flat(40.0))),
+        ("resized", old, half, old),
+        (
+            "panned in perspective",
+            view(0.0, 0.0, deep),
+            size,
+            view(9.0, 5.0, deep),
+        ),
+    ] {
+        let (image, out) = painted_image(drawn, size, &now);
+        for (x, y) in [(0.0, 0.0), (20.0, 10.0), (-15.0, 18.0)] {
+            let p = Point3::new(500_000.0 + x, 4_000_000.0 + y, 0.0);
+            let ndc = drawn
+                .project(&p, f64::from(size[0]) / f64::from(size[1]))
+                .unwrap();
+            let in_image = image.min
+                + egui::vec2(
+                    ((ndc.x + 1.0) / 2.0) as f32 * image.width(),
+                    ((1.0 - ndc.y) / 2.0) as f32 * image.height(),
+                );
+            let overlay = screen(&out, &now, p);
+            assert!(
+                in_image.distance(overlay) < 1.0,
+                "{what}: {in_image} in the image, {overlay} in the overlays"
+            );
+        }
+    }
+    // At rest the image fills the widget exactly.
+    let (image, out) = painted_image(old, size, &old);
+    assert_eq!(image, out.response.rect);
+}
+
 #[test]
 fn the_viewport_exposes_its_name_role_selection_and_prompt() {
     let ctx = egui::Context::default();
@@ -467,7 +578,7 @@ fn the_viewport_exposes_its_name_role_selection_and_prompt() {
             widget.show(
                 ui,
                 ViewportInput {
-                    texture: None,
+                    image: None,
                     frame: &frame,
                     prompt,
                     selected,
