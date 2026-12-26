@@ -543,6 +543,7 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.window.failed` | `failed_operation` | The event loop or the main window cannot be created |
 | `app.window.surface_failed` | `failed_operation` | The GPU device cannot present to the window (no surface, no surface format) |
 | `app.window.size_refused` | `failed_operation` | The GPU device refused a window size; the window keeps the last size that worked |
+| `app.start.ended_early` | `failed_operation` | The last start ended before its window showed anything; `path` is its log |
 | `app.workspace.unreadable` | `failed_operation` | The workspace file cannot be read; it is not written in this session |
 | `app.workspace.name_refused` | `conflict` | Another workspace has the name |
 
@@ -1287,6 +1288,15 @@ needs no window:
   characters they lack, one font is loaded at start from a short list of system font files
   (DejaVu Sans, Noto Sans or Liberation Sans on Linux, Segoe UI or Arial on Windows, Helvetica
   or Arial on macOS), at most 32 MiB.
+
+- `shell::start_log::StartLog` writes `start.log` in the log directory: the version, the graphics
+  backend asked for, the adapter used, the first picture and every panic, each line before the next
+  step runs, because a crash inside a graphics driver leaves no message. `StartLog::begin` keeps the
+  last log as `start-previous.log`. When that start asked for a device and ended before its first
+  picture, the window reports `app.start.ended_early`. On Windows `StartLog::gpu` asks for DirectX 12,
+  after such an end for the other backend of the two, and keeps what showed a picture until the
+  version changes; a backend that is missing or draws only in software gives way to the best adapter.
+  `Startup::start_log` hands the log to the event loop.
 
 ### What runs where
 
