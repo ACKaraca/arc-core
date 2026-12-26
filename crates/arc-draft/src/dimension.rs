@@ -1159,6 +1159,17 @@ pub fn resolve(snapshot: &Snapshot, id: ObjectId, options: &DisplayOptions) -> R
     })
 }
 
+/// The text the dimension `id` shows, as one line: a stacked tolerance is written with a slash.
+///
+/// # Errors
+///
+/// As [`resolve`].
+pub fn shown_text(snapshot: &Snapshot, id: ObjectId, options: &DisplayOptions) -> Result<String> {
+    crate::display::with_snapshot(snapshot, options, |reader| {
+        crate::annotation_display::dimension_text(reader, id, options)
+    })
+}
+
 /// The `points` value of the dimension `id` with every associated point's position replaced by
 /// its resolved one: what a deletion stores before the references are cleared. `None` when no
 /// point resolves.

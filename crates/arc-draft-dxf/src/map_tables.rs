@@ -508,7 +508,7 @@ impl Mapper<'_> {
     }
 
     fn dimension_blocks(&self) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
+        let mut names = crate::annotation_styles::table_blocks(self.d);
         let all: Vec<&Entity> = self
             .d
             .entities

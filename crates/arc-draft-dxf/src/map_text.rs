@@ -7,6 +7,7 @@ use arc_draft::types::TEXT_BYTES;
 use arc_io_dxf::model::{Dimension, MText, Text};
 use arc_io_dxf::{Entity, EntityKind};
 
+use crate::arc_data::{ArcData, check};
 use crate::error::reasons;
 use crate::geo::{pt, rad};
 use crate::map_tables::{clean_line, truncate};
@@ -139,7 +140,13 @@ impl Mapper<'_> {
     }
 
     /// Text content cleaned for the drafting model; noted when anything changed.
-    fn content(&mut self, e: &Entity, raw: &str, formatted: bool, single_line: bool) -> String {
+    pub(crate) fn content(
+        &mut self,
+        e: &Entity,
+        raw: &str,
+        formatted: bool,
+        single_line: bool,
+    ) -> String {
         let bound = if single_line {
             TEXT_BYTES
         } else {
@@ -236,9 +243,24 @@ impl Mapper<'_> {
             self.note(reasons::GEOMETRY_INVALID, "DIMENSION", e.source_id());
             return None;
         };
-        let text_override = d
-            .text
-            .as_deref()
+        // The kinds that the format has no type for are written as the angle they resemble.
+        let arc = ArcData::take(&mut e.xdata.clone());
+        let known = arc.get("dimension").filter(|_| d.kind & 7 == 5);
+        let kind = match known.map(|k| k.split_once(' ')) {
+            Some(Some(("arc_length", _))) => DimensionKind::ArcLength,
+            Some(Some(("angular_arc", _))) => DimensionKind::AngularArc,
+            _ => kind,
+        };
+        // The text of such a file is the measured value, unless another program changed it.
+        let shown = d.text.as_deref().map(check);
+        let ours =
+            shown.is_some() && shown.as_deref() == known.and_then(|k| Some(k.split_once(' ')?.1));
+        let text = if ours {
+            arc.get("text")
+        } else {
+            d.text.as_deref()
+        };
+        let text_override = text
             .filter(|t| !t.is_empty())
             .map(|t| self.content(e, &t.replace("<>", "{}"), false, true));
         let style = d

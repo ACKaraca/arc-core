@@ -7,10 +7,11 @@
 //! creates the objects in the order of [`Plan::ops`] inside one transaction.
 
 use arc_base::math::Point2;
-use arc_base::{Limits, Tolerance};
+use arc_base::{Limits, ObjectId, Tolerance};
 use arc_doc::ColorValue;
 use arc_draft::dimension::Kind as DimensionKind;
 use arc_draft::image::Placed;
+use arc_draft::table::{Cell, Content, Merge, Row, Table};
 use arc_draft::text::Paragraph;
 use arc_draft::types::{ElementKind, SpaceUnit};
 use arc_geom::{Curve2, Nurbs2, Polyline2};
@@ -196,6 +197,118 @@ pub struct ImageSpec {
     pub frame: bool,
 }
 
+/// A multi-leader.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiLeaderSpec {
+    /// The leader lines, each from its arrow tip.
+    pub leaders: Vec<Vec<Point2>>,
+    /// The end of the landing, where the content is.
+    pub position: Point2,
+    /// Whether the content is to the left of the position.
+    pub left: bool,
+    /// The content: 0 text, 1 block, 3 none.
+    pub content: u32,
+    /// The text, one paragraph per line.
+    pub text: String,
+    /// The block name.
+    pub block: Option<String>,
+    /// The scale of the block.
+    pub block_scale: f64,
+    /// Which part of the content is on the landing: 0 top, 1 middle, 2 bottom.
+    pub attachment: u32,
+    /// The leader style name.
+    pub style: Option<String>,
+}
+
+/// The content of a cell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellValue {
+    /// A text.
+    Text(String),
+    /// A number.
+    Number(f64),
+    /// A formula.
+    Formula(String),
+    /// The block of that name, with its scale.
+    Block(String, f64),
+}
+
+/// A cell of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellSpec {
+    /// The row, from 0.
+    pub row: usize,
+    /// The column, from 0.
+    pub column: usize,
+    /// The content.
+    pub content: CellValue,
+}
+
+/// A table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableSpec {
+    /// The top left corner.
+    pub position: Point2,
+    /// The rotation in radians.
+    pub rotation: f64,
+    /// The table style name.
+    pub style: Option<String>,
+    /// The column widths.
+    pub widths: Vec<f64>,
+    /// The rows.
+    pub rows: Vec<Row>,
+    /// The cells with content.
+    pub cells: Vec<CellSpec>,
+    /// The merged ranges.
+    pub merges: Vec<Merge>,
+    /// The height at which a new column block starts; 0 for none.
+    pub max_height: f64,
+    /// The distance between column blocks.
+    pub break_gap: f64,
+}
+
+impl TableSpec {
+    /// The drafting table with the style `style`; `block` finds the block of a name.
+    #[must_use]
+    pub fn table(
+        &self,
+        style: Option<ObjectId>,
+        block: impl Fn(&str) -> Option<ObjectId>,
+    ) -> Table {
+        let content = |value: &CellValue| match value {
+            CellValue::Text(text) => Content::Text {
+                text: text.clone(),
+                fields: Vec::new(),
+            },
+            CellValue::Number(v) => Content::Number(*v),
+            CellValue::Formula(f) => Content::Formula(f.clone()),
+            CellValue::Block(name, scale) => Content::Block {
+                block: block(name),
+                scale: *scale,
+            },
+        };
+        Table {
+            position: self.position,
+            rotation: self.rotation,
+            style,
+            widths: self.widths.clone(),
+            rows: self.rows.clone(),
+            cells: self
+                .cells
+                .iter()
+                .map(|c| Cell {
+                    row: c.row,
+                    column: c.column,
+                    content: content(&c.content),
+                })
+                .collect(),
+            merges: self.merges.clone(),
+            max_height: self.max_height,
+            break_gap: self.break_gap,
+        }
+    }
+}
+
 /// The kind data of an entity.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -224,6 +337,10 @@ pub enum Shape {
     Image(ImageSpec),
     /// A block reference.
     Insert(InsertSpec),
+    /// A multi-leader.
+    MultiLeader(MultiLeaderSpec),
+    /// A table.
+    Table(Box<TableSpec>),
 }
 
 /// An entity to create.
@@ -352,6 +469,98 @@ pub struct DimStyleSpec {
     /// (empty when none is kept). The apply step stores it with the object it creates.
     pub xdata: Vec<Group>,
     /// The DXF handle of the style's table entry.
+    pub source: Option<Handle>,
+}
+
+/// A leader style to create.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeaderStyleSpec {
+    /// The name.
+    pub name: String,
+    /// The description.
+    pub description: String,
+    /// The text style name.
+    pub text_style: Option<String>,
+    /// The text height.
+    pub text_height: f64,
+    /// The enum code of the arrowhead.
+    pub arrow: u32,
+    /// The arrow size.
+    pub arrow_size: f64,
+    /// Whether there is a landing.
+    pub landing: bool,
+    /// The length of the landing.
+    pub landing_length: f64,
+    /// The distance of the content from the landing.
+    pub gap: f64,
+    /// The content of a new multi-leader: 0 text, 1 block, 2 tolerance, 3 none.
+    pub content: u32,
+    /// Extended data of the source record, as in [`LayerSpec::xdata`].
+    pub xdata: Vec<Group>,
+    /// The DXF handle of the style's object.
+    pub source: Option<Handle>,
+}
+
+impl Default for LeaderStyleSpec {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            description: String::new(),
+            text_style: None,
+            text_height: 2.5,
+            arrow: 0,
+            arrow_size: 2.5,
+            landing: true,
+            landing_length: 2.5,
+            gap: 0.625,
+            content: 0,
+            xdata: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+/// The format of the rows of one type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowFormat {
+    /// The text style name.
+    pub text_style: Option<String>,
+    /// The text height.
+    pub text_height: f64,
+    /// The alignment: 0 left, 1 center, 2 right.
+    pub alignment: u32,
+    /// Whether the cells have borders.
+    pub borders: bool,
+    /// The format of the numbers.
+    pub format: String,
+}
+
+impl Default for RowFormat {
+    fn default() -> Self {
+        Self {
+            text_style: None,
+            text_height: arc_draft::text::DEFAULT_HEIGHT,
+            alignment: 0,
+            borders: true,
+            format: String::new(),
+        }
+    }
+}
+
+/// A table style to create.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableStyleSpec {
+    /// The name.
+    pub name: String,
+    /// The description.
+    pub description: String,
+    /// The distance of the content from the edges of a cell.
+    pub margin: f64,
+    /// The formats of the title, header and data rows.
+    pub rows: [RowFormat; 3],
+    /// Extended data of the source record, as in [`LayerSpec::xdata`].
+    pub xdata: Vec<Group>,
+    /// The DXF handle of the style's object.
     pub source: Option<Handle>,
 }
 
@@ -500,6 +709,10 @@ pub enum Op {
     TextStyle(TextStyleSpec),
     /// A dimension style.
     DimStyle(DimStyleSpec),
+    /// A leader style.
+    LeaderStyle(LeaderStyleSpec),
+    /// A table style.
+    TableStyle(TableStyleSpec),
     /// A block definition, without its entities.
     Block(BlockSpec),
     /// A layout, without its entities and viewports.

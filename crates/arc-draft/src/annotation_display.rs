@@ -309,6 +309,37 @@ fn dimension_runs(
     text_runs(&write(value, &number), template, &tolerance)
 }
 
+/// The text of the dimension `id` as one line; stacked parts have a slash.
+pub(crate) fn dimension_text(
+    reader: &dyn Reader,
+    id: ObjectId,
+    options: &DisplayOptions,
+) -> Result<String> {
+    let resolution = crate::dimension::resolve_with(reader, id, &options.tolerance)?;
+    let kind = Kind::of(read_enum(reader, id, "kind")?)
+        .ok_or_else(|| arc_base::Error::new(crate::error::codes::DIMENSION_POINTS_INVALID))?;
+    let style = dim_style(reader, reference(reader, id, "style")?, kind)?;
+    let template = match reader.field(id, "text_override")? {
+        Some(Value::String(t)) => Some(t),
+        _ => None,
+    };
+    let unit = unit_of(reader, id)?;
+    let runs = dimension_runs(
+        &style,
+        kind,
+        resolution.measurement,
+        unit,
+        template.as_deref(),
+    );
+    Ok(runs
+        .into_iter()
+        .map(|run| match run.denominator {
+            Some(below) => format!("{}/{below}", run.text),
+            None => run.text,
+        })
+        .collect())
+}
+
 fn dimension(
     reader: &dyn Reader,
     id: ObjectId,

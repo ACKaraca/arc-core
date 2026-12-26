@@ -429,7 +429,9 @@ impl Exporter<'_> {
 
 /// Adds the class records that the records of `d` need and the file did not have.
 pub(crate) fn add_classes(d: &mut Drawing, counts: &BTreeMap<String, u64>) {
-    for (record, class, application, flags, entity) in CLASSES {
+    for (record, class, application, flags, entity) in
+        CLASSES.into_iter().chain(crate::annotation_styles::CLASSES)
+    {
         let known = d
             .classes
             .iter()

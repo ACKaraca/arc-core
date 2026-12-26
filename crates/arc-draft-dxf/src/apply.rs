@@ -17,6 +17,9 @@ use arc_draft::attribute::{Attribute, AttributeFormat};
 use arc_draft::dimension::DefinitionPoint;
 use arc_draft::image::IMAGE;
 use arc_draft::layout::{LAYOUT, VIEWPORT};
+use arc_draft::leader::MULTILEADER;
+use arc_draft::style::{LEADER_STYLE, TABLE_STYLE};
+use arc_draft::table::TABLE;
 use arc_draft::text::paragraphs_value;
 use arc_draft::types::{
     BLOCK, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, ENTITIES, EXTERNAL_REF,
@@ -32,7 +35,8 @@ use crate::plan::{
     Appearance, AttributeSpec, BlockSpec, By, Container, DimStyleSpec, ElementSpec, EntitySpec,
     ExternalSpec, FOREIGN_APPID, FOREIGN_CLASS, FOREIGN_DICTIONARY, FOREIGN_FORMAT, FOREIGN_HEADER,
     FOREIGN_XDATA, FamilySpec, ForeignSpec, HatchSpec, InsertSpec, LayerSpec, LayoutSpec,
-    LinetypeSpec, Op, Plan, Shape, TextStyleSpec, ViewportSpec,
+    LeaderStyleSpec, LinetypeSpec, MultiLeaderSpec, Op, Plan, Shape, TableSpec, TableStyleSpec,
+    TextStyleSpec, ViewportSpec,
 };
 
 /// An object an import created, in creation order.
@@ -112,6 +116,8 @@ struct Ids {
     linetypes: BTreeMap<String, ObjectId>,
     text_styles: BTreeMap<String, ObjectId>,
     dim_styles: BTreeMap<String, ObjectId>,
+    leader_styles: BTreeMap<String, ObjectId>,
+    table_styles: BTreeMap<String, ObjectId>,
     blocks: BTreeMap<String, ObjectId>,
     /// The link objects of the external references.
     externals: BTreeMap<String, ObjectId>,
@@ -258,6 +264,8 @@ pub fn apply(ctx: &mut Context<'_>, space: ObjectId, plan: &Plan) -> Result<Appl
             linetypes: existing(&snapshot, LINETYPE),
             text_styles: existing(&snapshot, arc_draft::style::TEXT_STYLE),
             dim_styles: existing(&snapshot, arc_draft::style::DIM_STYLE),
+            leader_styles: existing(&snapshot, LEADER_STYLE),
+            table_styles: existing(&snapshot, TABLE_STYLE),
             blocks: BTreeMap::new(),
             externals: BTreeMap::new(),
             layouts: Vec::new(),
@@ -461,6 +469,8 @@ impl Applier<'_, '_> {
             Op::Layer(s) => self.layer(s),
             Op::TextStyle(s) => self.text_style(s),
             Op::DimStyle(s) => self.dim_style(s),
+            Op::LeaderStyle(s) => self.leader_style(s),
+            Op::TableStyle(s) => self.table_style(s),
             Op::Block(s) => self.block(s, taken),
             Op::Layout(s) => self.layout(s),
             Op::Viewport { container, spec } => self.viewport(container, spec),
@@ -555,6 +565,53 @@ impl Applier<'_, '_> {
         self.ids.dim_styles.insert(key, id);
         self.applied.dim_styles += 1;
         self.bind(id, arc_draft::style::DIM_STYLE, s.source)?;
+        self.extended(id, &s.xdata, s.source)
+    }
+
+    fn leader_style(&mut self, s: &LeaderStyleSpec) -> Result<()> {
+        let key = s.name.to_lowercase();
+        if let Some(id) = self.ids.leader_styles.get(&key).copied() {
+            return self.adopt(id, s.source, &s.xdata);
+        }
+        let mut b = self.builder(LEADER_STYLE);
+        b.set("name", Value::String(s.name.clone()))?
+            .set("description", Value::String(s.description.clone()))?
+            .set_opt("text_style", self.style_ref(s.text_style.as_ref(), false))?
+            .set("text_height", Value::F64(s.text_height))?
+            .set("arrow", Value::Enum(s.arrow))?
+            .set("arrow_size", Value::F64(s.arrow_size))?
+            .set("landing", Value::Bool(s.landing))?
+            .set("landing_length", Value::F64(s.landing_length))?
+            .set("text_gap", Value::F64(s.gap))?
+            .set("content", Value::Enum(s.content))?;
+        let id = self.create(LEADER_STYLE, None, b.values)?;
+        self.ids.leader_styles.insert(key, id);
+        self.bind(id, LEADER_STYLE, s.source)?;
+        self.extended(id, &s.xdata, s.source)
+    }
+
+    fn table_style(&mut self, s: &TableStyleSpec) -> Result<()> {
+        let key = s.name.to_lowercase();
+        if let Some(id) = self.ids.table_styles.get(&key).copied() {
+            return self.adopt(id, s.source, &s.xdata);
+        }
+        let mut b = self.builder(TABLE_STYLE);
+        b.set("name", Value::String(s.name.clone()))?
+            .set("description", Value::String(s.description.clone()))?
+            .set("cell_margin", Value::F64(s.margin))?;
+        for (name, row) in ["title", "header", "data"].into_iter().zip(&s.rows) {
+            let record = vec![
+                self.style_ref(row.text_style.as_ref(), false),
+                Some(Value::F64(row.text_height)),
+                Some(Value::Enum(row.alignment)),
+                Some(Value::Bool(row.borders)),
+                Some(Value::String(row.format.clone())),
+            ];
+            b.set(name, Value::Record(record))?;
+        }
+        let id = self.create(TABLE_STYLE, None, b.values)?;
+        self.ids.table_styles.insert(key, id);
+        self.bind(id, TABLE_STYLE, s.source)?;
         self.extended(id, &s.xdata, s.source)
     }
 
@@ -881,7 +938,50 @@ impl Applier<'_, '_> {
                 (IMAGE, b)
             }
             Shape::Insert(i) => self.insert(i)?,
+            Shape::MultiLeader(l) => self.multileader(l)?,
+            Shape::Table(t) => self.table(t)?,
         })
+    }
+
+    fn block_id(&self, name: &str) -> Option<ObjectId> {
+        self.ids.blocks.get(&name.to_lowercase()).copied()
+    }
+
+    fn multileader(&self, l: &MultiLeaderSpec) -> Result<(&'static str, Builder)> {
+        let points =
+            |line: &Vec<Point2>| Value::List(line.iter().map(|p| Value::Point2(*p)).collect());
+        let style = l.style.as_ref().map(|n| n.to_lowercase());
+        let style = style.and_then(|n| self.ids.leader_styles.get(&n));
+        let block = l.block.as_ref().and_then(|name| self.block_id(name));
+        let mut b = self.builder(MULTILEADER);
+        b.set(
+            "leaders",
+            Value::List(l.leaders.iter().map(points).collect()),
+        )?
+        .set("position", Value::Point2(l.position))?
+        .set("direction", Value::Enum(u32::from(l.left)))?
+        .set("content", Value::Enum(l.content))?
+        .set("text", Value::String(l.text.clone()))?
+        .set_opt("block", block.map(Value::Reference))?
+        .set("block_scale", Value::F64(l.block_scale))?
+        .set("attachment", Value::Enum(l.attachment))?
+        .set_opt("style", style.map(|id| Value::Reference(*id)))?;
+        Ok((MULTILEADER, b))
+    }
+
+    fn table(&self, t: &TableSpec) -> Result<(&'static str, Builder)> {
+        let style = t.style.as_ref().map(|n| n.to_lowercase());
+        let style = style.and_then(|n| self.ids.table_styles.get(&n)).copied();
+        let mut b = self.builder(TABLE);
+        for (name, value) in t.table(style, |name| self.block_id(name)).stored() {
+            b.set(name, value)?;
+        }
+        b.set("position", Value::Point2(t.position))?
+            .set("rotation", Value::F64(t.rotation))?
+            .set_opt("style", style.map(Value::Reference))?
+            .set("max_height", Value::F64(t.max_height))?
+            .set("break_gap", Value::F64(t.break_gap))?;
+        Ok((TABLE, b))
     }
 
     /// A reference to a block, or to the drawing that an external reference names.

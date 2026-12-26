@@ -25,6 +25,7 @@ use arc_io_dxf::{
     Version,
 };
 
+use crate::annotation_styles::WrittenStyles;
 use crate::apply::{bound_handles, model_space_unit};
 use crate::color::to_true;
 use crate::error::{codes, reasons};
@@ -38,6 +39,7 @@ use crate::plan::{
 };
 use crate::records;
 use crate::report::Reporter;
+use crate::tables::TableBlock;
 use crate::units::code_of_unit;
 
 /// The handle of the root dictionary the export writes unless a bound handle takes it.
@@ -105,7 +107,17 @@ pub(crate) struct Exporter<'a> {
     pub(crate) dim_styles: BTreeMap<ObjectId, String>,
     pub(crate) blocks: BTreeMap<ObjectId, String>,
     pub(crate) count: u64,
-    style_handles: BTreeMap<String, Handle>,
+    pub(crate) style_handles: BTreeMap<String, Handle>,
+    /// The block record of each block.
+    pub(crate) block_handles: BTreeMap<ObjectId, Handle>,
+    /// The record of the linetype `ByBlock`.
+    pub(crate) by_block: Option<Handle>,
+    /// The leader and table styles the written entities refer to.
+    pub(crate) annotation_styles: WrittenStyles,
+    /// The blocks that draw the tables written so far.
+    pub(crate) table_blocks: Vec<TableBlock>,
+    /// The records of the types that arc-io-dxf has not, which hold handles of this export already.
+    pub(crate) own_records: BTreeSet<u64>,
     /// The bound handle of each object written with one.
     pub(crate) bound: BTreeMap<ObjectId, Handle>,
     /// Every handle a record of the output holds, so that no two records share one.
@@ -747,6 +759,7 @@ pub fn export_drawing_limited(
 /// # Errors
 ///
 /// As [`export_drawing_limited`].
+#[expect(clippy::too_many_lines, reason = "the state of one export")]
 pub fn export_drawing_for_mode(
     snapshot: &Snapshot,
     space: ObjectId,
@@ -815,6 +828,11 @@ pub fn export_drawing_for_mode(
         blocks: block_names(snapshot),
         count: 0,
         style_handles: BTreeMap::new(),
+        block_handles: BTreeMap::new(),
+        by_block: None,
+        annotation_styles: WrittenStyles::default(),
+        table_blocks: Vec::new(),
+        own_records: BTreeSet::new(),
         bound,
         taken: BTreeSet::new(),
         used,
@@ -882,6 +900,10 @@ impl Exporter<'_> {
         let mut sheets = self.sheets(space)?;
         self.framed = sheets.iter().any(|s| s.space.is_some());
         let (tables, block_handles) = self.tables(model_record, &sheets)?;
+        self.block_handles.clone_from(&block_handles);
+        let linetypes = tables.linetypes.iter().flat_map(|t| &t.entries);
+        let by_block = linetypes.into_iter().find(|l| l.name == "ByBlock");
+        self.by_block = by_block.and_then(|l| l.head.handle);
         let mut blocks = vec![self.structural_block("*Model_Space", model_record)];
         for sheet in &sheets {
             blocks.push(self.structural_block(&sheet.block, sheet.record));
@@ -895,6 +917,7 @@ impl Exporter<'_> {
         entities.extend(self.sheet_entities((space, unit), &mut sheets, &mut blocks)?);
         let mut objects = self.layout_objects(root, model_record, &sheets)?;
         self.image_objects(root, &mut objects);
+        self.annotation_style_objects(root, &mut objects)?;
         // The export writes its own layouts dictionary, so the file's layouts dictionary (the
         // target of its root's `ACAD_LAYOUT` entry) is not written and its number names ours.
         let layouts = objects.get(1).and_then(|o| o.head.handle);
@@ -941,6 +964,7 @@ impl Exporter<'_> {
             objects,
             preserved_sections: Vec::new(),
         };
+        self.add_table_blocks(&mut drawing);
         self.settle(&mut drawing, rows, root);
         Ok(drawing)
     }
@@ -1142,6 +1166,15 @@ impl Exporter<'_> {
 
     fn rewrite_entity(&mut self, e: &mut Entity, root: Handle) {
         if let EntityKind::Preserved(r) = &mut e.kind {
+            if r.handle().is_some_and(|h| self.own_records.contains(&h.0)) {
+                let start = r.groups.iter().position(|g| g.code == 1001);
+                for g in r.groups.iter_mut().skip(start.unwrap_or(usize::MAX)) {
+                    if g.code == 1005 {
+                        self.rewrite_reference(g);
+                    }
+                }
+                return;
+            }
             self.rewrite_record(r, false, None, root, &mut Vec::new());
         }
         self.rewrite_xdata(&mut e.xdata);
@@ -1364,7 +1397,7 @@ impl Exporter<'_> {
         );
     }
 
-    fn structural_block(&mut self, name: &str, record: Handle) -> Block {
+    pub(crate) fn structural_block(&mut self, name: &str, record: Handle) -> Block {
         let begin = Entity {
             head: self.head(record),
             props: EntityProps {

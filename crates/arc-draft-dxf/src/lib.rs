@@ -11,7 +11,9 @@
 //!
 //! No function in this crate panics.
 
+mod annotation_styles;
 pub mod apply;
+mod arc_data;
 pub mod color;
 pub mod commands;
 mod depth;
@@ -29,9 +31,11 @@ mod map_layouts;
 mod map_tables;
 mod map_text;
 mod mapper;
+mod multileaders;
 pub mod plan;
 mod records;
 pub mod report;
+mod tables;
 pub mod units;
 
 pub use apply::{Applied, Created, apply};
