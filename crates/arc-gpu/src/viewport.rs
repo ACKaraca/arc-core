@@ -1021,9 +1021,11 @@ mod tests {
             }
             // A camera change ends with one frame at full quality once the camera is still.
             if reasons.camera {
+                // Counted before the clock moves: the frame may be drawn before the wait begins.
+                let seen = viewport.frames();
                 clock.advance(SETTLE_TIME);
                 viewport.wake();
-                let settled = viewport.wait_frame(viewport.frames(), WAIT).unwrap();
+                let settled = viewport.wait_frame(seen, WAIT).unwrap();
                 assert_eq!(
                     settled.reasons,
                     DirtyReasons {
