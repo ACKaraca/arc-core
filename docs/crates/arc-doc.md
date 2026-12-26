@@ -1702,7 +1702,11 @@ document: `document` (the identifier of the linked document, 16 bytes), `path` (
 referencing document), `hub_resource` (optional, stored and not used by this crate), `load_mode`
 (`full`, `partition_list` or `not_loaded`), `revision` and `content` (what was last loaded from the
 path: the snapshot revision and the 32-byte BLAKE3 hash of the file's content). An external reference
-value `(link, target)` names an object of the linked document through its link object.
+value `(link, target)` names an object of the linked document through its link object. Two optional
+fields serve links that come from a drawing file: `name` (what the referencing document calls the
+link) and `overlay` (true: a document that links this one does not load the link; its state there is
+`NotLoaded`). A link whose `document` is all zeros (`link::any_document`) names a path only and takes
+the document that the path opens. `link::info` reads the fields of a link object.
 
 - **Resolver.** The crate reads no paths. `LinkResolver::open(from, path)` turns a path, seen from the
   document at location `from`, into an `Opened`: the caller's location name, the document identifier,

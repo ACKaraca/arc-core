@@ -263,6 +263,17 @@ impl Exporter<'_> {
             SPLINE => Some(EntityKind::Spline(self.spline(r, z)?)),
             types::WIPEOUT => Some(self.wipeout(r, z)?),
             BLOCK_REF => self.insert(r, z, handle)?,
+            types::EXTERNAL_REF => {
+                if r.get("clip").is_some() {
+                    note_what(
+                        &mut self.rep,
+                        reasons::EXPORT_APPROXIMATED,
+                        "INSERT",
+                        "clip",
+                    );
+                }
+                self.insert(r, z, handle)?
+            }
             arc_draft::text::TEXT => Some(self.text(r, z)),
             arc_draft::text::RICH_TEXT => Some(self.rich_text(r, z)),
             arc_draft::dimension::DIMENSION => self.dimension(r, z),
@@ -742,15 +753,12 @@ impl Exporter<'_> {
         let Some(sheet) = self.sheet_unit else {
             return Ok(1.0);
         };
-        let object = self.snapshot.get(self.snapshot.resolve(block)?)?;
-        let unit = Reader::new(self.snapshot.registry(), types::BLOCK, &object.values)
-            .enum_code("unit")
-            .and_then(types::SpaceUnit::of);
+        let unit = self.block_unit(block)?;
         Ok(unit.map_or(1.0, |unit| unit.factor_to(sheet)))
     }
 
     fn insert(&mut self, r: &Reader<'_>, z: f64, handle: Handle) -> Result<Option<EntityKind>> {
-        let Some(block) = r.reference("block") else {
+        let Some(block) = r.reference("block").or_else(|| r.reference("link")) else {
             return Ok(None);
         };
         let Some(name) = self.blocks.get(&block).cloned() else {

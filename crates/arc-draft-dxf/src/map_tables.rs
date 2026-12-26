@@ -17,8 +17,8 @@ use crate::geo::rad;
 use crate::map_text::{attribute_text, justified};
 use crate::mapper::{Mapper, extra_f64, extra_int, hex};
 use crate::plan::{
-    AttributeSpec, BlockSpec, Container, DimStyleSpec, ElementSpec, LayerSpec, LinetypeSpec,
-    NamedSource, TextStyleSpec,
+    AttributeSpec, BlockSpec, Container, DimStyleSpec, ElementSpec, ExternalSpec, LayerSpec,
+    LinetypeSpec, NamedSource, TextStyleSpec,
 };
 
 /// The oblique limit of a drafting text style, in degrees.
@@ -374,9 +374,10 @@ impl Mapper<'_> {
             };
             let lower = begin.name.to_lowercase();
             let skip = lower == "*model_space" || lower.starts_with("*paper_space");
-            let xref =
-                begin.flags & 4 != 0 || begin.xref_path.as_deref().is_some_and(|p| !p.is_empty());
-            if xref {
+            let xref = is_external(begin);
+            if xref && self.o.external_references {
+                included.push((block, begin));
+            } else if xref {
                 self.note(reasons::ENTITY_UNMAPPED, "XREF", block.begin.source_id());
             } else if !skip && (!dim_blocks.contains(&lower) || inserted.contains(&lower)) {
                 included.push((block, begin));
@@ -392,6 +393,10 @@ impl Mapper<'_> {
             }
         }
         for (block, begin) in &created {
+            if is_external(begin) {
+                // Its content is that of the other drawing.
+                continue;
+            }
             let name = self
                 .blocks
                 .find(&begin.name)
@@ -441,6 +446,10 @@ impl Mapper<'_> {
             base: arc_base::math::Point2::new(begin.base[0], begin.base[1]),
             unit,
             attributes,
+            external: is_external(begin).then(|| ExternalSpec {
+                path: truncate(begin.xref_path.as_deref().unwrap_or_default(), 4096),
+                overlay: begin.flags & 8 != 0,
+            }),
             xdata,
             source,
         }
@@ -515,6 +524,11 @@ impl Mapper<'_> {
         }
         names
     }
+}
+
+/// Whether a block stands for another drawing.
+fn is_external(begin: &arc_io_dxf::model::BlockBegin) -> bool {
+    begin.flags & 4 != 0 || begin.xref_path.as_deref().is_some_and(|p| !p.is_empty())
 }
 
 fn default_layer(name: &str) -> LayerSpec {

@@ -166,6 +166,17 @@ pub fn bind_command(links: Links) -> CommandSpec {
     bind_command_with_budget(links, WorkBudget::default())
 }
 
+/// Binds the placed reference `reference` in the transaction of `ctx`, as [`bind_command`] does, for a
+/// product command that has the loaded links of the document.
+///
+/// # Errors
+///
+/// As [`bind_command`].
+pub fn bind_reference(ctx: &mut Context<'_>, links: &Links, reference: ObjectId) -> Result<()> {
+    let reference = IdParam(reference);
+    bind(ctx, links, WorkBudget::default(), Bind { reference }).map(drop)
+}
+
 /// As [`bind_command`], with the work bounds of the copy given by `budget`.
 pub fn bind_command_with_budget(links: Links, budget: WorkBudget) -> CommandSpec {
     spec("core.draft.external_ref.bind", move |ctx, p: Bind| {

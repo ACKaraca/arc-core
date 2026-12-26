@@ -26,6 +26,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 pub fn types() -> Arc<TypeRegistry> {
     let mut registry = TypeRegistry::new();
     arc_draft::register_types(&mut registry).unwrap();
+    arc_doc::link::register(&mut registry).unwrap();
     Arc::new(registry)
 }
 

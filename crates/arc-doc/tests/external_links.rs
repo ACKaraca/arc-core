@@ -18,8 +18,8 @@ use arc_doc::error::codes;
 use arc_doc::graph::Evaluators;
 use arc_doc::link::{self, LinkSpec, LinkState, LoadMode, Opened};
 use arc_doc::{
-    Document, ExternalRef, FieldDecl, Header, Schema, SchemaVersion, Severity, Snapshot, Txn,
-    TypeDecl, TypeKey, TypeRegistry, Value, ValueType,
+    Document, ExternalRef, FieldDecl, FieldPath, Header, Schema, SchemaVersion, Severity, Snapshot,
+    Txn, TypeDecl, TypeKey, TypeRegistry, Value, ValueType,
 };
 
 fn id(n: u128) -> ObjectId {
@@ -524,4 +524,64 @@ fn a_reload_that_opens_another_document_fails_like_a_load_and_records_nothing() 
         Some(&arc_base::error::Value::Text("document".to_owned()))
     );
     assert_eq!(root.snapshot().revision(), revision);
+}
+
+#[test]
+fn a_link_without_a_document_takes_what_its_path_opens() {
+    let root = document();
+    let linked = cell_document(7).snapshot();
+    let link_id = id(10);
+    link_document(
+        &root,
+        link_id,
+        id(11),
+        link::any_document(),
+        "linked.arc",
+        LoadMode::Full,
+    );
+    let resolver = move |_: &str, path: &str| Ok(opened(path, id(100), 1, &linked));
+    let links = link::load(
+        &root.snapshot(),
+        id(500),
+        "root",
+        &resolver,
+        &Limits::DEFAULT,
+    );
+    assert_eq!(links.state(link_id), Some(&LinkState::Outdated(id(100))));
+    assert!(links.object(&reference(link_id)).is_ok());
+    root.submit(move |txn: &mut Txn| link::reload(txn, link_id, "root", &resolver))
+        .wait()
+        .unwrap();
+}
+
+#[test]
+fn an_overlay_is_loaded_by_the_document_that_holds_it_only() {
+    let (outer, inner) = (id(10), id(20));
+    let leaf = cell_document(1);
+    let middle = document();
+    link_document(&middle, inner, id(21), id(200), "leaf", LoadMode::Full);
+    middle
+        .submit(move |txn: &mut Txn| {
+            txn.modify(
+                inner,
+                FieldPath::new(link::OVERLAY),
+                Some(Value::Bool(true)),
+            )
+        })
+        .wait()
+        .unwrap();
+    let root = document();
+    link_document(&root, outer, id(11), id(100), "middle", LoadMode::Full);
+    let resolver = |_: &str, path: &str| {
+        Ok(if path == "leaf" {
+            opened(path, id(200), 1, &leaf.snapshot())
+        } else {
+            opened(path, id(100), 1, &middle.snapshot())
+        })
+    };
+    let load =
+        |snapshot: &Snapshot| link::load(snapshot, id(500), "root", &resolver, &Limits::DEFAULT);
+    let nested = load(&root.snapshot()).linked(outer).unwrap();
+    assert_eq!(nested.state(inner), Some(&LinkState::NotLoaded));
+    assert!(load(&middle.snapshot()).linked(inner).is_some());
 }

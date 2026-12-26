@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arc_base::id::Identifier;
 use arc_base::{Error, Limits, ObjectId, Result};
+use arc_doc::link::{self, LINK_TYPE, LinkInfo};
 use arc_doc::source_map::RECORD_KIND as SOURCE_RECORD_KIND;
 use arc_doc::{Snapshot, StoredForeign, Value};
 use arc_draft::style::{DIM_STYLE, TEXT_STYLE};
@@ -173,6 +174,31 @@ fn named(snapshot: &Snapshot, key: &str) -> Vec<(ObjectId, String)> {
     };
     out.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
     out
+}
+
+/// The block names of a file: those of the blocks, and for each link to a drawing its name, or a free one
+/// when a block or another link has it.
+fn block_names(snapshot: &Snapshot) -> BTreeMap<ObjectId, String> {
+    let mut names: BTreeMap<ObjectId, String> = named(snapshot, BLOCK).into_iter().collect();
+    let Ok(links) = snapshot.iter_type(LINK_TYPE) else {
+        return names;
+    };
+    let mut taken: BTreeMap<String, u32> = names
+        .values()
+        .map(|name| (name.to_lowercase(), 2))
+        .collect();
+    let mut ids: Vec<ObjectId> = links.map(|(_, object)| object.id).collect();
+    ids.sort_unstable();
+    for id in ids {
+        if let Some(info) = link::info(snapshot, id) {
+            let stem = info.path.rsplit(['/', '\\']).next().unwrap_or_default();
+            let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+            let name = info.name.as_deref().unwrap_or(stem);
+            let name = if name.is_empty() { "Reference" } else { name };
+            names.insert(id, crate::apply::free_name(name, &mut taken));
+        }
+    }
+    names
 }
 
 /// The objects by lowercase name, the first object of each name in identifier order: the name
@@ -783,7 +809,7 @@ pub fn export_drawing_for_mode(
         linetypes,
         text_styles: named(snapshot, TEXT_STYLE).into_iter().collect(),
         dim_styles: named(snapshot, DIM_STYLE).into_iter().collect(),
-        blocks: named(snapshot, BLOCK).into_iter().collect(),
+        blocks: block_names(snapshot),
         count: 0,
         style_handles: BTreeMap::new(),
         bound,
@@ -1514,11 +1540,7 @@ impl Exporter<'_> {
             let fresh = self.handle();
             let handle = self.handle_for(fresh, Some(id), "BLOCK_RECORD");
             self.written.push((id, handle));
-            let object = self.snapshot.get(self.snapshot.resolve(id)?)?;
-            let units = Reader::new(self.snapshot.registry(), BLOCK, &object.values)
-                .enum_code("unit")
-                .and_then(SpaceUnit::of)
-                .map_or(0, code_of_unit);
+            let units = self.block_unit(id)?.map_or(0, code_of_unit);
             let mut entry = record(self, &name, handle, i16::try_from(units).unwrap_or(0));
             entry.xdata = self.xdata_of(id);
             table.entries.push(entry);
@@ -1773,7 +1795,37 @@ impl Exporter<'_> {
         Ok(table)
     }
 
+    /// The unit of a block; `None` for an external reference, whose unit is that of the other drawing.
+    pub(crate) fn block_unit(&self, id: ObjectId) -> Result<Option<SpaceUnit>> {
+        if link::info(self.snapshot, id).is_some() {
+            return Ok(None);
+        }
+        let object = self.snapshot.get(self.snapshot.resolve(id)?)?;
+        let unit = Reader::new(self.snapshot.registry(), BLOCK, &object.values).enum_code("unit");
+        Ok(unit.and_then(SpaceUnit::of))
+    }
+
+    /// The block that stands for the drawing an external reference names.
+    fn external_block(&mut self, id: ObjectId, link: LinkInfo, record: Handle) -> Block {
+        let name = self.blocks.get(&id).cloned().unwrap_or_default();
+        let mut begin = Entity::new(EntityKind::Block(BlockBegin {
+            name,
+            flags: 4 | if link.overlay { 8 } else { 0 },
+            xref_path: Some(link.path),
+            ..BlockBegin::default()
+        }));
+        begin.head = self.head(record);
+        Block {
+            begin,
+            entities: Vec::new(),
+            end: self.block_end(record),
+        }
+    }
+
     fn block(&mut self, id: ObjectId, record: Handle) -> Result<Block> {
+        if let Some(link) = link::info(self.snapshot, id) {
+            return Ok(self.external_block(id, link, record));
+        }
         let object = self.snapshot.get(self.snapshot.resolve(id)?)?;
         let r = Reader::new(self.snapshot.registry(), BLOCK, &object.values);
         let base = match r.get("base_point") {

@@ -47,11 +47,16 @@ const HUB_RESOURCE: &str = "hub_resource";
 const MODE: &str = "load_mode";
 const REVISION: &str = "revision";
 const CONTENT: &str = "content";
+/// The optional field with the name the referencing document shows for the link.
+pub const NAME: &str = "name";
+/// The optional field that says that the link is an overlay: a document that links this one does not
+/// load it.
+pub const OVERLAY: &str = "overlay";
 
 /// Registers the `core.doc.link` type in `registry`: fails like [`TypeRegistry::register`].
 pub fn register(registry: &mut TypeRegistry) -> Result<()> {
     let schema = Schema::new(
-        SchemaVersion::new(1, 0),
+        SchemaVersion::new(1, 1),
         vec![
             FieldDecl::new(DOCUMENT, ValueType::Opaque),
             FieldDecl::new(PATH, ValueType::String),
@@ -59,6 +64,8 @@ pub fn register(registry: &mut TypeRegistry) -> Result<()> {
             FieldDecl::new(MODE, ValueType::String),
             FieldDecl::new(REVISION, ValueType::I64).optional(),
             FieldDecl::new(CONTENT, ValueType::Opaque).optional(),
+            FieldDecl::new(NAME, ValueType::String).optional(),
+            FieldDecl::new(OVERLAY, ValueType::Bool).optional(),
         ],
     );
     registry.register(TypeDecl::new(TypeKey::new(LINK_TYPE)?, schema))
@@ -97,7 +104,7 @@ impl LoadMode {
 /// The fields of a new link object.
 #[derive(Debug, Clone, Copy)]
 pub struct LinkSpec<'a> {
-    /// The identifier of the linked document.
+    /// The identifier of the linked document, or [`any_document`].
     pub document: ObjectId,
     /// The path to the linked document, relative to the referencing document.
     pub path: &'a str,
@@ -115,6 +122,8 @@ pub fn create(txn: &mut Txn, id: ObjectId, spec: &LinkSpec<'_>) -> Result<()> {
         Some(Value::String(spec.path.to_owned())),
         spec.hub_resource.map(|hub| Value::String(hub.to_owned())),
         Some(Value::String(spec.mode.text().to_owned())),
+        None,
+        None,
         None,
         None,
     ];
@@ -141,6 +150,41 @@ impl Problem {
     }
 }
 
+/// The document identifier of a link that names a path only, such as one read from a file of another
+/// format: it takes whatever document its path opens.
+#[must_use]
+pub fn any_document() -> ObjectId {
+    ObjectId::from_u128(0)
+}
+
+/// What a link object says of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// The identifier of the linked document.
+    pub document: ObjectId,
+    /// The path as stored.
+    pub path: String,
+    /// What the link loads.
+    pub mode: LoadMode,
+    /// The name, when it has one.
+    pub name: Option<String>,
+    /// Whether the link is an overlay.
+    pub overlay: bool,
+}
+
+/// The fields of the link object `link` of `snapshot`; `None` when it is not a well-formed link.
+#[must_use]
+pub fn info(snapshot: &Snapshot, link: ObjectId) -> Option<LinkInfo> {
+    let record = record(snapshot, link).ok()?;
+    Some(LinkInfo {
+        document: record.document,
+        path: record.path,
+        mode: record.mode,
+        name: record.name,
+        overlay: record.overlay,
+    })
+}
+
 /// The fields of a link object as stored.
 #[derive(Debug)]
 struct Record {
@@ -148,6 +192,8 @@ struct Record {
     path: String,
     mode: LoadMode,
     content: Option<[u8; 32]>,
+    name: Option<String>,
+    overlay: bool,
 }
 
 fn record(snapshot: &Snapshot, link: ObjectId) -> std::result::Result<Record, Problem> {
@@ -180,11 +226,17 @@ fn record(snapshot: &Snapshot, link: ObjectId) -> std::result::Result<Record, Pr
         }
         Some(_) => return Err(bad("content")),
     };
+    let name = match value(6) {
+        Some(Value::String(name)) => Some(name.clone()),
+        _ => None,
+    };
     Ok(Record {
         document,
         path,
         mode,
         content,
+        name,
+        overlay: matches!(value(7), Some(Value::Bool(true))),
     })
 }
 
@@ -239,7 +291,7 @@ struct Linked {
 /// The state of one link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
-    /// The link loads nothing (`not_loaded`).
+    /// The link loads nothing: `not_loaded`, or an overlay of a linked document.
     NotLoaded,
     /// The linked document (by identifier) is open and matches the content the link recorded.
     Resolved(ObjectId),
@@ -425,7 +477,8 @@ impl Loader<'_> {
             Ok(record) => record,
             Err(problem) => return LinkState::Unresolved(problem),
         };
-        if record.mode == LoadMode::NotLoaded {
+        // An overlay is shown by the document that holds it only.
+        if record.mode == LoadMode::NotLoaded || (record.overlay && depth > 0) {
             return LinkState::NotLoaded;
         }
         let target = record.document;
@@ -439,9 +492,11 @@ impl Loader<'_> {
                 return LinkState::Unresolved(Problem::new(codes::LINK_UNRESOLVED, error.code()));
             }
         };
-        if opened.document != target {
+        if target != any_document() && opened.document != target {
             return LinkState::Unresolved(Problem::new(codes::LINK_UNRESOLVED, "document"));
         }
+        let target = opened.document;
+        let known = self.documents.contains_key(&target);
         if !known {
             let linked = Linked {
                 location: opened.location,
@@ -532,7 +587,7 @@ pub fn reload(
     let opened = resolver.open(from, &record.path).map_err(|error| {
         refusal(link, Problem::new(codes::LINK_UNRESOLVED, error.code())).with_source(error)
     })?;
-    if opened.document != record.document {
+    if record.document != any_document() && opened.document != record.document {
         return Err(refusal(
             link,
             Problem::new(codes::LINK_UNRESOLVED, "document"),

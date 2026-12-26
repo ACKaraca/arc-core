@@ -43,11 +43,13 @@ use std::sync::Arc;
 
 use arc_base::math::{Matrix3, Point2, Point3, Transform2};
 use arc_base::{Cancel, Color, Error, Limits, ObjectId, Result};
+use arc_doc::link::Links;
 use arc_doc::relationship::ReferenceField;
 use arc_doc::{Object, Snapshot, TypeKey, Value};
 use arc_draft::clip::{Piece, piece};
 use arc_draft::display::{
-    DisplayList, DisplayOptions, Lists, Primitive, Shape, entity_list, space_list, viewport_list,
+    DisplayList, DisplayOptions, Lists, Primitive, Shape, entity_list_with_links,
+    space_list_with_links, viewport_list,
 };
 use arc_draft::fonts::OutlineFont;
 use arc_draft::layout::{LAYOUT, VIEWPORT, settings, sheet_size};
@@ -942,9 +944,24 @@ pub fn extract_primitives_tolerant(
 ///
 /// # Errors
 ///
-/// The errors of [`entity_list`] and [`extract_primitives`].
+/// The errors of [`entity_list_with_links`] and [`extract_primitives`].
 pub fn extract_entity(
     snapshot: &Snapshot,
+    entity: ObjectId,
+    options: &DraftOptions,
+) -> Result<DraftExtraction> {
+    extract_entity_with_links(snapshot, None, entity, options)
+}
+
+/// As [`extract_entity`], with the loaded `links` of `snapshot`'s document: a placed external reference
+/// draws the linked drawing.
+///
+/// # Errors
+///
+/// As [`extract_entity`].
+pub fn extract_entity_with_links(
+    snapshot: &Snapshot,
+    links: Option<&Links>,
     entity: ObjectId,
     options: &DraftOptions,
 ) -> Result<DraftExtraction> {
@@ -952,7 +969,7 @@ pub fn extract_entity(
     let Some(space) = owner.filter(|o| type_of(snapshot, *o) == Some(SPACE)) else {
         return Ok(DraftExtraction::default());
     };
-    let list = entity_list(snapshot, entity, &display_options(options))?;
+    let list = entity_list_with_links(snapshot, links, entity, &display_options(options))?;
     // The representations of an annotative entity lie over each other: one scale is shown.
     let scale = options.display.annotation_scale;
     #[expect(clippy::float_cmp, reason = "stored scales are compared exactly")]
@@ -1007,13 +1024,28 @@ fn by_source(list: DisplayList) -> Vec<(ObjectId, Vec<Primitive>)> {
 ///
 /// # Errors
 ///
-/// The errors of [`space_list`] and [`extract_primitives`].
+/// The errors of [`space_list_with_links`] and [`extract_primitives`].
 pub fn space_extractions(
     snapshot: &Snapshot,
     space: ObjectId,
     options: &DraftOptions,
 ) -> Result<Vec<(ObjectId, DraftExtraction)>> {
-    let list = space_list(snapshot, Lists::Direct, space, &display_options(options))?;
+    space_extractions_with_links(snapshot, None, space, options)
+}
+
+/// As [`space_extractions`], with the loaded `links` of `snapshot`'s document.
+///
+/// # Errors
+///
+/// As [`space_extractions`].
+pub fn space_extractions_with_links(
+    snapshot: &Snapshot,
+    links: Option<&Links>,
+    space: ObjectId,
+    options: &DraftOptions,
+) -> Result<Vec<(ObjectId, DraftExtraction)>> {
+    let options_of_list = display_options(options);
+    let list = space_list_with_links(snapshot, Lists::Direct, links, space, &options_of_list)?;
     let (widths, mask) = if is_layout(snapshot, space) {
         (Widths::Paper, PAINT_PAPER)
     } else {

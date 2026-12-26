@@ -298,6 +298,8 @@ impl Mapper<'_> {
         };
         let block_name = block.name.clone();
         let block_unit = block.unit;
+        // The unit of an external reference is that of the other drawing.
+        let external = block.external.is_some();
         // The tags compare without case; the values are kept under the tag of the definition.
         let attributes = Self::attribute_places(block);
         let base = block.base;
@@ -322,7 +324,8 @@ impl Mapper<'_> {
         }
         // A block is shown on a sheet at its raw size, whatever its unit; the drafting model
         // converts from the unit of the block to the unit of the space.
-        if let Container::Layout(at) = container
+        if !external
+            && let Container::Layout(at) = container
             && let Some(sheet) = self.layouts.get(*at)
         {
             let raw = 1.0 / block_unit.factor_to(sheet.unit);
