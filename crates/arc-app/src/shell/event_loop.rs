@@ -25,6 +25,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use super::platform::{self, Done, FileDialogs, NativeDialogs, NativeMenu};
 use super::prompts::UNTITLED;
+use super::start_log::StartLog;
 use super::{FrameInput, Request, Shell, ShellConfig, UserFiles, WindowModel, prefs};
 use crate::application::{Application, Closed, TabId};
 use crate::automation::{self, Automation};
@@ -72,6 +73,9 @@ pub struct Startup {
     pub instance: Option<SingleInstance>,
     /// The directory of the automation socket; `None` keeps the automation switch unavailable.
     pub automation_dir: Option<PathBuf>,
+    /// The start log: the first picture is noted there, and the window tells an early end of the
+    /// last start.
+    pub start_log: Option<StartLog>,
 }
 
 impl std::fmt::Debug for Startup {
@@ -100,7 +104,8 @@ pub fn run(startup: Startup) -> Result<()> {
     let mut app = startup.app;
     let mut shell = Shell::new(&app, startup.config, Some(startup.gpu.clone()));
     shell.start(&mut app, startup.files);
-    for problem in startup.problems {
+    let early = startup.start_log.as_ref().and_then(StartLog::problem);
+    for problem in early.into_iter().chain(startup.problems) {
         shell.report(&app, problem);
     }
     if let Some(dir) = startup.log_dir {
@@ -132,6 +137,7 @@ pub fn run(startup: Startup) -> Result<()> {
         automation: Automation::new(),
         automation_dir: startup.automation_dir,
         automation_applied: None,
+        start_log: startup.start_log,
         reopen: false,
         replaced: None,
     };
@@ -189,6 +195,8 @@ struct Handler {
     automation_dir: Option<PathBuf>,
     /// The effective value of the automation switch the socket was last applied for.
     automation_applied: Option<bool>,
+    /// Until the first picture is shown.
+    start_log: Option<StartLog>,
     /// The windows of a lost device are gone and the new ones are not open yet.
     reopen: bool,
     /// When a lost device was last replaced.
@@ -641,7 +649,11 @@ impl Handler {
         // loss callback runs when the device is polled; `about_to_wait` replaces the device.
         let _ = device.poll(wgpu::PollType::Poll);
         if !gpu.is_lost() {
+            let shown = surface_texture.is_some();
             Self::present(w, &gpu, &jobs, &screen, encoder, surface_texture);
+            if shown && let Some(log) = self.start_log.take() {
+                log.shown();
+            }
         }
         for id in &full.textures_delta.free {
             w.renderer.free_texture(id);

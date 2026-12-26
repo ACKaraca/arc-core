@@ -312,6 +312,12 @@ pub mod codes {
         category: Category::FailedOperation,
         message_id: "app-window-size-refused",
     };
+    /// The last start ended before its window showed anything.
+    pub const START_ENDED_EARLY: ErrorCode = ErrorCode {
+        code: "app.start.ended_early",
+        category: Category::FailedOperation,
+        message_id: "app-start-ended-early",
+    };
 
     /// The workspace file could not be read, so it is not written in this session.
     pub const WORKSPACE_UNREADABLE: ErrorCode = ErrorCode {
@@ -373,6 +379,7 @@ pub mod codes {
         WINDOW_FAILED,
         WINDOW_SURFACE_FAILED,
         WINDOW_SIZE_REFUSED,
+        START_ENDED_EARLY,
         WORKSPACE_UNREADABLE,
         WORKSPACE_NAME_REFUSED,
     ];
