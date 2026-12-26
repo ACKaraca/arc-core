@@ -15,6 +15,7 @@ use arc_command::ViewRequest;
 use arc_command::error::codes as command_codes;
 use arc_doc::{Object, Snapshot};
 use arc_geom::view::{Projection, ViewFrame};
+use arc_gpu::display::{DRAFT_FILL, DRAFT_TEXT};
 use arc_gpu::{
     CurveShape, Extraction, ExtractionResult, Gpu, GpuSettings, Outcome, RenderItem,
     RenderSettings, Renderer, Scene, SceneLimits,
@@ -200,13 +201,36 @@ pub fn render_drawing(
     paint(&gpu, objects, width, height)
 }
 
+/// Draws in black what a drawing has in pure white, the color of an entity without another one:
+/// on the white background it could not be seen. Lit faces and images keep their colors.
+fn darken_white(objects: &mut [(ObjectId, Extraction)]) {
+    let darken = |c: &mut Color| {
+        if c.r >= 1.0 && c.g >= 1.0 && c.b >= 1.0 {
+            *c = Color::new(0.0, 0.0, 0.0, c.a);
+        }
+    };
+    for item in objects.iter_mut().flat_map(|(_, e)| &mut e.items) {
+        match item {
+            RenderItem::Lines(line) => darken(&mut line.color),
+            RenderItem::Curves(curves) => darken(&mut curves.color),
+            RenderItem::Mesh(mesh) => mesh
+                .instances
+                .iter_mut()
+                .filter(|i| i.flags & (DRAFT_FILL | DRAFT_TEXT) != 0)
+                .for_each(|i| darken(&mut i.color)),
+            RenderItem::Image(_) => {}
+        }
+    }
+}
+
 /// Draws `objects` on `gpu` as the default view at `width` by `height` pixels, and encodes it.
 fn paint(
     gpu: &Gpu,
-    objects: Vec<(ObjectId, Extraction)>,
+    mut objects: Vec<(ObjectId, Extraction)>,
     width: u32,
     height: u32,
 ) -> Result<Rendered> {
+    darken_white(&mut objects);
     let count = objects.len();
     let bounds = extents(&objects);
     let meshed: Vec<ObjectId> = objects

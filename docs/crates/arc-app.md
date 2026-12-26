@@ -432,7 +432,8 @@ standard error. Windows uses the data directory.
   `arc_gpu::Extraction` per object (items with their geometries, such as the fills and outline
   glyphs of `arc_gpu::draft::space_extractions`). The extractions are applied to a scene, the view
   is zoomed to what they draw and shaded on white through `arc-gpu` on the adapter its selection
-  rules choose, and encoded as PNG. `render::render` (per-object) and `render::render_drawing`
+  rules choose, and encoded as PNG. Lines, text and fills of drawings in pure white, the color of an
+  entity without another one, are drawn in black. `render::render` (per-object) and `render::render_drawing`
   return the PNG, the number of objects drawn and the adapter (`name`, `software`, `fallback`).
 - The frame covers the exact bounds of curves: a curve's bounding box from `arc-geom` (an arc's
   bulge included), the points of line items and the bounding sphere of the mesh objects. The view

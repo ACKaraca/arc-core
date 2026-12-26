@@ -64,6 +64,7 @@ use arc_geom::{Curve2, CurveEval, CurveProject, Polyline2, PolylineVertex, trian
 use arc_mesh::TriMesh;
 
 use crate::curve::{CurveItem, CurvePath, CurveShape, DashPattern, MAX_DASH_INTERVALS};
+pub use crate::display::{DRAFT_FILL, DRAFT_TEXT};
 use crate::error::codes;
 use crate::extract::{ApplyReport, Extraction, ExtractionResult, ExtractorRegistry, Outcome};
 use crate::glyph::{Glyph, GlyphCache};
@@ -76,12 +77,6 @@ use crate::scene::{
 pub const PAINT_BACKGROUND: u32 = 1;
 /// Mesh instance flag: paint in the paper color (sheet backgrounds and masks on sheets).
 pub const PAINT_PAPER: u32 = 2;
-/// Mesh instance flag: a fill of a drawing. Its depth is moved back by half the allowance of
-/// masks, so strokes drawn over it win and masks stay behind it.
-pub const DRAFT_FILL: u32 = 4;
-/// Mesh instance flag: a glyph of outline text. Its depth is moved toward the eye by the edge
-/// allowance, so it wins over the fills it is drawn on.
-pub const DRAFT_TEXT: u32 = 8;
 /// Mesh instance flag: ground that other faces lie on. Its depth is moved back by the allowance of
 /// masks, so a pavement or a floor in the same plane shows whole.
 pub const GROUND: u32 = 32;
