@@ -56,7 +56,7 @@ use arc_doc::events::{Changes, Event};
 use arc_geom::view::{Projection, ViewFrame};
 use arc_gpu::extract::{ExtractionDriver, Extractor as ExtractFn, ExtractorRegistry};
 use arc_gpu::{Gpu, PickHit, PickRegion, Viewport, ViewportConfig};
-use arc_ui::egui::{self, TextureId, Ui};
+use arc_ui::egui::{self, Ui};
 use arc_ui::gesture::ViewPicker;
 use arc_ui::theme::tokens;
 use arc_ui::{
@@ -64,8 +64,8 @@ use arc_ui::{
     DockLayout, DynamicPanel, GridContext, Intent, Keymap, LineAction, LineCommands, LineContext,
     LineStatus, Localize, Lookup, Menu, Message, Notifications, OptionBar, PointerHandler,
     ProductInput, PropertyGrid, PropertyModel, PropertyObject, Severity, TreeCommands, TreeItem,
-    TreeSource, TreeView, ViewCube, ViewCubeInput, ViewportCommands, ViewportInput, ViewportWidget,
-    Workspace, Workspaces,
+    TreeSource, TreeView, ViewCube, ViewCubeInput, ViewportCommands, ViewportImage, ViewportInput,
+    ViewportWidget, Workspace, Workspaces,
 };
 use serde_json::{Map, Value as Json};
 
@@ -298,8 +298,8 @@ pub struct PanelContext<'a> {
     pub language: &'a str,
     /// The theme colors.
     pub colors: &'a Colors,
-    /// The texture of the active tab's latest viewport frame, registered by the platform.
-    pub texture: Option<TextureId>,
+    /// The active tab's latest viewport frame, registered by the platform.
+    pub image: Option<ViewportImage>,
     /// The frame time in seconds on the caller's clock.
     pub time: f64,
     /// What the panel asks the shell to do.
@@ -429,8 +429,8 @@ pub struct FrameInput<'a> {
     /// The active language tag (for example `tr`), which selects the case-folding rule of the
     /// filters.
     pub language: &'a str,
-    /// The registered texture of each tab's latest viewport frame.
-    pub textures: &'a BTreeMap<TabId, TextureId>,
+    /// Each tab's latest viewport frame, registered as a texture.
+    pub images: &'a BTreeMap<TabId, ViewportImage>,
     /// Intents from the native menu bar since the last frame.
     pub menu_intents: Vec<Intent>,
     /// True when a native menu bar shows the menu, so no egui menu bar is drawn.
@@ -1909,7 +1909,7 @@ impl Shell {
         };
         let colors = self.appearance.theme.theme().colors;
         let active = app.active();
-        let texture = active.and_then(|t| input.textures.get(&t).copied());
+        let image = active.and_then(|t| input.images.get(&t).copied());
         let gpu = self.gpu.clone();
         let titles: BTreeMap<String, String> = self
             .panels
@@ -2171,7 +2171,7 @@ impl Shell {
                         localize: input.localize,
                         language: input.language,
                         colors: &colors,
-                        texture,
+                        image,
                         time: input.time,
                         actions: &mut actions,
                         log: log_ring,
@@ -3810,7 +3810,7 @@ impl Panel for ViewportPanel {
         let out = widget.show(
             ui,
             ViewportInput {
-                texture: cx.texture,
+                image: cx.image,
                 frame: camera,
                 prompt,
                 selected,

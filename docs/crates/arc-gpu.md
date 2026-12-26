@@ -457,7 +457,7 @@ the thread, which draws the first frame.
   camera has been still for the settle time, it draws one frame at full quality with the reason
   `quality` (see [Adaptive quality](#adaptive-quality-core-gpu-021)).
 - **Frames.** Each frame renders into its own `Rgba8UnormSrgb` texture usable as a texture
-  binding and copy source; the `Frame` holds the texture and a view for a compositor on the same
+  binding and copy source; the `Frame` holds the camera it was drawn for, the texture and a view for a compositor on the same
   device and, when `ViewportConfig::readback` is set, the read-back `Image`. Without readback the
   thread waits for the device to finish each frame, so at most one frame is in flight.
   `latest_frame` returns the newest frame without waiting; `wait_frame` and `sync` (every

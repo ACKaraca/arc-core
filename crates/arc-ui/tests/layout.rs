@@ -55,7 +55,7 @@ use arc_ui::{
     GridContext, Intent, LineCommands, LineContext, Localize, Lookup, Menu, Notifications, Palette,
     Progress, PropertyGrid, PropertyModel, PropertyObject, Recent, ThemeId, Toolbar, ToolbarItem,
     TreeCommands, TreeItem, TreeSource, TreeView, UiScale, ViewLink, ViewPicker, ViewportCommands,
-    ViewportInput, ViewportWidget,
+    ViewportImage, ViewportInput, ViewportWidget,
 };
 
 const WIDTH: f32 = 1400.0;
@@ -379,7 +379,11 @@ fn viewport(scale: UiScale) -> Draw {
         let out = widget.show(
             ui,
             ViewportInput {
-                texture: Some(egui::TextureId::Managed(7)),
+                image: Some(ViewportImage {
+                    texture: egui::TextureId::Managed(7),
+                    camera: frame,
+                    size: [1, 1],
+                }),
                 frame: &frame,
                 prompt: None,
                 selected: 0,

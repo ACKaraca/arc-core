@@ -277,7 +277,7 @@ impl Harness {
         dropped_files: Vec<egui::DroppedFileHandle>,
     ) -> Pass {
         self.time += 0.5;
-        let textures = BTreeMap::new();
+        let images = BTreeMap::new();
         let input = FrameInput {
             raw: egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -292,7 +292,7 @@ impl Harness {
             time: self.time,
             localize: &self.localizer,
             language: self.localizer.active().language.as_str(),
-            textures: &textures,
+            images: &images,
             menu_intents: intents,
             native_menu: false,
         };
