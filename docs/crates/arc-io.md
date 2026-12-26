@@ -418,15 +418,25 @@ The library reports angles in radians, and the neutral model holds the degrees o
 [header variables](arc-draft-dxf.md#header-variables-of-the-export)). The mapping converts them, so a
 drawing means the same thing whichever file it came from.
 
+What the mapping below has no row for comes from the detail: the library writes its document as DXF
+text of version R2018 in memory, and the [DXF reader](#dxf-as-implemented) reads that text under the
+same limits, with `decompressed_bytes` as the limit of the text. The records keep the handles of the
+DWG file. The mapper takes from the detail the entities it has no mapping for, every dimension, the
+extended data of the mapped entities, the dimension styles, the view tables, the objects and the
+classes; records the DXF model does not type are kept as preserved records, as from a DXF file. A
+drawing the library cannot write as text, or whose text the DXF reader refuses, is mapped without the
+detail, and the loss report counts what is missing. The detail costs the memory and time of a second
+read of the drawing as DXF.
+
 | Library data | Neutral model |
 |---|---|
 | Header variables | Header variables under their DXF names and group codes, the same names the DXF reader keeps. Mapped: the identity values `$FINGERPRINTGUID` and `$VERSIONGUID` (group 2), `$HANDSEED` (group 5, hexadecimal text of the library's handle seed), `$DWGCODEPAGE`, `$MENU`, `$PROJECTNAME`, `$LASTSAVEDBY` and `$HYPERLINKBASE`; units and measurement (`$INSUNITS`, `$MEASUREMENT`, `$LUNITS`, `$LUPREC`, `$AUNITS`, `$AUPREC`, `$ANGBASE`, `$ANGDIR`); model space limits, extents and insertion base (`$LIMMIN`, `$LIMMAX`, `$LIMCHECK`, `$EXTMIN`, `$EXTMAX`, `$INSBASE`); current layer, text style, linetype, dimension style and multiline style by name; and the drafting settings `$LTSCALE`, `$CELTSCALE`, `$TEXTSIZE`, `$TRACEWID`, `$ELEVATION`, `$THICKNESS`, `$PDSIZE`, `$PDMODE`, `$ORTHOMODE`, `$FILLMODE`, `$PSLTSCALE`, `$PLINEGEN`, `$LWDISPLAY`, `$CELWEIGHT`, `$USRTIMER` and the creation and editing times `$TDCREATE`, `$TDUPDATE` and `$TDINDWG`. A real value that is not finite is skipped and reported. Every other header variable, including the dimension system variables (`DIM*`) and the view, camera, render, UCS and spline settings, is counted as one item of `io.dwg.header_dropped`. The R12 view, snap and grid state (`legacy`) is not mapped |
 | Layers | LAYER entries: color number (negative when the layer is off), true color, linetype name, plot flag, lineweight; flags frozen (1), frozen in new viewports (2) and locked (4). A layer that is off with the by-block color cannot carry the off state in a color number of 0, so the color 7 is used, negated, and the layer is partial (`color`) |
 | Linetypes | LTYPE entries: description, alignment, pattern length and element lengths; complex elements are partial. A linetype with a length that is not finite is skipped |
 | Text styles | STYLE entries: height, width factor, oblique angle in degrees (the library stores radians), last height, font names, generation flags. A style with a number that is not finite is skipped |
-| Application names, dimension style names | APPID and DIMSTYLE entries by name; dimension variables are partial |
+| Application names, dimension styles | APPID entries by name; DIMSTYLE entries with their variables from the detail, or by name with the variables partial without it |
 | Block records | BLOCK_RECORD entries: insertion units in the flags (group 70, as the DXF reader keeps them), layout handle, explodable and scalable flags, preview bytes; the xref load state is partial (`xref_load_state`) |
-| Block definitions | One block for each block record that is not a layout. A layout is a record with a layout handle, or a record named `*Model_Space` or `*Paper_Space`, whatever its handle. The definition holds the block flags (anonymous 1, has attributes 2, xref 4, xref overlay 8, external 16), the base point, and its entities. Block members named by a handle that names no entity of the file are counted in `io.dwg.handle_unresolved` |
+| Block definitions | One block for each block record that is not a layout. A layout is a record with a layout handle, or a record named `*Model_Space` or `*Paper_Space`, whatever its handle; the record of every sheet but `*Paper_Space` is a block too when the detail holds the layouts, as in a DXF file. The definition holds the block flags (anonymous 1, has attributes 2, xref 4, xref overlay 8, external 16), the base point, and its entities. Block members named by a handle that names no entity of the file are counted in `io.dwg.handle_unresolved` |
 | Model space and paper space | Top-level entities; paper space entities carry the paper-space flag |
 | LINE, RAY, XLINE, CIRCLE, ARC, ELLIPSE, POINT | The same kinds; angles of arcs and points are converted from radians to degrees; ellipse parameters stay in radians, as the DXF model stores them |
 | Lineweight of an entity | The lineweight is absent when the entity takes the layer's or the default lineweight, as an entity without the lineweight group has none in the DXF reader; by-block is the code -2 and a value is kept |
@@ -436,7 +446,8 @@ drawing means the same thing whichever file it came from.
 | TEXT, MTEXT | Text with height, rotation, width factor, oblique angle, style, alignments and attachment; the line spacing style and factor are kept; MTEXT columns and background are partial |
 | INSERT | Block reference with scales, rotation, array counts and spacings, and its ATTRIB entities. Each attribute takes the paper-space flag of its insert and its own normal, which must be finite |
 | HATCH | Pattern name, solid and associative flags, pattern angle, scale and type, boundary paths, pattern lines and seed points. The elevation is the z of the elevation point, not a common property. A path made of one polyline keeps the polyline form, with the bulge of each vertex and `has_bulge` set when a bulge is not zero. Other paths keep line, arc, ellipse and spline edges. Elliptic edges store the circular angle of each end, in degrees, as the file does: the library's ellipse parameter `t` converts to `atan2(ratio sin t, cos t)`. Rational spline edges take their weights from the z of their control points. A polyline inside a multi-edge path becomes line edges, and an arc edge for each bulged segment, and is partial (`hatch_polyline_edges`). Gradient fills are partial (`hatch_gradient`) |
-| DIMENSION | Definition, text and insertion points, type, text, style and block names; the geometry beyond these is partial |
+| DIMENSION | The dimension of the detail, with its measured points and angles. Without the detail: definition, text and insertion points, type, text, style and block names; the geometry beyond these is partial |
+| Other entity types, objects, classes, VPORT, VIEW and UCS entries | The records of the detail |
 
 The library exposes about 300 header variables as typed fields, each documented with its DXF name.
 The mapping above reads the identity, units, limits and current-name fields and the drafting
@@ -445,11 +456,12 @@ R12 files (crate-private in the library), and any DXF header variable that has n
 variable list was taken from the library's field documentation, not from a DXF specification, so a
 variable missing from that list may also be absent from the library.
 
-Entity types the model does not carry, and entities outside any block or layout, are counted in
-`io.dwg.entity_dropped` by type name. Objects, classes and notifications are counted in
-`io.dwg.object_dropped`. The view port, view, user coordinate system and VX tables are counted in
-`io.dwg.table_dropped`. Block members named by a handle that names no entity of the file are counted
-in `io.dwg.handle_unresolved`.
+Entities outside any block or layout, meshes, and entity types that the detail lacks are counted in
+`io.dwg.entity_dropped` by type name. Notifications, and objects and classes that the detail lacks,
+are counted in `io.dwg.object_dropped`. The VX table, and entries of the view port, view and user
+coordinate system tables that the detail lacks, are counted in `io.dwg.table_dropped`. Block members
+named by a handle that names no entity of the file are counted in `io.dwg.handle_unresolved`. An
+entity kept as a preserved record is counted in `io.dxf.record_preserved`.
 
 Data of a mapped record that the model does not carry is named in the argument `properties` of the
 partial item for the record kind: `color`, `transparency`, `graphic_data`, `extended_data`,
@@ -467,7 +479,7 @@ Every successful read returns a `LossReport` in the form of `schemas/loss-report
 header has format `dwg`, the release name as version and the direction `import`. `summary.mapped`
 counts the records the model carries, as the DXF reader counts its kept records: the entities (the
 top-level and block members), the BLOCK and ENDBLK record of each block definition, the six symbol
-tables and every table entry. Objects are not carried, so they are not counted.
+tables, every table entry, the objects and the classes.
 
 | Reason | Outcome |
 |---|---|
@@ -479,6 +491,7 @@ tables and every table entry. Objects are not carried, so they are not counted.
 | `io.dwg.entity_partial` | `approximated` |
 | `io.dwg.value_skipped` | `dropped` |
 | `io.dwg.handle_unresolved` | `dropped` |
+| `io.dxf.record_preserved` | `preserved` |
 
 ### DWG header variables
 
@@ -515,12 +528,12 @@ in the DXF reader. The limit code names the field of the profile in the argument
 
 The tests are in `crates/arc-io-dwg/tests` and in the modules of the crate. A sample drawing is built
 in the test with the library's own writer, for each version from R13 to R2018, with layers, lines,
-an arc, text, a polyline, an mtext, a hatch, an unmapped solid and a block with an insert and an
+an arc, text, a polyline, an mtext, a hatch, a solid and a block with an insert and an
 attribute. Its mapped values, the dropped and partial items, the limit errors, the signature and
 version checks, the truncation and the cancellation are asserted. Further tests build one feature
 with the library's writer (an off layer, a text style with an oblique angle, a two-dimensional
-polyline, a bulged hatch polyline, an elliptic hatch edge with ratio 0.5, a mesh, a model space in
-the R13 version) and assert the mapped value. A writer refusal fails the test. Inputs the writer
+polyline, a bulged hatch polyline, an elliptic hatch edge with ratio 0.5, a rotated dimension, a mesh,
+a model space in the R13 version) and assert the mapped value. A writer refusal fails the test. Inputs the writer
 cannot produce, such as a block member that names no entity or a linetype with a number that is not
 finite, are tested on the mapping functions with constructed library values. The isolation boundary
 is tested with a closure that panics and one that panics in a destructor (native builds). Property tests read

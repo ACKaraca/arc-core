@@ -11,9 +11,11 @@ use arc_io_dxf::loss::{Argument, LossHeader, LossReport};
 use arc_io_dxf::model::{
     self as m, Block, Drawing, Entity, EntityKind, HeaderVariable, Table, TableEntry, Tables,
 };
+use arc_io_dxf::reasons::RECORD_PRESERVED;
 use arc_io_dxf::{Group, Progress, Version};
 
 use crate::convert::{self, RecordBudget, array, finite2, finite3, p2, p3, text};
+use crate::detail::{self, Detail};
 use crate::entity::{self, Outcome};
 use crate::error::{limit, reasons};
 use crate::loss::LossLog;
@@ -33,6 +35,7 @@ pub(crate) struct Mapper<'a, 'q> {
     total: u64,
     records: u64,
     loss: LossLog,
+    detail: Option<Detail>,
 }
 
 impl<'a, 'q> Mapper<'a, 'q> {
@@ -49,7 +52,14 @@ impl<'a, 'q> Mapper<'a, 'q> {
             total,
             records: 0,
             loss: LossLog::bounded(),
+            detail: None,
         }
+    }
+
+    /// The records to take over where the mapper has no mapping.
+    pub(crate) fn with_detail(mut self, detail: Option<Detail>) -> Self {
+        self.detail = detail;
+        self
     }
 
     /// Counts one record against the record limit and checks cancellation.
@@ -273,8 +283,23 @@ impl<'a, 'q> Mapper<'a, 'q> {
                 &[],
             )?);
         }
+        let detail = self.detail.as_mut().map(|d| {
+            let views = std::mem::take(&mut d.views);
+            (d.dim_styles.take(), views)
+        });
+        let (detailed, views) = detail.unwrap_or_default();
         let mut dim_styles = Vec::new();
         for dim_style in doc.dim_styles.iter() {
+            let entry = detailed.as_ref().and_then(|t| {
+                let handle = convert::handle(dim_style.handle);
+                t.entries.iter().find(|e| e.head.handle == handle)
+            });
+            if let Some(entry) = entry {
+                self.record()?;
+                self.loss.add_mapped(1);
+                dim_styles.push(entry.clone());
+                continue;
+            }
             dim_styles.push(self.table_entry(
                 "DIMSTYLE",
                 &dim_style.name,
@@ -285,14 +310,16 @@ impl<'a, 'q> Mapper<'a, 'q> {
             )?);
         }
         let block_records = self.block_record_table(doc)?;
-        for (kind, count) in [
-            ("VPORT", doc.vports.len()),
-            ("VIEW", doc.views.len()),
-            ("UCS", doc.ucss.len()),
-            ("VX", doc.vx_table.len()),
+        for (kind, count, kept) in [
+            ("VPORT", doc.vports.len(), entries(views.vports.as_ref())),
+            ("VIEW", doc.views.len(), entries(views.views.as_ref())),
+            ("UCS", doc.ucss.len(), entries(views.ucs.as_ref())),
+            ("VX", doc.vx_table.len(), 0),
         ] {
+            self.loss.add_mapped(kept);
             let count = u64::try_from(count).unwrap_or(u64::MAX);
-            self.loss.add(reasons::TABLE_DROPPED, kind, None, count);
+            let lost = count.saturating_sub(kept);
+            self.loss.add(reasons::TABLE_DROPPED, kind, None, lost);
         }
         self.loss.add_mapped(CARRIED_TABLES);
         Ok(Tables {
@@ -302,7 +329,7 @@ impl<'a, 'q> Mapper<'a, 'q> {
             appids: Some(table(app_ids)),
             dimstyles: Some(table(dim_styles)),
             block_records: Some(table(block_records)),
-            ..Tables::default()
+            ..views
         })
     }
 
@@ -499,18 +526,47 @@ impl<'a, 'q> Mapper<'a, 'q> {
     ) -> Result<()> {
         self.record()?;
         let kind = entity::type_name(entity);
+        let handle = convert::handle(entity.common().handle);
         let mut budget = RecordBudget::new(&mut self.records, self.limits.record_count);
         match entity::map(entity, paper_space, self.limits, &mut budget)? {
-            Outcome::Mapped { entity, partial } => {
+            Outcome::Mapped {
+                entity: mut mapped,
+                mut partial,
+            } => {
+                if let Some(detail) = self.detail.as_mut().and_then(|d| d.take(handle)) {
+                    // The measured points and angles of a dimension are only in the detail.
+                    if matches!(entity, EntityType::Dimension(_)) {
+                        self.take_over(kind, detail, paper_space, out);
+                        return Ok(());
+                    }
+                    if !detail.xdata.is_empty() {
+                        mapped.xdata = detail.xdata;
+                        partial.retain(|name| *name != "extended_data");
+                    }
+                }
                 self.loss.add_mapped(1);
                 self.loss
                     .add_partial(reasons::ENTITY_PARTIAL, kind, &partial);
-                out.push(*entity);
+                out.push(*mapped);
             }
-            Outcome::Unsupported => self.loss.add(reasons::ENTITY_DROPPED, kind, None, 1),
+            Outcome::Unsupported => match self.detail.as_mut().and_then(|d| d.take(handle)) {
+                Some(detail) => self.take_over(kind, detail, paper_space, out),
+                None => self.loss.add(reasons::ENTITY_DROPPED, kind, None, 1),
+            },
             Outcome::Invalid => self.loss.add(reasons::VALUE_SKIPPED, kind, None, 1),
         }
         Ok(())
+    }
+
+    /// Appends an entity as the detail has it.
+    fn take_over(&mut self, kind: &str, mut e: Entity, paper_space: bool, out: &mut Vec<Entity>) {
+        if detail::is_preserved(&e) {
+            self.loss.add(RECORD_PRESERVED, kind, None, 1);
+        } else {
+            e.props.paper_space = paper_space;
+            self.loss.add_mapped(1);
+        }
+        out.push(e);
     }
 
     /// The block definitions and the top-level entities of the drawing.
@@ -531,7 +587,12 @@ impl<'a, 'q> Mapper<'a, 'q> {
             // A layout is a record with a layout handle, or one of the model and paper space
             // records by name; the paper-space flag follows the name.
             let layout = record.is_layout() || record.is_model_space() || record.is_paper_space();
-            if layout {
+            // With the layout objects at hand, every sheet but the first is a block of its own, as
+            // in a DXF file, so that its entities belong to their layout.
+            let sheet = self.detail.is_some()
+                && !record.is_model_space()
+                && !record.name.eq_ignore_ascii_case("*Paper_Space");
+            if layout && !sheet {
                 let paper_space = !record.is_model_space();
                 for entity in doc.entities_in_block(&record.name) {
                     self.entity(entity, paper_space, &mut top)?;
@@ -540,7 +601,7 @@ impl<'a, 'q> Mapper<'a, 'q> {
             }
             let mut members = Vec::new();
             for entity in doc.entities_in_block(&record.name) {
-                self.entity(entity, false, &mut members)?;
+                self.entity(entity, layout, &mut members)?;
             }
             let base = if finite3(record.base_point) {
                 p3(record.base_point)
@@ -608,11 +669,25 @@ impl<'a, 'q> Mapper<'a, 'q> {
         let header = self.header(doc)?;
         let tables = self.tables(doc)?;
         let (blocks, entities) = self.blocks_and_entities(doc)?;
-        let objects = u64::try_from(doc.objects.len()).unwrap_or(u64::MAX);
-        self.loss.add(reasons::OBJECT_DROPPED, "", None, objects);
-        let classes = u64::try_from(doc.classes.len()).unwrap_or(u64::MAX);
-        self.loss
-            .add(reasons::OBJECT_DROPPED, "CLASS", None, classes);
+        let (objects, classes) = self
+            .detail
+            .as_mut()
+            .map(|d| {
+                (
+                    std::mem::take(&mut d.objects),
+                    std::mem::take(&mut d.classes),
+                )
+            })
+            .unwrap_or_default();
+        for (kind, count, kept) in [
+            ("", doc.objects.len(), objects.len()),
+            ("CLASS", doc.classes.len(), classes.len()),
+        ] {
+            let lost = u64::try_from(count.saturating_sub(kept)).unwrap_or(u64::MAX);
+            self.loss
+                .add_mapped(u64::try_from(kept).unwrap_or(u64::MAX));
+            self.loss.add(reasons::OBJECT_DROPPED, kind, None, lost);
+        }
         let notifications = u64::try_from(doc.notifications.len()).unwrap_or(u64::MAX);
         self.loss
             .add(reasons::OBJECT_DROPPED, "NOTIFICATION", None, notifications);
@@ -628,6 +703,8 @@ impl<'a, 'q> Mapper<'a, 'q> {
             tables,
             blocks,
             entities,
+            objects,
+            classes,
             ..Drawing::default()
         })
     }
@@ -641,6 +718,11 @@ impl<'a, 'q> Mapper<'a, 'q> {
 /// A boolean header value as the group integer of the file (0 or 1).
 fn flag(value: bool) -> i64 {
     i64::from(u8::from(value))
+}
+
+/// How many entries a table has.
+fn entries<T>(table: Option<&Table<T>>) -> u64 {
+    table.map_or(0, |t| u64::try_from(t.entries.len()).unwrap_or(u64::MAX))
 }
 
 /// A table of entries.
