@@ -401,6 +401,9 @@ pub enum Request {
     AskClose(TabId),
     /// Close every tab (asking for dirty ones) and end the application.
     Quit,
+    /// Show the main window on the whole screen, or give it its frame back. The window belongs
+    /// to the event loop, so [`platform::carry_out`] changes nothing for it.
+    FullScreen,
     /// Ask for a file and write this macro text to it.
     SaveMacro(String),
     /// A product command registered with
@@ -2745,6 +2748,9 @@ impl Shell {
             }
             ShellAction::HidePanel(panel) => self.layout.close(&panel),
             ShellAction::Workspace(action) => self.workspace_action(action),
+            ShellAction::FullScreen => {
+                self.shell_command(app, commands::FULL_SCREEN, Map::new(), requests)
+            }
             ShellAction::ResetLayout => {
                 self.layout = self.default_layout.clone();
                 Ok(())
@@ -3134,6 +3140,10 @@ impl Shell {
             }
             commands::APP_QUIT => {
                 requests.push(Request::Quit);
+                Ok(())
+            }
+            commands::FULL_SCREEN => {
+                requests.push(Request::FullScreen);
                 Ok(())
             }
             commands::MACRO_RECORD_START => {

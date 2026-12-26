@@ -69,21 +69,7 @@ pub fn matches_filter(name: &str, filter: &str, language: &str) -> bool {
     fold_case(name, language).contains(&fold_case(filter.trim(), language))
 }
 
-/// The decimal separator numbers are typed and shown with in `language` (a BCP 47 tag): a comma
-/// for the languages that use one (Turkish, German, French, Spanish, Italian, Portuguese, Dutch,
-/// Polish, Russian and a few more), a period for every other language, including an empty tag.
-#[must_use]
-pub fn decimal_separator(language: &str) -> char {
-    const COMMA: [&str; 12] = [
-        "tr", "az", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "cs", "sv",
-    ];
-    let primary = language.split(['-', '_']).next().unwrap_or_default();
-    if COMMA.iter().any(|c| primary.eq_ignore_ascii_case(c)) {
-        ','
-    } else {
-        '.'
-    }
-}
+pub use arc_base::display::decimal_separator;
 
 /// The direction of a layout: the order of panels, columns and controls, and the side text
 /// starts from (CORE-UI-025).

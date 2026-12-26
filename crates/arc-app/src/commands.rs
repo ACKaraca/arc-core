@@ -30,6 +30,8 @@ pub const FILE_SAVE_AS: &str = "app.file.save_as";
 pub const FILE_CLOSE: &str = "app.file.close";
 /// Ends the application, asking about unsaved changes.
 pub const APP_QUIT: &str = "app.shell.quit";
+/// Shows the main window on the whole screen, or gives it its frame back.
+pub const FULL_SCREEN: &str = "app.shell.full_screen";
 /// Undoes the last step of the active document.
 pub const EDIT_UNDO: &str = "app.edit.undo";
 /// Redoes the last undone step of the active document.
@@ -100,7 +102,7 @@ struct Description {
     message_id: &'static str,
 }
 
-const NAMES: [Names; 12] = [
+const NAMES: [Names; 13] = [
     Names {
         id: FILE_NEW,
         message_id: "app-command-file-new",
@@ -141,6 +143,13 @@ const NAMES: [Names; 12] = [
         message_id: "app-command-quit",
         description: Description {
             message_id: "app-command-quit-description",
+        },
+    },
+    Names {
+        id: FULL_SCREEN,
+        message_id: "app-command-full-screen",
+        description: Description {
+            message_id: "app-command-full-screen-description",
         },
     },
     Names {
@@ -209,6 +218,7 @@ pub fn register(registry: &mut Registry) -> Result<()> {
         spec::<PathParams>(FILE_SAVE_AS).with_permissions([Permission::FileWrite]),
         spec::<NoParams>(FILE_CLOSE),
         spec::<NoParams>(APP_QUIT),
+        spec::<NoParams>(FULL_SCREEN),
         spec::<NoParams>(EDIT_UNDO)
             .with_undo(UndoBehavior::UndoControl)
             .with_permissions([Permission::Edit]),
@@ -245,7 +255,7 @@ mod tests {
             assert!(is_shell_command(spec.id()), "{}", spec.id());
             assert!(!spec.exposure().contains(&Surface::Automation));
         }
-        assert_eq!(registry.iter().count(), 12);
+        assert_eq!(registry.iter().count(), 13);
         assert!(!is_shell_command("shell.point.create"));
     }
 }

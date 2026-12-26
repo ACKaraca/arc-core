@@ -468,6 +468,11 @@ fn open_save_and_close_go_through_the_dialogs_into_the_application() {
         Done::Closed(Closed::Cancelled)
     );
     assert_eq!(app.tabs().len(), 1);
+    // Full screen is the window's matter: the shell only passes it on.
+    assert_eq!(
+        step(&mut shell, &mut app, commands::FULL_SCREEN),
+        [Request::FullScreen]
+    );
     // Quit asks for the dirty tab; discarding ends the application.
     assert_eq!(
         step(&mut shell, &mut app, commands::APP_QUIT),
