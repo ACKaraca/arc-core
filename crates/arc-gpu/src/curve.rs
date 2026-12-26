@@ -332,8 +332,8 @@ fn eccentric(ellipse: &Ellipse2, p: Point2) -> f64 {
     along(ellipse.minor_axis()).atan2(along(ellipse.major_axis()))
 }
 
-/// The flattened vertices of a curve other than a polyline, with exact arc lengths when
-/// `lengths` is set.
+/// The flattened vertices of a curve other than a polyline, with arc lengths when `lengths` is
+/// set: exact, but for a spline.
 fn flatten_piece(
     curve: &Curve2,
     chord: f64,
@@ -391,6 +391,21 @@ fn flatten_piece(
                 out.push((p, s, t / end));
             }
             Ok(out)
+        }
+        // The points of a spline are not at known parameters, so its lengths are those of the
+        // chords, which the chord tolerance keeps close to the curve.
+        Curve2::Nurbs(_) => {
+            let mut s = 0.0;
+            let mut previous: Option<Point2> = None;
+            Ok(points
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    s += previous.map_or(0.0, |q| (p - q).norm());
+                    previous = Some(p);
+                    (p, s, fraction(i))
+                })
+                .collect())
         }
         _ => Err(invalid()),
     }
@@ -551,6 +566,22 @@ mod tests {
         let line = vertices[last_arc + 1].out;
         assert_eq!(line.widths, None);
         assert!((f64::from(line.phase[1]) - (std::f64::consts::PI + 3.0)).abs() < 1e-5);
+    }
+
+    /// A spline is a valid item, at every zoom from the coarsest, and ends where the curve ends.
+    #[test]
+    fn a_spline_is_flattened_with_its_length() {
+        let points =
+            [[0.0, 0.0], [1.0, 3.0], [5.0, 2.0], [9.0, 9.0]].map(|[x, y]| Point2::new(x, y));
+        let spline = arc_geom::Nurbs2::interpolate(&points, 3, &Tolerance::DEFAULT).unwrap();
+        let path = CurvePath::curve(Curve2::Nurbs(spline.clone()));
+        validate(&item(vec![path.clone()]), &SceneLimits::default()).unwrap();
+        let (vertices, closed) = flatten_path(&path, 1e-4, Some(1e6), 10_000).unwrap();
+        assert!(!closed && vertices.len() > 8);
+        assert_eq!(vertices.last().unwrap().point, [9.0, 9.0, 0.0]);
+        let drawn = f64::from(vertices[vertices.len() - 2].out.phase[1]);
+        let exact = Curve2::Nurbs(spline).length(&Tolerance::DEFAULT).unwrap();
+        assert!((drawn - exact).abs() < 1e-2, "{drawn} for {exact}");
     }
 
     proptest::proptest! {
