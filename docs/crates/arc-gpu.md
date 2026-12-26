@@ -807,6 +807,12 @@ by clips and wipeouts.
   and lines are not ordered on the GPU. Masks and the paper are faces, so the `Wireframe` and
   `HiddenLine` modes do not paint them; drawings are drawn in the `Shaded` or
   `ConsistentColors` mode.
+- **Images** become `RenderItem::Image` items: the triangles of the boundary and the map from the
+  drawing to the image. `DraftOptions::images` gives the pixels, and `DraftOptions::drawn_images`
+  keeps them with brightness, contrast, fade and opacity applied. Items with the same pixels share
+  one texture with mip levels, which the scene drops with its last item. An image larger than the
+  device allows is halved until it fits. Images are drawn after the faces of the same pass, blended
+  over them.
 - **Ink.** Drawings are authored light on dark. `RenderSettings::ink` adapts every line, and the
   fills and texts of drawings, in the shader: `OnDark` lets the middle tones of lines step back,
   `OnLight` turns the lightness over and keeps the hue. Faces of the model, masks, the paper and

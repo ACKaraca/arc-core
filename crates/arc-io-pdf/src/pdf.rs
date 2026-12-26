@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use arc_base::bitmap::Bitmap;
 use arc_base::math::Transform2;
 use arc_base::math::{Point2, Vector2};
 use arc_base::{Color, ObjectId, Result};
+use arc_draft::image::Placed;
 use arc_draft::plot::{Item, ItemKind, PlotStream};
 use arc_draft::plot_style::{EndStyle, JoinStyle, Pen};
 use arc_draft::text_layout::PositionedGlyph;
@@ -42,6 +44,8 @@ struct Content {
     alphas: BTreeSet<u8>,
     /// The fonts (indices of the document's font list) the content draws with.
     fonts: BTreeSet<usize>,
+    /// The images the content draws, in order: `/I0` is the first.
+    images: Vec<Bitmap>,
     /// The operators that set the graphics state in force, by [`Slot`]; empty: not set yet.
     state: [Vec<u8>; 3],
     /// The states that the open `q` operators saved.
@@ -69,6 +73,7 @@ impl Content {
             arcs: 0,
             alphas: BTreeSet::new(),
             fonts: BTreeSet::new(),
+            images: Vec::new(),
             state: Default::default(),
             saved: Vec::new(),
         }
@@ -209,6 +214,20 @@ impl Content {
         if q {
             self.restore();
         }
+    }
+
+    /// Draws `pixels` in the parallelogram of `image`, cut to `boundary`.
+    fn image(&mut self, image: &Placed, boundary: &SubPath, pixels: Bitmap) {
+        self.save();
+        self.path(boundary);
+        self.s("W n\n");
+        for v in [image.width, image.height, image.position.coords] {
+            self.n(v.x);
+            self.n(v.y);
+        }
+        self.s(&format!("cm /I{} Do\n", self.images.len()));
+        self.images.push(pixels);
+        self.restore();
     }
 
     fn dot(&mut self, at: Point2, pen: &Pen) {
@@ -367,6 +386,12 @@ pub fn write_pdf(streams: &[&PlotStream], options: &mut WriteOptions<'_>) -> Res
         .zip(0..)
         .map(|((at, _), n)| (at, first_font + OBJECTS_PER_FONT * n))
         .collect();
+    // The images, each with its mask, follow the outline.
+    let mut size = outline_root;
+    if !outline.is_empty() {
+        size = file.outline(outline_root, &outline, first_page);
+    }
+    let mut next_image = size;
     for (p, (content, used)) in pages.iter().enumerate() {
         if let Some(stream) = streams.get(p) {
             file.page(
@@ -374,9 +399,13 @@ pub fn write_pdf(streams: &[&PlotStream], options: &mut WriteOptions<'_>) -> Res
                 stream,
                 content,
                 used,
-                first_layer,
+                (first_layer, next_image),
                 &bases,
             );
+            for image in &content.images {
+                file.image(next_image, image);
+                next_image += 2;
+            }
         }
     }
     for (at, program) in fonts.embedded() {
@@ -384,11 +413,7 @@ pub fn write_pdf(streams: &[&PlotStream], options: &mut WriteOptions<'_>) -> Res
             file.font(*base, program);
         }
     }
-    let mut size = first_font + OBJECTS_PER_FONT * bases.len();
-    if !outline.is_empty() {
-        size = file.outline(outline_root, &outline, first_page);
-    }
-    file.trailer(size);
+    file.trailer(next_image);
     gate.finish(file.out.len())?;
     Ok(Output {
         bytes: file.out,
@@ -581,6 +606,30 @@ impl File {
         self.stream(base + 4, "", &program.to_unicode);
     }
 
+    /// The image object `number` and its mask of opacity `number + 1`.
+    fn image(&mut self, number: usize, image: &Bitmap) {
+        let entries = |space: &str| {
+            format!(
+                "/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent 8 /ColorSpace /{space} ",
+                image.width(),
+                image.height()
+            )
+        };
+        let (mut colors, mut alphas) = (Vec::new(), Vec::new());
+        for pixel in image.rgba().chunks_exact(4) {
+            if let [color @ .., alpha] = pixel {
+                colors.extend(color);
+                alphas.push(*alpha);
+            }
+        }
+        self.stream(
+            number,
+            &format!("{}/SMask {} 0 R ", entries("DeviceRGB"), number + 1),
+            &colors,
+        );
+        self.stream(number + 1, &entries("DeviceGray"), &alphas);
+    }
+
     /// A stream object `number` with the entries `extra` and the bytes `data`, deflated.
     fn stream(&mut self, number: usize, extra: &str, data: &[u8]) {
         let data = miniz_oxide::deflate::compress_to_vec_zlib(data, LEVEL);
@@ -601,7 +650,7 @@ impl File {
         stream: &PlotStream,
         content: &Content,
         used: &BTreeSet<usize>,
-        first_layer: usize,
+        (first_layer, first_image): (usize, usize),
         bases: &BTreeMap<usize, usize>,
     ) {
         let mut resources = String::from("<< ");
@@ -628,6 +677,13 @@ impl File {
                 if let Some(base) = bases.get(at) {
                     resources += &format!("/F{at} {base} 0 R ");
                 }
+            }
+            resources += ">> ";
+        }
+        if !content.images.is_empty() {
+            resources += "/XObject << ";
+            for i in 0..content.images.len() {
+                resources += &format!("/I{i} {} 0 R ", first_image + 2 * i);
             }
             resources += ">> ";
         }
@@ -817,6 +873,25 @@ fn item_out(
             let path = polyline_path(region, cx)?;
             c.fill(&[path], paper, FillRule::NonZero);
         }
+        ItemKind::Image {
+            image,
+            opacity,
+            pixels,
+        } => match pixels {
+            Some(pixels) => {
+                let path = polyline_path(&image.boundary, cx)?;
+                c.image(image, &path, image.adjust.apply(pixels, *opacity));
+            }
+            None => {
+                loss.add(
+                    reasons::ITEMS_FAILED,
+                    name,
+                    Some(Source::Text(&source())),
+                    1,
+                );
+                return Ok(());
+            }
+        },
         ItemKind::Glyphs {
             font,
             size,

@@ -59,6 +59,7 @@ pub mod format;
 pub mod hatch;
 mod hatch_commands;
 pub mod hatch_pattern;
+pub mod image;
 pub mod layout;
 pub mod leader;
 pub mod linetype;

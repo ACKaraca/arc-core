@@ -37,6 +37,7 @@
 //!   keep their stored values. The top-level referenced object must be selected; the entries of a
 //!   nested path are never required, and selecting one is refused because the shared block
 //!   definition would move the point twice;
+//! - an image: its boundary, its corner and the vectors along its sides;
 //! - a table: position, rotation, column widths, row heights, cell block scales and the break
 //!   limits; refused for a mirror, as text is;
 //! - an array: its frame as a block reference's (position, per-axis scale and rotation), the
@@ -319,9 +320,25 @@ fn changes(
         }
         crate::table::TABLE => table_changes(key, &values, map)?,
         crate::array::ARRAY => array_changes(snapshot, key, &values, map, limits, selected)?,
+        crate::image::IMAGE => image_changes(&values, map)?,
         types::EXTERNAL_REF => block_reference(snapshot, key, &values, map)?,
         _ => return Err(refuse(key, "unsupported")),
     })
+}
+
+/// The changes of an image: its boundary, its corner and the vectors along its sides.
+fn image_changes(values: &[Option<Value>], map: &Affine) -> Result<Vec<(&'static str, Value)>> {
+    let image = crate::image::Placed::from_values(values)?
+        .transformed(&map.transform2(), &Tolerance::DEFAULT)?;
+    Ok(vec![
+        (
+            "geometry",
+            Value::Geometry(GeometryBytes(image.boundary.encode())),
+        ),
+        ("position", Value::Point2(image.position)),
+        ("width_vector", Value::Point2(Point2::from(image.width))),
+        ("height_vector", Value::Point2(Point2::from(image.height))),
+    ])
 }
 
 /// The changes of a single-line or rich text: its position, rotation and annotative positions, and

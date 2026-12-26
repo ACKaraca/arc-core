@@ -597,6 +597,10 @@ stream's units are millimeters from the lower left corner of the page.
   font bytes cannot be read is `io.pdf.font_invalid` (`failed`). PDF/A-2b is not provided; PDF/A is
   not requestable. The SVG writer writes no outline glyph runs: each is a loss item
   (`io.pdf.glyphs_dropped`, `dropped`).
+- **Images.** An image with pixels is written with its brightness, contrast, fade and opacity
+  applied and cut to its boundary: embedded as PNG in SVG, as an image object with a soft mask in
+  PDF. Each written image holds its own pixels. An image without pixels is a loss item
+  (`io.pdf.items_failed`, `failed`).
 - **Curves.** Segments are lines, polylines are lines and arcs, circles and ellipses are arcs
   (a full turn is split in half arcs), NURBS curves are flattened with `chord_mm` and a turning
   angle of 15 degrees (`io.pdf.nurbs_flattened`, argument `tolerance_mm`). A ray or line without
@@ -627,7 +631,8 @@ the stream's y), so no transform is written and a counterclockwise arc has sweep
 The file is PDF 1.7: a header, indirect objects, a cross-reference table with 20-byte entries,
 a trailer without an identifier, and the start of the table. Object order is fixed: catalog,
 page tree, information dictionary, optional content groups, then page and content stream per page,
-then the five objects of each embedded font in the order of its family name and face index.
+then the five objects of each embedded font in the order of its family name and face index, and last
+the images.
 
 - **Pages.** The media box is the page in points (1 mm = 72 / 25.4 pt) from the lower left
   corner, the origin of the stream.

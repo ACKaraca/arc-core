@@ -39,9 +39,10 @@
 //! reaches the boundary).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use arc_base::math::{Matrix3, Point2, Point3, Transform2};
+use arc_base::bitmap::Bitmap;
+use arc_base::math::{Matrix3, Point2, Point3, Transform2, Vector2};
 use arc_base::{Cancel, Color, Error, Limits, ObjectId, Result};
 use arc_doc::link::Links;
 use arc_doc::relationship::ReferenceField;
@@ -52,6 +53,7 @@ use arc_draft::display::{
     space_list_with_links, viewport_list,
 };
 use arc_draft::fonts::OutlineFont;
+use arc_draft::image::{Adjust, Images, Placed};
 use arc_draft::layout::{LAYOUT, VIEWPORT, settings, sheet_size};
 use arc_draft::linetype::{DashOptions, Dashes, Pattern, dashes};
 use arc_draft::text_layout::PositionedGlyph;
@@ -65,6 +67,7 @@ use crate::curve::{CurveItem, CurvePath, CurveShape, DashPattern, MAX_DASH_INTER
 use crate::error::codes;
 use crate::extract::{ApplyReport, Extraction, ExtractionResult, ExtractorRegistry, Outcome};
 use crate::glyph::{Glyph, GlyphCache};
+use crate::image::ImageItem;
 use crate::scene::{
     GeometryId, LineStyle, LineWidth, MeshInstance, MeshItem, RenderItem, Scene, SceneLimits,
 };
@@ -100,6 +103,52 @@ pub struct DraftOptions {
     /// The glyph meshes of outline text, shared by the extractions that use clones of these
     /// options.
     pub glyphs: GlyphCache,
+    /// Where the pixels of images come from; without it images draw only their frames.
+    pub images: Option<Images>,
+    /// The images as they are drawn, shared by the extractions that use clones of these options.
+    pub drawn_images: DrawnImages,
+}
+
+/// Images with their brightness, contrast, fade and opacity applied, kept while a scene draws them
+/// so that a new extraction finds the same allocation and the texture is not uploaded again.
+#[derive(Debug, Clone, Default)]
+pub struct DrawnImages(Arc<Mutex<Vec<DrawnImage>>>);
+
+#[derive(Debug)]
+struct DrawnImage {
+    source: Arc<Bitmap>,
+    adjust: Adjust,
+    opacity: u64,
+    drawn: Arc<Bitmap>,
+}
+
+impl PartialEq for DrawnImages {
+    /// Equal when they are the same cache.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl DrawnImages {
+    fn get(&self, source: &Arc<Bitmap>, adjust: Adjust, opacity: f64) -> Arc<Bitmap> {
+        // A poisoned cache holds only finished entries: use them.
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = held.iter().find(|d| {
+            Arc::ptr_eq(&d.source, source) && d.adjust == adjust && d.opacity == opacity.to_bits()
+        });
+        if let Some(known) = known {
+            return Arc::clone(&known.drawn);
+        }
+        held.retain(|d| Arc::strong_count(&d.drawn) > 1);
+        let drawn = Arc::new(adjust.apply(source, opacity));
+        held.push(DrawnImage {
+            source: Arc::clone(source),
+            adjust,
+            opacity: opacity.to_bits(),
+            drawn: Arc::clone(&drawn),
+        });
+        drawn
+    }
 }
 
 impl Default for DraftOptions {
@@ -110,6 +159,8 @@ impl Default for DraftOptions {
             lineweight_px_per_mm: 96.0 / 25.4,
             limits: SceneLimits::DEFAULT,
             glyphs: GlyphCache::new(),
+            images: None,
+            drawn_images: DrawnImages::default(),
         }
     }
 }
@@ -648,6 +699,7 @@ impl Builder<'_> {
                 let tris = triangles(boundary, self.options)?;
                 self.region_primitive(p, tris, sub)
             }
+            Shape::Image(image) => self.image(p, image, sub),
             Shape::Region(region) => {
                 let tris = region_triangles(region, self.options)?;
                 self.region_primitive(p, tris, sub)
@@ -749,6 +801,38 @@ impl Builder<'_> {
                 instances,
             }));
         }
+        Ok(())
+    }
+
+    /// The pixels of an image on its boundary; nothing when the source does not have them.
+    fn image(&mut self, p: &Primitive, image: &Placed, sub: SubObject) -> Result<()> {
+        let options = self.options;
+        let found = options.images.as_ref();
+        let Some(source) = found.and_then(|i| i.0.image(&image.path)) else {
+            return Ok(());
+        };
+        let tris = triangles(&image.boundary, options)?;
+        let mut instance = MeshInstance::new(Color::WHITE);
+        instance.flags = DRAFT_FILL;
+        let clip = self.clip.map(|c| c.triangles.as_slice());
+        let item = region_item(&mut self.out.extraction, tris, clip, instance, options)?;
+        let Some(RenderItem::Mesh(mesh)) = item else {
+            return Ok(());
+        };
+        let origin = Point2::new(mesh.origin.x, mesh.origin.y);
+        let [x0, y0] = image.unit(origin);
+        let along = |d: Vector2| {
+            let [x, y] = image.unit(image.position + d);
+            [narrow(x), narrow(-y)]
+        };
+        let (x, y) = (along(Vector2::x()), along(Vector2::y()));
+        let opacity = f64::from(color_of(p).a);
+        self.out.extraction.items.push(RenderItem::Image(ImageItem {
+            mesh,
+            pixels: options.drawn_images.get(&source, image.adjust, opacity),
+            place: [[x[0], y[0], narrow(x0)], [x[1], y[1], narrow(1.0 - y0)]],
+        }));
+        self.out.sub_objects.push(vec![sub]);
         Ok(())
     }
 

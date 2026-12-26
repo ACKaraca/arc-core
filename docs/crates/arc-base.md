@@ -11,6 +11,8 @@ tolerances, the error model, color and math aliases.
   unit settings.
 - `Tolerance` values and the tolerance context.
 - `arc_base::Error`: categories, stable codes, message identifiers and details; conversion traits.
+- `Bitmap`: decoded pixels (8 bits per channel, sRGB, straight alpha) that the crates which draw
+  images hand to each other; reading files is the task of the consumer.
 - Color: linear RGBA, sRGB conversion, indexed palette support, color sources.
 - Math aliases over `nalgebra` (`f64` points, vectors, transforms) and `glam` (`f32` GPU data), so
   public APIs never expose a third-party math crate directly.

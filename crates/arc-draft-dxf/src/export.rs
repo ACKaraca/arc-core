@@ -31,6 +31,7 @@ use crate::error::{codes, reasons};
 use crate::export_layouts::Sheet;
 use crate::fields::Reader;
 use crate::header;
+use crate::images::WrittenImages;
 use crate::plan::{
     FOREIGN_APPID, FOREIGN_CLASS, FOREIGN_DICTIONARY, FOREIGN_ENTITY, FOREIGN_FORMAT,
     FOREIGN_HEADER, FOREIGN_LAYOUT, FOREIGN_OBJECT, FOREIGN_XDATA, decode_record,
@@ -128,6 +129,8 @@ pub(crate) struct Exporter<'a> {
     pub(crate) binary: bool,
     /// The extended data of each object, as the rows hold it (bounded and checked for the form).
     pub(crate) xdata: BTreeMap<ObjectId, Vec<XData>>,
+    /// The images written so far, whose definitions follow the entities.
+    pub(crate) images: WrittenImages,
     /// The source number of each record of the file (a preserved record, a dictionary, a registered
     /// application, the root, or a drafted object with a binding) and the handle the export writes
     /// for it. A number that two records hold is `None`: it is ambiguous and names nothing.
@@ -833,6 +836,7 @@ pub fn export_drawing_for_mode(
         owner_substituted: 0,
         dropped_entries: 0,
         nulled_references: 0,
+        images: WrittenImages::default(),
         entry_budget: limits.record_count,
     };
     let mut drawing = ex.build(space, unit)?;
@@ -889,7 +893,8 @@ impl Exporter<'_> {
         }
         let mut entities = self.container_entities(space, model_record)?;
         entities.extend(self.sheet_entities((space, unit), &mut sheets, &mut blocks)?);
-        let objects = self.layout_objects(root, model_record, &sheets)?;
+        let mut objects = self.layout_objects(root, model_record, &sheets)?;
+        self.image_objects(root, &mut objects);
         // The export writes its own layouts dictionary, so the file's layouts dictionary (the
         // target of its root's `ACAD_LAYOUT` entry) is not written and its number names ours.
         let layouts = objects.get(1).and_then(|o| o.head.handle);
@@ -995,6 +1000,7 @@ impl Exporter<'_> {
         self.list_root(drawing, &listed);
         self.settle_appids(drawing);
         let counts = record_counts(drawing);
+        crate::images::add_classes(drawing, &counts);
         for class in &mut drawing.classes {
             if class.instance_count.is_some() {
                 let n = counts

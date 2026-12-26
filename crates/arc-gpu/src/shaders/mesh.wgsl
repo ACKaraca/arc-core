@@ -87,6 +87,8 @@ struct VertexOut {
     // The sign of the determinant of the instance's linear part: negative for a mirrored instance,
     // whose triangles wind the other way.
     @location(7) @interpolate(flat) det: f32,
+    // The position in the geometry.
+    @location(8) local: vec3<f32>,
 };
 
 fn transform(in: VertexIn) -> VertexOut {
@@ -101,6 +103,7 @@ fn transform(in: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip = view.view_proj * vec4<f32>(relative, 1.0);
     out.relative = relative;
+    out.local = in.position;
     out.normal = normal;
     out.color = in.color;
     out.misc = in.misc;
@@ -331,6 +334,27 @@ fn fs_main(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) v
 @fragment
 fn fs_fade(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
     return face_color(in, facing == (in.det > 0.0), true);
+}
+
+// The place of an image on its geometry: the rows of the map to texture coordinates.
+struct ImagePlace {
+    across: vec4<f32>,
+    down: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> image_place: ImagePlace;
+@group(1) @binding(1) var image_pixels: texture_2d<f32>;
+@group(1) @binding(2) var image_sampler: sampler;
+
+@fragment
+fn fs_image(in: VertexOut) -> @location(0) vec4<f32> {
+    let at = vec3<f32>(in.local.xy, 1.0);
+    let place = vec2<f32>(dot(image_place.across.xyz, at), dot(image_place.down.xyz, at));
+    // Sampled before any discard, in uniform control flow.
+    let color = textureSample(image_pixels, image_sampler, place);
+    if (clipped(in.relative)) {
+        discard;
+    }
+    return vec4<f32>(color.rgb, color.a * in.fade * view.shading.y);
 }
 
 @fragment

@@ -276,6 +276,13 @@ const NAMES: &[Names] = &[
         },
     },
     Names {
+        id: "core.draft.image.create",
+        message_id: "draft-command-image-create",
+        description: Description {
+            message_id: "draft-command-image-create-description",
+        },
+    },
+    Names {
         id: "core.draft.style.create",
         message_id: "draft-command-style-create",
         description: Description {
@@ -1979,6 +1986,7 @@ pub fn register_commands(registry: &mut Registry) -> Result<()> {
         .chain(crate::hatch_commands::specs())
         .chain(crate::table_commands::specs())
         .chain(crate::array::specs())
+        .chain(crate::image::specs())
         .chain(crate::transform::specs())
     {
         registry.register(spec)?;

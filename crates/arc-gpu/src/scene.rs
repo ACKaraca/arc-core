@@ -21,6 +21,7 @@ use crate::adapter::Gpu;
 use crate::camera::relative_translation;
 use crate::curve::{CurveItem, CurveState, Flattened};
 use crate::error::codes;
+use crate::image::{ImageItem, Painted, Textures};
 use crate::pool::{AllocId, Pool, PoolUsage};
 use crate::tile::{TILE_SIZE, TiledGeometry, split_mesh};
 
@@ -250,6 +251,8 @@ pub enum RenderItem {
     Lines(LineItem),
     /// Exact curves, flattened for the current zoom, optionally dashed and clipped.
     Curves(CurveItem),
+    /// A flat mesh painted with an image.
+    Image(ImageItem),
 }
 
 /// Bytes written to GPU buffers per category.
@@ -498,6 +501,8 @@ pub(crate) struct ItemEntry {
     path_ends: Vec<u32>,
     /// The retained curves of a curve item and the zoom they were flattened for.
     pub(crate) curve: Option<Box<CurveState>>,
+    /// The texture that paints a mesh item instead of its color.
+    pub(crate) image: Option<Painted>,
 }
 
 #[derive(Debug)]
@@ -531,6 +536,7 @@ pub struct Scene {
     zoom_hint: Option<f64>,
     /// The chord tolerance in pixels of the last frame.
     curve_tolerance_px: f32,
+    pub(crate) textures: Textures,
     /// The applied extraction stamp and owned geometries of each extracted object.
     pub(crate) extracted: crate::extract::Applied,
     /// The counts of the last [`Scene::cull`].
@@ -1034,6 +1040,7 @@ impl Scene {
                 zoom_hint: None,
                 curve_tolerance_px: crate::render::RenderSettings::DEFAULT.curve_tolerance_px,
                 extracted: crate::extract::Applied::default(),
+                textures: Textures::default(),
                 cull_stats: CullStats::default(),
             })
         })
@@ -1383,6 +1390,7 @@ impl Scene {
                     pool.compact(gpu.device(), gpu.queue());
                 }
             }
+            self.textures.sweep();
             Ok(())
         })
     }
@@ -1402,8 +1410,11 @@ impl Scene {
                 return Err(limit("max_items_per_object"));
             }
             for item in items {
+                if let RenderItem::Image(image) = item {
+                    crate::image::validate(image)?;
+                }
                 match item {
-                    RenderItem::Mesh(mesh) => {
+                    RenderItem::Mesh(mesh) | RenderItem::Image(ImageItem { mesh, .. }) => {
                         finite_point(&mesh.origin)?;
                         if !self.geometries.contains_key(&mesh.geometry) {
                             return Err(Error::new(codes::GEOMETRY_NOT_FOUND));
@@ -1455,7 +1466,6 @@ impl Scene {
         self.free_slots.push(entry.slot);
     }
 
-    #[allow(clippy::too_many_lines)] // One arm per item kind, each uploading its own data.
     fn insert_object(&mut self, object: ObjectId, items: &[RenderItem]) -> Result<()> {
         let slot = self.free_slots.pop().unwrap_or_else(|| {
             self.next_slot += 1;
@@ -1469,83 +1479,15 @@ impl Scene {
                 items: Vec::new(),
             },
         );
-        let (device, queue) = (self.gpu.device().clone(), self.gpu.queue().clone());
         for item in items {
             let entry = match item {
-                RenderItem::Mesh(mesh) => {
-                    let geometry_radius = self
-                        .geometries
-                        .get(&mesh.geometry)
-                        .map_or(0.0, |g| g.radius);
-                    // The boxes of every level, so the bounds hold whichever level is drawn.
-                    let boxes: Vec<[[f64; 3]; 2]> = match self.lods.get(&mesh.geometry) {
-                        Some(group) => group
-                            .levels
-                            .iter()
-                            .filter_map(|id| self.geometries.get(id))
-                            .map(|g| g.bounds)
-                            .collect(),
-                        None => self
-                            .geometries
-                            .get(&mesh.geometry)
-                            .map(|g| g.bounds)
-                            .into_iter()
-                            .collect(),
-                    };
-                    let mut bounds = None;
-                    let mut bytes = Vec::with_capacity(mesh.instances.len() * 80);
-                    let mut radius: f64 = 0.0;
-                    let mut largest_scale: f64 = 0.0;
-                    for i in &mesh.instances {
-                        put_f32(&mut bytes, i.transform.as_flattened());
-                        put_f32(&mut bytes, &color_array(i.color));
-                        put_u32(&mut bytes, &[i.material, i.flags, slot, 0]);
-                        let [r0, r1, r2] = i.transform;
-                        let column = |c: usize| {
-                            length3(
-                                [r0.get(c), r1.get(c), r2.get(c)]
-                                    .map(|v| v.copied().unwrap_or(0.0)),
-                            )
-                        };
-                        let scale = column(0).max(column(1)).max(column(2));
-                        largest_scale = largest_scale.max(scale);
-                        radius = radius.max(column(3) + scale * geometry_radius);
-                        for b in &boxes {
-                            include_box(&mut bounds, transformed_box(&i.transform, *b));
-                        }
-                    }
-                    let count = u32::try_from(mesh.instances.len())
-                        .map_err(|_| limit("max_instances_per_item"))?;
-                    let (instances, moved) =
-                        self.mesh_instances
-                            .insert(&device, &queue, u64::from(count), &bytes)?;
-                    self.all_translations_dirty |= moved;
-                    self.pending.mesh_instance += bytes.len() as u64;
-                    if let Some(g) = self.geometries.get_mut(&mesh.geometry) {
-                        g.users += 1;
-                    }
+                RenderItem::Mesh(mesh) => self.mesh_entry(mesh, slot)?,
+                RenderItem::Image(image) => {
+                    let gpu = self.gpu.clone();
+                    let painted = self.textures.paint(&gpu, image);
                     ItemEntry {
-                        gpu: ItemGpu::Mesh {
-                            geometry: mesh.geometry,
-                            instances,
-                            count,
-                        },
-                        origin: mesh.origin,
-                        mirrored: mesh
-                            .instances
-                            .iter()
-                            .any(|i| linear_determinant(&i.transform) < 0.0),
-                        radius,
-                        bounds: bounds.unwrap_or([[0.0; 3]; 2]),
-                        // Edges are one-pixel lines on the surface; two pixels cover them.
-                        margin_px: Some(2.0),
-                        visible: true,
-                        scale: largest_scale,
-                        shown: None,
-                        crowded: false,
-                        translation_dirty: true,
-                        path_ends: Vec::new(),
-                        curve: None,
+                        image: Some(painted),
+                        ..self.mesh_entry(&image.mesh, slot)?
                     }
                 }
                 RenderItem::Lines(lines) => {
@@ -1570,6 +1512,83 @@ impl Scene {
             }
         }
         Ok(())
+    }
+
+    /// Uploads the instances of a mesh item.
+    fn mesh_entry(&mut self, mesh: &MeshItem, slot: u32) -> Result<ItemEntry> {
+        let (device, queue) = (self.gpu.device().clone(), self.gpu.queue().clone());
+        let geometry_radius = self
+            .geometries
+            .get(&mesh.geometry)
+            .map_or(0.0, |g| g.radius);
+        // The boxes of every level, so the bounds hold whichever level is drawn.
+        let boxes: Vec<[[f64; 3]; 2]> = match self.lods.get(&mesh.geometry) {
+            Some(group) => group
+                .levels
+                .iter()
+                .filter_map(|id| self.geometries.get(id))
+                .map(|g| g.bounds)
+                .collect(),
+            None => self
+                .geometries
+                .get(&mesh.geometry)
+                .map(|g| g.bounds)
+                .into_iter()
+                .collect(),
+        };
+        let mut bounds = None;
+        let mut bytes = Vec::with_capacity(mesh.instances.len() * 80);
+        let mut radius: f64 = 0.0;
+        let mut largest_scale: f64 = 0.0;
+        for i in &mesh.instances {
+            put_f32(&mut bytes, i.transform.as_flattened());
+            put_f32(&mut bytes, &color_array(i.color));
+            put_u32(&mut bytes, &[i.material, i.flags, slot, 0]);
+            let [r0, r1, r2] = i.transform;
+            let column = |c: usize| {
+                length3([r0.get(c), r1.get(c), r2.get(c)].map(|v| v.copied().unwrap_or(0.0)))
+            };
+            let scale = column(0).max(column(1)).max(column(2));
+            largest_scale = largest_scale.max(scale);
+            radius = radius.max(column(3) + scale * geometry_radius);
+            for b in &boxes {
+                include_box(&mut bounds, transformed_box(&i.transform, *b));
+            }
+        }
+        let count =
+            u32::try_from(mesh.instances.len()).map_err(|_| limit("max_instances_per_item"))?;
+        let (instances, moved) =
+            self.mesh_instances
+                .insert(&device, &queue, u64::from(count), &bytes)?;
+        self.all_translations_dirty |= moved;
+        self.pending.mesh_instance += bytes.len() as u64;
+        if let Some(g) = self.geometries.get_mut(&mesh.geometry) {
+            g.users += 1;
+        }
+        Ok(ItemEntry {
+            gpu: ItemGpu::Mesh {
+                geometry: mesh.geometry,
+                instances,
+                count,
+            },
+            origin: mesh.origin,
+            mirrored: mesh
+                .instances
+                .iter()
+                .any(|i| linear_determinant(&i.transform) < 0.0),
+            radius,
+            bounds: bounds.unwrap_or([[0.0; 3]; 2]),
+            // Edges are one-pixel lines on the surface; two pixels cover them.
+            margin_px: Some(2.0),
+            visible: true,
+            scale: largest_scale,
+            shown: None,
+            crowded: false,
+            translation_dirty: true,
+            path_ends: Vec::new(),
+            curve: None,
+            image: None,
+        })
     }
 
     /// Uploads the segments of a line or curve item.
@@ -1602,6 +1621,7 @@ impl Scene {
             translation_dirty: true,
             path_ends: encoded.path_ends,
             curve,
+            image: None,
         })
     }
 

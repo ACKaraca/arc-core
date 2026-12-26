@@ -344,6 +344,7 @@ uniform scale, `R` the rotation and `T` the translation, all about the origin. P
 | Kind | Transformed | Mirror | Associativity |
 |---|---|---|---|
 | point, line, ray, construction line, circle, arc, ellipse, elliptical arc, polyline, wipeout, spline | geometry; spline fit points | allowed | none |
+| image | boundary, position, width and height vectors | allowed | none |
 | single-line text | position, rotation, height (not of an annotative text), annotative positions | refused (`mirror`) | none |
 | rich text | position, rotation, annotative positions | refused (`mirror`); scale refused (`scale`) unless it is annotative | none |
 | block reference, external reference | position, rotation, per-axis scale recomputed from the linear part | allowed | none; the linked drawing keeps its own coordinates, so a clip boundary does not move |
@@ -382,6 +383,7 @@ and deletion rules; text and dimension layout come later), 021, 027, 028 and 029
 | Type key | Fields |
 |---|---|
 | `core.draft.wipeout` | common fields; `geometry`: a closed polyline; `frame` |
+| `core.draft.image` | common fields; `geometry`: the closed polyline of what is shown; `path`; `position`, `width_vector` and `height_vector`: the lower left corner and the two sides that start there; `pixel_width`, `pixel_height`; `frame`; `transparent`; `brightness`, `contrast` and `fade`, 0 to 100 |
 | `core.draft.layout` | `paper_name`; `paper_width`, `paper_height` (positive, in the layout's unit, the paper as named); `orientation` (`portrait`, `landscape`); `margin_left`, `margin_bottom`, `margin_right`, `margin_top` (not negative); `origin`; `plot_scale` (positive, default 1); `plot_style_table`; `plot_area` (`layout`, `extents`, `window`); `window_min`, `window_max` |
 | `core.draft.viewport` | `model` (the space shown); `center`; `width`, `height` (positive); `view_center`; `scale` (positive, default 1); `rotation` in radians; `clip` (optional closed polyline); `locked`; `annotation_scale` (positive, default 1; see annotation scaling below); `layer_overrides`: up to 4096 records of `layer`, `frozen`, `color`, `linetype`, `lineweight`, `transparency` |
 | `core.draft.text_style` | `name`; `font` (by name); `height` (0: set per text); `width_factor` (positive); `oblique` (at most 85 degrees either way); `backwards`; `upside_down`; `vertical`; `description` |
@@ -415,6 +417,12 @@ Rules:
 - **Wipeouts (CORE-DRAFT-004).** A wipeout is an entity whose closed polyline boundary
   (`draft.wipeout.boundary_open`) masks what is beneath it in draw order; `frame` also draws the
   boundary.
+- **Images (CORE-DRAFT-026).** An image names its file and never holds pixels. Its boundary is the
+  outline of the whole image or a clip, and the two side vectors allow a turned, mirrored or
+  stretched image. A display list holds the placed image, and a consumer asks an `ImageSource` for
+  the pixels by the path. The source decides which files may be read. A brightness or a contrast of
+  50 and a fade of 0 leave the pixels as they are; without `transparent` every pixel is opaque.
+  Without pixels only the frame is drawn.
 - **Styles (CORE-DRAFT-019).** `style::style_reference` is the reference type of every field that
   uses a style: associative, with the deletion rule `block`, so deleting a style in use fails
   with `doc.reference.delete_blocked`. The dimension, leader and table styles use text styles
@@ -516,6 +524,7 @@ and the dash bound.
 | `core.draft.viewport.create` | Creates a viewport in `layout` showing `model` with `center`, `width`, `height` and optional `view_center`, `scale`, `rotation` |
 | `core.draft.viewport.modify` | Sets a field of viewports, `layer_overrides` as a list of records; refuses the view fields of a locked viewport |
 | `core.draft.viewport.delete` | Deletes viewports |
+| `core.draft.image.create` | Creates an image in `owner` from a `path`, a `position`, the sides `width` and `height` and the size in `pixels`, with optional `layer`; the file is not read |
 | `core.draft.wipeout.create` | Creates a wipeout in `owner` from a closed polyline `boundary`, with optional `frame` and `layer` |
 | `core.draft.style.create` | Creates a style of `kind` (`text`, `dimension`, `leader`, `table`) named `name` |
 | `core.draft.style.modify` | Sets a field of styles |
@@ -1010,6 +1019,8 @@ in millimeters, end style, join style, linetype) for everything but masks.
   wipeout is a mask item after what it hides; the stream paints nothing itself, a consumer fills
   masks in the paper color. Entities that cannot be listed, mapped or cut are left out and listed
   in `failed`.
+- **Images.** An image item gets its pixels with `PlotStream::load_images`. The writers draw only
+  images with pixels and report the others.
 - **Options.** `PlotOptions` has the plot area (`Layout`, `Extents` or a `Window` in source
   coordinates), the scale (`Fit` or `Ratio`), the offset (`Origin` in millimeters from the lower
   left of the printable area, or `Center`), rotation in quarter turns counterclockwise (reduced
@@ -1756,7 +1767,7 @@ font }` with a position in the list's coordinates:
   use: the renderer lays it out at draw time with the fonts it has, and the plot pipeline lays it
   out when it builds the stream and emits a `Glyphs` or stroke item, so PDF, SVG and raster output
   need no new text path.
-- Plot stream: either the stream keeps the primitive as a new item kind (a stream tag 6; the
+- Plot stream: either the stream keeps the primitive as a new item kind (a stream tag 7; the
   stream version rises and fixtures are added, which needs a decision on the stream format) or it
   lays out before the stream is written (no format change, text is fixed to the fonts of the
   plot). The second option is proposed first.

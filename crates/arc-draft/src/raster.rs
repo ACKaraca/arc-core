@@ -19,15 +19,19 @@
     reason = "pixel coordinates are narrowed to f32 and sizes are checked first"
 )]
 
+use arc_base::bitmap::Bitmap;
+use arc_base::math::Vector2;
 use arc_base::{Color, Error, Result};
 use arc_geom::flatten::CurveFlatten;
 use arc_geom::{Curve2, Polyline2, Region};
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
+    FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pattern,
+    Pixmap, SpreadMode, Stroke, Transform,
 };
 
 use crate::clip::Piece;
 use crate::error::codes;
+use crate::image::Placed;
 use crate::plot::{Item, ItemKind, PlotStream};
 use crate::plot_style::{EndStyle, JoinStyle, Pen};
 
@@ -477,6 +481,7 @@ pub fn render(stream: &PlotStream, options: &RasterOptions) -> Result<Raster> {
 }
 
 /// Draws one item; `false` when it was skipped.
+#[expect(clippy::too_many_lines, reason = "one match over the item kinds")]
 fn draw(pixmap: &mut Pixmap, space: &Space, item: &Item, mask: &Mask, paper: Color) -> bool {
     let identity = Transform::identity();
     match &item.kind {
@@ -577,6 +582,76 @@ fn draw(pixmap: &mut Pixmap, space: &Space, item: &Item, mask: &Mask, paper: Col
             }
             None => false,
         },
+        ItemKind::Image {
+            image,
+            opacity,
+            pixels,
+        } => match (pixels, space.polygon(&image.boundary)) {
+            (Some(pixels), Some(path)) => {
+                draw_image(pixmap, space, (image, *opacity), pixels, &path, mask)
+            }
+            _ => false,
+        },
         ItemKind::Glyphs { .. } => false,
     }
+}
+
+/// Fills `path` with the pixels of an image; `false` when they do not fit a pixmap.
+fn draw_image(
+    pixmap: &mut Pixmap,
+    space: &Space,
+    (image, opacity): (&Placed, f64),
+    pixels: &Bitmap,
+    path: &Path,
+    mask: &Mask,
+) -> bool {
+    let mut shown = image.adjust.apply(pixels, opacity);
+    // An image with more pixels than the page shows is halved first, so none are skipped.
+    let across = |v: Vector2, n: u32| v.norm() * space.scale / f64::from(n);
+    while across(image.width, shown.width()) <= 0.5 && across(image.height, shown.height()) <= 0.5 {
+        match shown.half() {
+            Some(half) => shown = half,
+            None => break,
+        }
+    }
+    let (w, h) = (shown.width(), shown.height());
+    let premultiplied = shown
+        .rgba()
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let a = u16::from(p[3]);
+            let by = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;
+            [by(p[0]), by(p[1]), by(p[2]), p[3]]
+        })
+        .collect();
+    let Some(source) = IntSize::from_wh(w, h).and_then(|s| Pixmap::from_vec(premultiplied, s))
+    else {
+        return false;
+    };
+    // Column and row to the page: row 0 is at the top of the image.
+    let (x0, y0) = space.point(image.at([0.0, 1.0]));
+    let step = |v: Vector2, n: u32| {
+        let k = space.scale / f64::from(n);
+        ((v.x * k) as f32, (-v.y * k) as f32)
+    };
+    let (right, down) = (step(image.width, w), step(-image.height, h));
+    let mut paint = Paint {
+        shader: Pattern::new(
+            source.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            1.0,
+            Transform::from_row(right.0, right.1, down.0, down.1, x0, y0),
+        ),
+        ..Paint::default()
+    };
+    paint.anti_alias = true;
+    pixmap.fill_path(
+        path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        Some(mask),
+    );
+    true
 }

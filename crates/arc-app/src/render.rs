@@ -92,7 +92,7 @@ fn extents(objects: &[(ObjectId, Extraction)]) -> Option<(Point3, Point3)> {
                         }
                     }
                 }
-                RenderItem::Mesh(_) => {}
+                RenderItem::Mesh(_) | RenderItem::Image(_) => {}
             }
         }
     }
@@ -211,7 +211,11 @@ fn paint(
     let bounds = extents(&objects);
     let meshed: Vec<ObjectId> = objects
         .iter()
-        .filter(|(_, e)| e.items.iter().any(|i| matches!(i, RenderItem::Mesh(_))))
+        .filter(|(_, e)| {
+            e.items
+                .iter()
+                .any(|i| matches!(i, RenderItem::Mesh(_) | RenderItem::Image(_)))
+        })
         .map(|(id, _)| *id)
         .collect();
     let results = objects

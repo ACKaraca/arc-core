@@ -12,6 +12,7 @@ use arc_io_dxf::{Drawing, Entity, EntityKind, Group, Handle, PreservedRecord, Va
 use crate::depth::too_deep;
 use crate::error::reasons;
 use crate::header;
+use crate::images::FileImages;
 use crate::plan::{
     Appearance, BlockSpec, Container, DimStyleSpec, EntitySpec, FOREIGN_APPID, FOREIGN_CLASS,
     FOREIGN_DICTIONARY, FOREIGN_ENTITY, FOREIGN_HEADER, FOREIGN_OBJECT, ForeignSpec, ImportOptions,
@@ -89,6 +90,8 @@ pub(crate) struct Mapper<'a> {
     pub(crate) foreign: Vec<ForeignSpec>,
     pub(crate) edges: BTreeMap<String, BTreeSet<String>>,
     pub(crate) standard_linetypes: Vec<NamedSource>,
+    /// The image definitions of the file and what the mapped images replace.
+    pub(crate) images: FileImages,
     /// Rows of extended data kept on created objects (they share the row budget with `foreign`).
     pub(crate) extended_rows: u64,
     /// Encoded bytes of the extended data kept, over all objects.
@@ -151,6 +154,7 @@ impl<'a> Mapper<'a> {
             foreign: Vec::new(),
             edges: BTreeMap::new(),
             standard_linetypes: Vec::new(),
+            images: FileImages::of(d),
             extended_rows: 0,
             extended_bytes: 0,
         }
@@ -442,14 +446,25 @@ impl<'a> Mapper<'a> {
         let mut skipped = 0_u64;
         let mut dictionaries = Vec::new();
         let mut first = None;
+        self.images.replace_dictionaries(d);
         for (at, o) in d.objects.iter().enumerate() {
+            let handle = match &o.kind {
+                arc_io_dxf::ObjectKind::Preserved(record) => record.handle(),
+                _ => o.head.handle,
+            };
+            if handle.is_some_and(|h| self.images.replaced.contains(&h.0)) {
+                continue;
+            }
             match &o.kind {
                 _ if self.mapped_layouts.contains(&at) => {}
                 arc_io_dxf::ObjectKind::Preserved(record) => {
                     self.keep(record, FOREIGN_OBJECT, &Container::Space);
                 }
                 arc_io_dxf::ObjectKind::Dictionary(dict) => {
-                    dictionaries.push((records::dictionary_record(o, dict), o.source_id()));
+                    dictionaries.push((
+                        records::dictionary_record(o, &self.images.remaining(dict)),
+                        o.source_id(),
+                    ));
                 }
                 _ => {
                     if skipped == 0 {
@@ -754,6 +769,11 @@ pub(crate) fn finite(shape: &Shape, a: &Appearance) -> bool {
                 && p(&d.line_position)
                 && d.text_position.as_ref().is_none_or(p)
                 && d.rotation.is_finite()
+        }
+        Shape::Image(i) => {
+            let i = &i.image;
+            let vectors = [i.width, i.height];
+            p(&i.position) && vectors.iter().all(|v| v.x.is_finite() && v.y.is_finite())
         }
         Shape::Hatch(h) => h.families.iter().all(|f| {
             p(&f.origin)

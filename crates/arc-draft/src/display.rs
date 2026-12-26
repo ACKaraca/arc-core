@@ -144,6 +144,8 @@ pub enum Shape {
     /// A wipeout mask: the region inside the closed polyline is painted in the background
     /// color.
     Mask(Polyline2),
+    /// A raster image: the consumer gets its pixels by the path.
+    Image(crate::image::Placed),
     /// Outline text glyphs for the renderer and plot stream: glyph positions in text space,
     /// mapped to the list's coordinates by `placement`.
     Glyphs {
@@ -188,7 +190,7 @@ pub struct Primitive {
     /// The sub-object key: the nested entities from below `source` down to the drawing entity,
     /// outermost first; empty when `source` draws it.
     pub path: Vec<ObjectId>,
-    /// The part of the drawing entity: 0 for its shape, 1 for the frame of a wipeout; for
+    /// The part of the drawing entity: 0 for its shape, 1 for the frame of a wipeout or image; for
     /// dimensions and leaders the code of [`crate::annotation::Part`].
     pub part: u32,
     /// The annotation scale of the representation the primitive belongs to; `None` for a
@@ -682,6 +684,7 @@ pub fn transform_shape(shape: &Shape, t: &Transform2, tol: &Tolerance) -> Result
         },
         Shape::Fill(p) => Shape::Fill(transform_polyline(p, t, tol)?),
         Shape::Mask(p) => Shape::Mask(transform_polyline(p, t, tol)?),
+        Shape::Image(image) => Shape::Image(image.transformed(t, tol)?),
         Shape::Region(r) => Shape::Region(r.transformed(t, tol)?),
         Shape::Glyphs {
             font,
@@ -967,6 +970,28 @@ fn entity_primitives(
         DIMENSION | LEADER | MULTILEADER => {
             list.primitives =
                 crate::annotation_display::primitives(reader, id, key, &base, look, options)?;
+        }
+        crate::image::IMAGE => {
+            let mut values = vec![None; entity::KIND];
+            for f in crate::image::fields() {
+                values.push(reader.field(id, &f.name)?);
+            }
+            let image = crate::image::Placed::from_values(&values)?;
+            let curve = Curve2::Polyline(image.boundary.clone());
+            list.primitives.push(Primitive {
+                shape: Shape::Image(image),
+                ..base.clone()
+            });
+            if matches!(
+                values.get(crate::image::field::FRAME),
+                Some(Some(Value::Bool(true)))
+            ) {
+                list.primitives.push(Primitive {
+                    shape: Shape::Stroke { curve, drawn: None },
+                    part: 1,
+                    ..base
+                });
+            }
         }
         WIPEOUT => {
             let Curve2::Polyline(boundary) = decode_curve(Some(&reader.field(id, "geometry")?))?
@@ -1918,7 +1943,11 @@ pub(crate) fn cut_primitive(
                     .is_some_and(|b| b.intersects(&boundary.bounding_box().expanded(tol.linear)));
             Ok(keep)
         }
-        Shape::Fill(region) | Shape::Mask(region) => {
+        Shape::Fill(region)
+        | Shape::Mask(region)
+        | Shape::Image(crate::image::Placed {
+            boundary: region, ..
+        }) => {
             let keep = !inside
                 || region
                     .bounding_box()

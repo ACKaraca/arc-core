@@ -1,11 +1,11 @@
-//! Mapping of hatches, wipeouts and block references.
+//! Mapping of hatches and block references.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use arc_base::math::{Point2, Vector2};
 use arc_draft::hatch_pattern::{MAX_DASHES, MAX_LINES};
 use arc_geom::{Circle2, Curve2, Ellipse2, Polyline2, PolylineVertex};
-use arc_io_dxf::model::{Hatch, HatchBoundary, HatchEdge, Image, Insert};
+use arc_io_dxf::model::{Hatch, HatchBoundary, HatchEdge, Insert};
 use arc_io_dxf::{Entity, EntityKind};
 
 use crate::error::reasons;
@@ -211,37 +211,6 @@ impl Mapper<'_> {
         }
     }
 
-    pub(crate) fn wipeout(&mut self, e: &Entity, w: &Image, f: f64) -> Option<Built> {
-        let world = |px: f64, py: f64| {
-            let (u, v) = (w.u_vector, w.v_vector);
-            Point2::new(
-                (w.insert[0] + u[0] * (px + 0.5) + v[0] * (py + 0.5)) * f,
-                (w.insert[1] + u[1] * (px + 0.5) + v[1] * (py + 0.5)) * f,
-            )
-        };
-        let corners = |a: [f64; 2], b: [f64; 2]| {
-            vec![
-                world(a[0], a[1]),
-                world(b[0], a[1]),
-                world(b[0], b[1]),
-                world(a[0], b[1]),
-            ]
-        };
-        let points: Vec<Point2> = match (w.clip_type, w.clip_vertices.as_slice()) {
-            (Some(1) | None, [a, b]) => corners(*a, *b),
-            (_, []) => corners([-0.5, -0.5], [w.size[0] - 0.5, w.size[1] - 0.5]),
-            (_, vs) => vs.iter().map(|v| world(v[0], v[1])).collect(),
-        };
-        let raw: Vec<(Point2, f64)> = points.into_iter().map(|p| (p, 0.0)).collect();
-        match closed_polyline(&raw) {
-            Some(Curve2::Polyline(p)) => Built::with_z(Shape::Wipeout(p), vec![w.insert[2]]),
-            _ => {
-                self.note(reasons::GEOMETRY_INVALID, "WIPEOUT", e.source_id());
-                None
-            }
-        }
-    }
-
     /// The tag and the place of every attribute of `block`, by the tag without case.
     fn attribute_places(block: &BlockSpec) -> BTreeMap<String, (String, Point2)> {
         block
@@ -411,7 +380,7 @@ impl Mapper<'_> {
 }
 
 /// A closed polyline through `raw` vertices (point, bulge), repeated points removed.
-fn closed_polyline(raw: &[(Point2, f64)]) -> Option<Curve2> {
+pub(crate) fn closed_polyline(raw: &[(Point2, f64)]) -> Option<Curve2> {
     let mut vertices: Vec<PolylineVertex> = Vec::with_capacity(raw.len());
     for (point, bulge) in raw {
         if vertices.last().is_some_and(|v| v.point == *point) {

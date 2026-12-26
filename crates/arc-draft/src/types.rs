@@ -82,6 +82,7 @@ pub const ENTITIES: &[&str] = &[
     crate::hatch::HATCH,
     crate::table::TABLE,
     crate::array::ARRAY,
+    crate::image::IMAGE,
 ];
 
 /// The types that contain entities: spaces and block definitions.
@@ -648,7 +649,7 @@ fn block_ref_fields() -> Vec<FieldDecl> {
 /// Every drafting type declaration.
 fn declarations() -> arc_base::Result<Vec<TypeDecl>> {
     let curve = || with_kind(vec![geometry()]);
-    let table: [(&str, Vec<FieldDecl>, Vec<TypeValidator>); 17] = [
+    let table: [(&str, Vec<FieldDecl>, Vec<TypeValidator>); 18] = [
         (SPACE, space_fields(), vec![space_findings]),
         (LAYER, layer_fields(), vec![]),
         (LINETYPE, linetype_fields(), vec![linetype_findings]),
@@ -689,6 +690,11 @@ fn declarations() -> arc_base::Result<Vec<TypeDecl>> {
             EXTERNAL_REF,
             with_kind(crate::external::fields()),
             vec![crate::external::findings],
+        ),
+        (
+            crate::image::IMAGE,
+            with_kind(crate::image::fields()),
+            vec![crate::image::findings],
         ),
     ];
     table
@@ -783,7 +789,7 @@ mod tests {
     fn every_type_registers_and_field_indices_match_names() {
         let mut registry = TypeRegistry::new();
         register_types(&mut registry).unwrap();
-        assert_eq!(registry.len(), 35);
+        assert_eq!(registry.len(), 36);
         let name = |key: &str, i: usize| registry.get(key).unwrap().schema.fields[i].name.clone();
         assert_eq!(name(LINE, entity::EXTRUSION), "extrusion");
         assert_eq!(name(LINE, entity::KIND), "geometry");
@@ -807,6 +813,7 @@ mod tests {
             name(crate::hatch::HATCH, crate::hatch::field::GRADIENT_COLOR2),
             "gradient_color2"
         );
+        assert_eq!(name(crate::image::IMAGE, crate::image::field::FADE), "fade");
         assert!(register_types(&mut registry).is_err());
     }
 
