@@ -861,11 +861,16 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
 ### Viewport widget (CORE-UI-005)
 
 - `ViewportWidget::show` fills the available space, paints the viewport background token and
-  the texture the caller registered for the current frame (an `egui::TextureId`; registering
+  the latest frame the caller registered (`ViewportImage`: an `egui::TextureId` with the camera
+  and the size the frame was drawn for; registering
   `arc_gpu::Frame` textures with the egui renderer belongs to the application's integration,
   so this crate does not depend on `egui-wgpu`), and feeds its events to the state machine:
   presses inside the area, moves inside it or during a press, releases, the wheel and pinch
   while the pointer is over it, and keys while it has focus. A press gives it focus.
+- The renderer works behind the pointer. An image of an older camera or size is moved and scaled
+  to the current one, so it stays with the grid and the overlays while the view pans and zooms:
+  exactly in a parallel view, and on the plane through the camera target in a perspective one.
+  While the view turns, the image stays in place until the next one is there.
 - `ViewportWidget::scroll` (`ScrollDevice`) says what scrolls: `Auto` takes a scroll for a
   touchpad when the platform says so, or, when it does not, when it comes in points, sideways or
   as a fraction of a wheel notch (and for a quarter of a second after such an event). `Mouse` and

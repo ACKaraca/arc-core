@@ -497,7 +497,7 @@ fn painted_image(
         .shapes
         .iter()
         .find(|s| s.shape.texture_id() == texture)
-        .expect("the image is painted")
+        .unwrap()
         .shape
         .visual_bounding_rect();
     (at, out.unwrap())

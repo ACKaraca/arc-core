@@ -839,6 +839,7 @@ pub fn paint_crosshair(ui: &Ui, rect: Rect, colors: &Colors, pointer: Pos2) {
 /// scaled to the current one and stays with the overlays, which are painted for the current one.
 /// Exact for a parallel view; in a perspective view, exact on the plane through the old target.
 /// A turned view shows the image in place: no move or scale of an image is a turn.
+#[allow(clippy::cast_possible_truncation, reason = "screen points")]
 fn image_rect(
     image: &ViewportImage,
     rect: Rect,
