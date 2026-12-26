@@ -287,7 +287,7 @@ Objects are listed as hyphenated identifier texts.
   the depth limit; then the nodes form trees. Floating trees carry a window rectangle of finite
   coordinates up to 10^6 points with positive size.
 - Operations: add a panel, move it (into a group at an index, beside a group on a side, beside
-  the whole main tree, or into a new floating tree), close, activate, float, unfloat (beside the
+  the whole main tree with a quarter of the window, or into a new floating tree), close, activate, float, unfloat (beside the
   main tree on the right) and set a split fraction (clamped). Each works on a copy that is
   normalized (empty groups removed, a split with one part replaced by that part) and checked, so
   a failed operation leaves the layout unchanged. Floating trees are data only; native windows

@@ -313,14 +313,15 @@ impl Localizer {
     /// Formats message `id` with named arguments, trying each language of the chain in turn.
     #[must_use]
     pub fn format(&self, id: &str, arguments: &[(&str, Value)]) -> Formatted {
-        let mut args = FluentArgs::new();
-        for (name, value) in arguments {
-            args.set(*name, to_fluent(value));
-        }
         for (locale, bundle) in &self.chain {
             let Some(pattern) = bundle.get_message(id).and_then(|m| m.value()) else {
                 continue;
             };
+            let separator = arc_base::display::decimal_separator(&locale.to_string());
+            let mut args = FluentArgs::new();
+            for (name, value) in arguments {
+                args.set(*name, to_fluent(value, separator));
+            }
             let mut errors = Vec::new();
             let text = bundle
                 .format_pattern(pattern, Some(&args), &mut errors)
@@ -348,10 +349,15 @@ impl Localizer {
     }
 }
 
-fn to_fluent(value: &Value) -> FluentValue<'static> {
+/// A fraction is written with the decimal separator of the language, which Fluent does not do.
+fn to_fluent(value: &Value, separator: char) -> FluentValue<'static> {
     match value {
         Value::Bool(b) => FluentValue::from(b.to_string()),
         Value::Int(i) => FluentValue::from(*i),
+        Value::Float(f) if separator != '.' && f.fract() != 0.0 => FluentValue::from(
+            f.to_string()
+                .replace('.', separator.encode_utf8(&mut [0; 4])),
+        ),
         Value::Float(f) => FluentValue::from(*f),
         Value::Text(t) => FluentValue::from(t.clone()),
     }
@@ -378,6 +384,15 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_fraction_has_the_decimal_separator_of_the_language() {
+        let text =
+            |tag: &str, n: f64| plain(&localizer(&[tag]).format("count", &[("n", n.into())]));
+        assert_eq!(text("tr-TR", 1.25), "1,25 dosya");
+        assert_eq!(text("tr-TR", 3.0), "3 dosya");
+        assert_eq!(text("en-US", 1.25), "1.25 files");
     }
 
     fn plain(f: &Formatted) -> String {

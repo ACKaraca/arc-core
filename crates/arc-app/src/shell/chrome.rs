@@ -30,6 +30,8 @@ pub enum ShellAction {
     ShowPanel(String),
     /// Hides a panel.
     HidePanel(String),
+    /// Shows the main window on the whole screen, or gives it its frame back.
+    FullScreen,
     /// Puts the product's default layout back.
     ResetLayout,
     /// Switches, saves or changes a workspace.
@@ -580,6 +582,9 @@ const MENU_VIEW: Message = Message {
 const MENU_RESET: Message = Message {
     message_id: "app-menu-view-reset-layout",
 };
+const MENU_FULL_SCREEN: Message = Message {
+    message_id: "app-command-full-screen",
+};
 const MENU_ZOOM: Message = Message {
     message_id: "app-menu-view-zoom-extents",
 };
@@ -603,7 +608,7 @@ const RIBBON_UNFOLD: Message = Message {
 };
 
 /// Draws the View menu into the menu bar `ui`: a check mark per panel (clicking toggles it),
-/// zoom to the extents and the layout reset. Returns what the user chose.
+/// zoom to the extents, full screen and the layout reset. Returns what the user chose.
 pub fn view_menu(
     ui: &mut Ui,
     rows: &[PanelRow],
@@ -626,6 +631,10 @@ pub fn view_menu(
         ui.separator();
         if ui.button(MENU_ZOOM.text(localize)).clicked() {
             chosen = Some(ShellAction::ZoomExtents);
+            ui.close();
+        }
+        if ui.button(MENU_FULL_SCREEN.text(localize)).clicked() {
+            chosen = Some(ShellAction::FullScreen);
             ui.close();
         }
         if ui.button(MENU_RESET.text(localize)).clicked() {

@@ -247,6 +247,7 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             binding("Ctrl+Shift+S", arc_app::commands::FILE_SAVE_AS),
             binding("Ctrl+W", arc_app::commands::FILE_CLOSE),
             binding("Ctrl+Q", arc_app::commands::APP_QUIT),
+            binding("F11", arc_app::commands::FULL_SCREEN),
         ],
         appearance: appearance(),
         toolbar: Vec::new(),

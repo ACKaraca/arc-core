@@ -530,6 +530,22 @@ fn parse_surveyor_bearing(text: &str, separator: char) -> Result<f64> {
     Ok(azimuth.rem_euclid(360.0))
 }
 
+/// The decimal separator numbers are typed and shown with in `language` (a BCP 47 tag): a comma
+/// for the languages that use one (Turkish, German, French, Spanish, Italian, Portuguese, Dutch,
+/// Polish, Russian and a few more), a period for every other language, including an empty tag.
+#[must_use]
+pub fn decimal_separator(language: &str) -> char {
+    const COMMA: [&str; 12] = [
+        "tr", "az", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "cs", "sv",
+    ];
+    let primary = language.split(['-', '_']).next().unwrap_or_default();
+    if COMMA.iter().any(|c| primary.eq_ignore_ascii_case(c)) {
+        ','
+    } else {
+        '.'
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

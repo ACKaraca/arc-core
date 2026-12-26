@@ -110,7 +110,8 @@ reports, Hub) are added in later parts behind settings that default to off.
 ### Locale selection (CORE-APP-014)
 
 - Catalogs are parsed once and added per language tag; a catalog with a syntax error or above
-  4 MiB is rejected as a whole. A `Localizer` requires the `en-US` catalog.
+  4 MiB is rejected as a whole. A `Localizer` requires the `en-US` catalog. A float
+  argument with a fraction is written with the decimal separator of the message's language.
 - `SHELL_CATALOGS` holds the Fluent sources of the shell's messages for every shipped locale (the
   `arc-app`, `arc-ui`, `arc-command`, `arc-doc`, `arc-gpu`, `arc-base` and `arc-shell` catalogs,
   concatenated per locale; `en-US` and `tr-TR`). `shell_catalogs()` returns a `Catalogs` holding
@@ -823,7 +824,8 @@ fixture, recovery after an application was dropped with unsaved changes, and the
 command-line surfaces only (so automation never reaches a dialog); none opens a transaction:
 `app.file.new`, `app.file.open` and `app.file.save_as` (optional `path`; without one the
 platform shows a file dialog), `app.file.save` (a document never saved asks for a file),
-`app.file.close` (a dirty document asks whether to save), `app.shell.quit`, `app.edit.undo`,
+`app.file.close` (a dirty document asks whether to save), `app.shell.quit`,
+`app.shell.full_screen` (toggles the main window; the kept window place stays that of the frame), `app.edit.undo`,
 `app.edit.redo`, `app.select.set` (`objects`, `mode` `replace`, `add` or `toggle`, and the
 viewport's `gesture`), `app.select.clear`, `app.macro.record_start` and `app.macro.record_stop`
 (see the frame composition). Invoked through `arc_command::Invoker` they change

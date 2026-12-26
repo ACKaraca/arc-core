@@ -339,18 +339,25 @@ fn single(panel: &str) -> Dock {
     }
 }
 
-/// Puts `new` on `side` of `old`.
-fn split_beside(old: Dock, new: Dock, side: Side) -> Dock {
+/// The share of the window a panel docked at an edge of it gets: what was there stays usable.
+const EDGE_SHARE: f32 = 0.25;
+
+/// Puts `new` on `side` of `old`, with `share` of the room of both.
+fn split_beside(old: Dock, new: Dock, side: Side, share: f32) -> Dock {
     let (axis, new_first) = match side {
         Side::Left => (Axis::Horizontal, true),
         Side::Right => (Axis::Horizontal, false),
         Side::Top => (Axis::Vertical, true),
         Side::Bottom => (Axis::Vertical, false),
     };
-    let (first, second) = if new_first { (new, old) } else { (old, new) };
+    let (first, second, fraction) = if new_first {
+        (new, old, share)
+    } else {
+        (old, new, 1.0 - share)
+    };
     Dock::Split {
         axis,
-        fraction: 0.5,
+        fraction,
         first: Box::new(first),
         second: Box::new(second),
     }
@@ -482,7 +489,7 @@ impl DockLayout {
                 let tree = self.tree_of(anchor).ok_or_else(|| unknown(anchor))?;
                 if let Some(group) = group_of(tree, anchor) {
                     let old = std::mem::replace(group, single(MOVING));
-                    *group = split_beside(old, single(panel), *side);
+                    *group = split_beside(old, single(panel), *side, 0.5);
                 }
             }
             Target::Root { side } => {
@@ -492,7 +499,7 @@ impl DockLayout {
                     tabs.push(panel.to_owned());
                 } else {
                     let old = std::mem::replace(&mut self.root, single(MOVING));
-                    self.root = split_beside(old, single(panel), *side);
+                    self.root = split_beside(old, single(panel), *side, EDGE_SHARE);
                 }
             }
             Target::Float { rect } => {
@@ -1796,7 +1803,7 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
-            let root = split_beside(tabs(&["a", "b"]), tabs(&["c"]), Side::Right);
+            let root = split_beside(tabs(&["a", "b"]), tabs(&["c"]), Side::Right, 0.5);
             let mut rig = Self {
                 ctx: egui::Context::default(),
                 layout: DockLayout::new(root, Vec::new()).unwrap(),
@@ -1990,7 +1997,12 @@ mod tests {
     }
 
     fn sample() -> DockLayout {
-        let root = split_beside(tabs(&["tree", "layers"]), tabs(&["props"]), Side::Right);
+        let root = split_beside(
+            tabs(&["tree", "layers"]),
+            tabs(&["props"]),
+            Side::Right,
+            0.5,
+        );
         DockLayout::new(root, Vec::new()).unwrap()
     }
 
@@ -2043,6 +2055,18 @@ mod tests {
         assert_eq!(l, DockLayout::default());
         l.add("props", &Target::Root { side: Side::Left }).unwrap();
         assert_eq!(l.panels(), ["props"]);
+    }
+
+    #[test]
+    fn a_panel_docked_at_an_edge_of_the_window_leaves_most_of_it() {
+        for (side, wanted) in [(Side::Left, EDGE_SHARE), (Side::Right, 1.0 - EDGE_SHARE)] {
+            let mut l = DockLayout::new(tabs(&["view"]), Vec::new()).unwrap();
+            l.add("tree", &Target::Root { side }).unwrap();
+            let Dock::Split { fraction, .. } = l.root() else {
+                panic!("not split");
+            };
+            assert!((fraction - wanted).abs() < 1e-6);
+        }
     }
 
     #[test]

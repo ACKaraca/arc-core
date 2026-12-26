@@ -21,7 +21,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 use super::platform::{self, Done, FileDialogs, NativeDialogs, NativeMenu};
 use super::prompts::UNTITLED;
@@ -383,8 +383,9 @@ impl Handler {
             let at = w.window.outer_position().ok();
             let position = at.unwrap_or_default();
             let size = w.window.inner_size();
-            // A minimized window reports a place that is no place.
-            if w.window.is_minimized() == Some(true) {
+            // A minimized window reports a place that is no place, and one on the whole screen
+            // opens in its frame next time.
+            if w.window.is_minimized() == Some(true) || w.window.fullscreen().is_some() {
                 continue;
             }
             if w.key != MAIN_WINDOW
@@ -697,6 +698,14 @@ impl Handler {
     }
 
     fn carry_out(&mut self, event_loop: &ActiveEventLoop, request: &Request) {
+        if *request == Request::FullScreen {
+            if let Some(w) = &self.window {
+                let wanted = w.window.fullscreen().is_none();
+                w.window
+                    .set_fullscreen(wanted.then_some(Fullscreen::Borderless(None)));
+            }
+            return;
+        }
         let mut dialogs = NativeDialogs {
             localize: Some(&self.localizer),
         };
