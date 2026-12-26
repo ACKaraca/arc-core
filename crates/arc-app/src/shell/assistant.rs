@@ -262,15 +262,6 @@ impl AssistantPanel {
         actions: &mut Vec<Action>,
     ) {
         let m = tokens(ui).metrics;
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(SETTINGS.text(l)).clicked() {
-                self.settings = Some((chat.address.clone(), chat.model.clone()));
-            }
-            let clear = egui::Button::new(CLEAR.text(l));
-            if ui.add_enabled(!chat.turns.is_empty(), clear).clicked() {
-                actions.push(Action::Automation(AutomationRequest::ClearChat));
-            }
-        });
         // The message and what is below it stay in place under the conversation.
         egui::Panel::bottom("arc-app-assistant-message")
             .show_separator_line(false)
@@ -278,6 +269,8 @@ impl AssistantPanel {
         egui::ScrollArea::vertical()
             .id_salt("arc-app-assistant-chat")
             .auto_shrink([false, false])
+            // In a low panel the conversation gets what is left, not a part of the message.
+            .min_scrolled_height(0.0)
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 if chat.turns.is_empty() {
@@ -314,7 +307,7 @@ impl AssistantPanel {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let edit = egui::TextEdit::multiline(&mut self.message)
             .id(id)
-            .desired_rows(3)
+            .desired_rows(2)
             .desired_width(f32::INFINITY)
             .char_limit(MAX_MESSAGE)
             .hint_text(&label);
@@ -326,14 +319,28 @@ impl AssistantPanel {
         ui.add(
             egui::Label::new(egui::RichText::new(resolve(l, SCOPE.message_id, &to)).weak()).wrap(),
         );
-        if chat.busy {
-            if ui.button(STOP.text(l)).clicked() {
-                actions.push(Action::Automation(AutomationRequest::StopModel));
-            }
-            return;
-        }
-        let send = ui.add_enabled(ready, controls::primary_button(SEND.text(l)));
-        if send.clicked() || enter {
+        let send = ui
+            .horizontal_wrapped(|ui| {
+                let mut send = false;
+                if chat.busy {
+                    if ui.button(STOP.text(l)).clicked() {
+                        actions.push(Action::Automation(AutomationRequest::StopModel));
+                    }
+                } else {
+                    let button = controls::primary_button(SEND.text(l));
+                    send = ui.add_enabled(ready, button).clicked();
+                }
+                let clear = egui::Button::new(CLEAR.text(l));
+                if ui.add_enabled(!chat.turns.is_empty(), clear).clicked() {
+                    actions.push(Action::Automation(AutomationRequest::ClearChat));
+                }
+                if ui.button(SETTINGS.text(l)).clicked() {
+                    self.settings = Some((chat.address.clone(), chat.model.clone()));
+                }
+                send
+            })
+            .inner;
+        if send || enter {
             let text = std::mem::take(&mut self.message).trim().to_owned();
             actions.push(Action::Automation(AutomationRequest::Send(text)));
         }

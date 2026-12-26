@@ -1,6 +1,7 @@
 //! The conversation of the window with the user's model: runs [`Conversation`] on a thread of its
 //! own and holds what the panel shows.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 
@@ -74,6 +75,7 @@ impl Chat {
         model: impl Model + 'static,
         document: &Arc<Document>,
         product: &headless::Product,
+        messages: BTreeMap<String, String>,
         approvals: &Arc<Approvals>,
     ) -> Result<()> {
         let cancel = Cancel::new();
@@ -104,6 +106,7 @@ impl Chat {
                 Server::live(&registry, &documents, config, &TraceLog).with_approver(&desk);
             let mut mcp = McpConfig::new(ACTIVE_DOCUMENT);
             mcp.compact = true;
+            mcp.messages = messages;
             let mut show = |turn| {
                 let mut state = lock(&shared);
                 if state.number == number {
@@ -219,8 +222,15 @@ mod tests {
         let (sent, got) = mpsc::channel();
         let send = || {
             let model = Proposes(sent.clone());
-            chat.send("add".into(), model, &document, &product, &approvals)
-                .unwrap();
+            chat.send(
+                "add".into(),
+                model,
+                &document,
+                &product,
+                BTreeMap::new(),
+                &approvals,
+            )
+            .unwrap();
         };
 
         send();

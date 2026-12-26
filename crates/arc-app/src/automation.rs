@@ -596,7 +596,8 @@ impl Automation {
 
     /// Sends `text` to the model of the settings in `store`, which reads `document` and proposes
     /// changes of it with the commands of `product`; every change waits for an answer in
-    /// [`approvals`](Self::approvals). Does nothing while the model still works.
+    /// [`approvals`](Self::approvals). `messages` holds the texts of the commands' labels and
+    /// descriptions, which the model searches. Does nothing while the model still works.
     ///
     /// # Errors
     /// As [`Endpoint::new`], and `app.automation.failed` when the thread cannot start.
@@ -606,10 +607,17 @@ impl Automation {
         store: &SettingsStore,
         document: &Arc<Document>,
         product: &headless::Product,
+        messages: BTreeMap<String, String>,
     ) -> Result<()> {
         let model = Endpoint::new(&text_of(store, ADDRESS), &text_of(store, MODEL))?;
-        self.chat
-            .send(text.to_owned(), model, document, product, &self.approvals)
+        self.chat.send(
+            text.to_owned(),
+            model,
+            document,
+            product,
+            messages,
+            &self.approvals,
+        )
     }
 
     /// The conversation, with the model of the settings in `store`.
