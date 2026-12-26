@@ -319,6 +319,20 @@ fn radial_diameter_and_ordinate_dimensions() {
     assert_eq!(strokes(&g, Part::Line), [(p(11.0, 5.0), p(25.0, 5.0))]);
     assert!(close(g.text.unwrap().center, p(28.5, 5.0)));
     assert!(g.fills.is_empty());
+
+    // A leader that ends beside the point jogs halfway, and its text still reads along it.
+    let beside = def(Kind::OrdinateY, &[p(0.0, 0.0), p(10.0, 5.0)], p(-10.0, 8.0));
+    let g = geometry(&beside, &s, 6.0, &TOL).unwrap();
+    assert_eq!(
+        strokes(&g, Part::Line),
+        [
+            (p(9.0, 5.0), p(0.0, 5.0)),
+            (p(0.0, 5.0), p(0.0, 8.0)),
+            (p(0.0, 8.0), p(-10.0, 8.0)),
+        ]
+    );
+    let t = g.text.unwrap();
+    assert!(close(t.center, p(-13.5, 8.0)) && t.rotation.abs() < EPS);
 }
 
 /// Decimal digits of `n / 10^precision` written from the integer: the reference formatter.
