@@ -21,6 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::annotation_commands::scales_value;
+use crate::attribute::{self, Attribute, AttributeFormat};
 use crate::dimension::DIMENSION;
 use crate::error::codes;
 use crate::fonts::{FONT_TABLE, document_table, font_table_id};
@@ -646,6 +647,80 @@ pub struct AttributeParam {
     /// The position in definition coordinates.
     #[serde(default)]
     pub position: [f64; 2],
+    /// The text height in units of the block; 0 takes that of the style, absent is the default height.
+    #[serde(default)]
+    #[schemars(range(min = 0.0))]
+    pub height: Option<f64>,
+    /// The rotation in radians.
+    #[serde(default)]
+    pub rotation: f64,
+    /// The horizontal scale of the glyphs; absent takes that of the style.
+    #[serde(default)]
+    pub width_factor: Option<f64>,
+    /// The slant in radians; absent takes that of the style.
+    #[serde(default)]
+    pub oblique: Option<f64>,
+    /// The horizontal justification.
+    #[serde(default)]
+    pub halign: AttributeHAlign,
+    /// The vertical justification.
+    #[serde(default)]
+    pub valign: AttributeVAlign,
+    /// The text style.
+    #[serde(default)]
+    pub style: Option<IdParam>,
+}
+
+/// The horizontal justification of an attribute.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributeHAlign {
+    /// At the left end.
+    #[default]
+    Left = 0,
+    /// At the middle.
+    Center = 1,
+    /// At the right end.
+    Right = 2,
+}
+
+/// The vertical justification of an attribute.
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributeVAlign {
+    /// At the baseline.
+    #[default]
+    Baseline = 0,
+    /// At the bottom.
+    Bottom = 1,
+    /// Halfway between bottom and top.
+    Middle = 2,
+    /// At the top.
+    Top = 3,
+}
+
+impl AttributeParam {
+    fn definition(self) -> Attribute {
+        Attribute {
+            tag: self.tag,
+            prompt: self.prompt.unwrap_or_default(),
+            default: self.default.unwrap_or_default(),
+            constant: self.constant,
+            invisible: self.invisible,
+            preset: self.preset,
+            multiline: self.multiline,
+            position: Point2::new(self.position[0], self.position[1]),
+            format: AttributeFormat {
+                height: self.height.unwrap_or(crate::text::DEFAULT_HEIGHT),
+                rotation: self.rotation,
+                width_factor: self.width_factor,
+                oblique: self.oblique,
+                halign: self.halign as u32,
+                valign: self.valign as u32,
+                style: self.style.map(|IdParam(id)| id),
+            },
+        }
+    }
 }
 
 /// Parameters of `core.draft.block.define`.
@@ -1453,28 +1528,19 @@ fn load_linetype(ctx: &mut Context<'_>, p: LoadLinetype) -> Result<Created> {
 }
 
 fn define_block(ctx: &mut Context<'_>, p: DefineBlock) -> Result<Created> {
-    let attributes = p
+    let attributes: Vec<Attribute> = p
         .attributes
         .into_iter()
-        .map(|a| {
-            Value::Record(vec![
-                Some(Value::String(a.tag)),
-                a.prompt.map(Value::String),
-                a.default.map(Value::String),
-                Some(Value::Bool(a.constant)),
-                Some(Value::Bool(a.invisible)),
-                Some(Value::Bool(a.preset)),
-                Some(Value::Bool(a.multiline)),
-                Some(point2(a.position)),
-            ])
-        })
+        .map(AttributeParam::definition)
         .collect();
+    let (attributes, formats) = attribute::to_values(&attributes);
     let values = vec![
         Some(Value::String(p.name)),
         Some(point2(p.base_point)),
         Some(Value::Enum(p.unit.unwrap_or(SpaceUnit::Unitless).code())),
         None,
-        Some(Value::List(attributes)),
+        Some(attributes),
+        Some(formats),
     ];
     let block = create(ctx, BLOCK, None, values)?;
     let txn = ctx.txn()?;
@@ -1489,17 +1555,10 @@ fn insert_block(ctx: &mut Context<'_>, p: InsertBlock) -> Result<Created> {
     let snapshot = ctx.txn()?.snapshot().clone();
     expect(&snapshot, p.block.0, &[BLOCK])?;
     let definition = values_of(&snapshot, p.block.0)?;
-    let mut attributes = BTreeMap::new();
-    if let Some(Some(Value::List(list))) = definition.get(table::BLOCK_ATTRIBUTES) {
-        for attribute in list {
-            if let Value::Record(fields) = attribute
-                && let Some(tag) = types::text_at(fields, 0)
-            {
-                let default = types::text_at(fields, 2).unwrap_or_default();
-                attributes.insert(tag.to_owned(), Value::String(default.to_owned()));
-            }
-        }
-    }
+    let mut attributes: BTreeMap<String, Value> = attribute::of_block(&definition)
+        .into_iter()
+        .map(|a| (a.tag, Value::String(a.default)))
+        .collect();
     for (tag, value) in p.attributes {
         if !attributes.contains_key(&tag) {
             return Err(Error::new(codes::BLOCK_ATTRIBUTE_UNKNOWN).with_arg("tag", tag));

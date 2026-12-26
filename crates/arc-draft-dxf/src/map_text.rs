@@ -94,6 +94,41 @@ pub(crate) fn strip_mtext(text: &str) -> (String, bool) {
     (out, formatted || dropped)
 }
 
+/// The justification point of a single-line text, and its horizontal and vertical justification in
+/// the codes of the drafting model.
+pub(crate) fn justified(
+    insert: [f64; 3],
+    align: Option<[f64; 3]>,
+    horizontal: Option<i16>,
+    vertical: Option<i16>,
+) -> ([f64; 3], (u32, u32)) {
+    let (h, v) = (horizontal.unwrap_or(0), vertical.unwrap_or(0));
+    let at = align.filter(|_| h != 0 || v != 0).unwrap_or(insert);
+    let codes = match (h, v) {
+        (4, _) => (1, 2),
+        (h, v) => (
+            match h {
+                1 => 1,
+                2 => 2,
+                _ => 0,
+            },
+            u32::try_from(v).unwrap_or(0).min(3),
+        ),
+    };
+    (at, codes)
+}
+
+/// The value of an attribute as the drafting model keeps it: one line with its percent codes
+/// replaced. The flag says whether something of it was dropped.
+pub(crate) fn attribute_text(raw: &str) -> (String, bool) {
+    let (decoded, dropped) = percent_codes(raw);
+    let line = clean_line(&decoded);
+    let max = usize::try_from(TEXT_BYTES).unwrap_or(usize::MAX);
+    let cut = truncate(&line, max);
+    let changed = dropped || cut != decoded;
+    (cut, changed)
+}
+
 impl Mapper<'_> {
     pub(crate) fn text_shape(&mut self, e: &Entity, f: f64) -> Option<Built> {
         match &e.kind {
@@ -132,22 +167,7 @@ impl Mapper<'_> {
     fn text(&mut self, e: &Entity, t: &Text, f: f64) -> Option<Built> {
         let (decoded, dropped) = percent_codes(&t.value.replace(['\r', '\n'], " "));
         let content = self.content(e, &decoded, dropped, true);
-        let moved = t.horizontal.unwrap_or(0) != 0 || t.vertical.unwrap_or(0) != 0;
-        let at = match t.align {
-            Some(a) if moved => a,
-            _ => t.insert,
-        };
-        let (halign, valign) = match (t.horizontal.unwrap_or(0), t.vertical.unwrap_or(0)) {
-            (4, _) => (1, 2),
-            (h, v) => (
-                match h {
-                    1 => 1,
-                    2 => 2,
-                    _ => 0,
-                },
-                u32::try_from(v).unwrap_or(0).min(3),
-            ),
-        };
+        let (at, (halign, valign)) = justified(t.insert, t.align, t.horizontal, t.vertical);
         if matches!(t.horizontal, Some(3 | 5)) {
             self.note_what(reasons::VALUE_ADJUSTED, e, "text_alignment");
         }

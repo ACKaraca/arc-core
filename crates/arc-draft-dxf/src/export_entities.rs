@@ -7,6 +7,7 @@ use arc_base::{Error, Limits, ObjectId, Result};
 use arc_doc::relationship::ReferenceField;
 use arc_doc::{ColorSource, Value};
 use arc_draft::array::ARRAY;
+use arc_draft::attribute::{Attribute, AttributeFormat};
 use arc_draft::dimension::{DefinitionPoint, Kind as DimensionKind};
 use arc_draft::display::DisplayOptions;
 use arc_draft::layout::{LAYOUT, VIEWPORT};
@@ -791,13 +792,16 @@ impl Exporter<'_> {
         let def = Reader::new(self.snapshot.registry(), types::BLOCK, &object.values);
         let base = point_of(def.get("base_point")).unwrap_or_else(Point2::origin);
         let mut out = Vec::new();
-        for record in attribute_records(&def) {
+        for mut record in attribute_definitions(&def) {
             if record.constant {
                 continue;
             }
             let Some(Value::String(value)) = values.get(&record.tag) else {
                 continue;
             };
+            record.format = self.resolved(&record.format);
+            let (format, [backwards, upside_down]) = record.placed([scale[0], scale[1]], rotation);
+            let text = self.attribute_text(&format);
             let local = Vector2::new(
                 (record.position.x - base.x) * scale[0],
                 (record.position.y - base.y) * scale[1],
@@ -820,9 +824,17 @@ impl Exporter<'_> {
                 },
                 kind: EntityKind::Attrib(Attrib {
                     insert: p3(at, z),
-                    height: arc_draft::text::DEFAULT_HEIGHT * scale[1].abs(),
+                    height: text.height,
                     value: value.clone(),
-                    rotation: Some(rotation.to_degrees()).filter(|a| *a != 0.0),
+                    rotation: text.rotation,
+                    width_factor: text.width_factor,
+                    oblique: text.oblique,
+                    style: text.style,
+                    generation: Some(i16::from(backwards) << 1 | i16::from(upside_down) << 2)
+                        .filter(|flags| *flags != 0),
+                    horizontal: text.horizontal,
+                    vertical: text.vertical,
+                    align: text.horizontal.map(|_| p3(at, z)),
                     tag: record.tag.clone(),
                     flags: i16::from(record.invisible),
                     ..Attrib::default()
@@ -836,66 +848,100 @@ impl Exporter<'_> {
 
     /// The attribute definitions of a block as `ATTDEF` entities.
     pub(crate) fn attribute_definitions(&mut self, def: &Reader<'_>, owner: Handle) -> Vec<Entity> {
-        attribute_records(def)
+        attribute_definitions(def)
             .into_iter()
-            .map(|a| Entity {
-                head: self.head(owner),
-                props: EntityProps {
-                    layer: "0".to_owned(),
-                    ..EntityProps::default()
-                },
-                kind: EntityKind::AttDef(AttDef {
-                    insert: p3(a.position, 0.0),
-                    height: arc_draft::text::DEFAULT_HEIGHT,
-                    value: a.default,
-                    prompt: a.prompt,
-                    tag: a.tag,
-                    flags: i16::from(a.invisible)
-                        | (i16::from(a.constant) << 1)
-                        | (i16::from(a.preset) << 3),
-                    ..AttDef::default()
-                }),
-                extras: Vec::new(),
-                xdata: Vec::new(),
+            .map(|a| {
+                let text = self.attribute_text(&self.resolved(&a.format));
+                Entity {
+                    head: self.head(owner),
+                    props: EntityProps {
+                        layer: "0".to_owned(),
+                        ..EntityProps::default()
+                    },
+                    kind: EntityKind::AttDef(AttDef {
+                        insert: p3(a.position, 0.0),
+                        height: text.height,
+                        value: a.default,
+                        rotation: text.rotation,
+                        width_factor: text.width_factor,
+                        oblique: text.oblique,
+                        style: text.style,
+                        horizontal: text.horizontal,
+                        vertical: text.vertical,
+                        align: text.horizontal.map(|_| p3(a.position, 0.0)),
+                        prompt: a.prompt,
+                        tag: a.tag,
+                        flags: i16::from(a.invisible)
+                            | (i16::from(a.constant) << 1)
+                            | (i16::from(a.preset) << 3),
+                        ..AttDef::default()
+                    }),
+                    extras: Vec::new(),
+                    xdata: Vec::new(),
+                }
             })
             .collect()
     }
+
+    /// `format` with the values it leaves to the text style, because a file states them for every
+    /// text.
+    fn resolved(&self, format: &AttributeFormat) -> AttributeFormat {
+        let style = format.style.and_then(|id| {
+            let object = self.snapshot.get(self.snapshot.resolve(id).ok()?).ok()?;
+            let r = Reader::new(
+                self.snapshot.registry(),
+                arc_draft::style::TEXT_STYLE,
+                &object.values,
+            );
+            Some([
+                r.f64_or("height", 0.0),
+                r.f64_or("width_factor", 1.0),
+                r.f64_or("oblique", 0.0),
+            ])
+        });
+        let [height, width_factor, oblique] = style.unwrap_or([0.0, 1.0, 0.0]);
+        AttributeFormat {
+            height: [format.height, height]
+                .into_iter()
+                .find(|h| *h > 0.0)
+                .unwrap_or(arc_draft::text::DEFAULT_HEIGHT),
+            width_factor: format.width_factor.or(Some(width_factor)),
+            oblique: format.oblique.or(Some(oblique)),
+            ..*format
+        }
+    }
+
+    /// The text groups of an attribute with a [`resolved`](Self::resolved) format.
+    fn attribute_text(&self, format: &AttributeFormat) -> AttributeText {
+        let aligned = format.halign != 0 || format.valign != 0;
+        let code = |code: u32| aligned.then(|| i16::try_from(code).unwrap_or(0));
+        AttributeText {
+            height: format.height,
+            rotation: Some(format.rotation.to_degrees()).filter(|a| *a != 0.0),
+            width_factor: format.width_factor.filter(|w| *w != 1.0),
+            oblique: format.oblique.map(f64::to_degrees).filter(|a| *a != 0.0),
+            style: format
+                .style
+                .and_then(|id| self.text_styles.get(&id).cloned()),
+            horizontal: code(format.halign),
+            vertical: code(format.valign),
+        }
+    }
 }
 
-struct AttributeRecord {
-    tag: String,
-    prompt: String,
-    default: String,
-    constant: bool,
-    invisible: bool,
-    preset: bool,
-    position: Point2,
+/// The groups of an attribute text.
+struct AttributeText {
+    height: f64,
+    rotation: Option<f64>,
+    width_factor: Option<f64>,
+    oblique: Option<f64>,
+    style: Option<String>,
+    horizontal: Option<i16>,
+    vertical: Option<i16>,
 }
 
-fn attribute_records(def: &Reader<'_>) -> Vec<AttributeRecord> {
-    let Some(Value::List(list)) = def.get("attributes") else {
-        return Vec::new();
-    };
-    let text = |f: &[Option<Value>], i: usize| match f.get(i) {
-        Some(Some(Value::String(s))) => s.clone(),
-        _ => String::new(),
-    };
-    let flag = |f: &[Option<Value>], i: usize| matches!(f.get(i), Some(Some(Value::Bool(true))));
-    list.iter()
-        .filter_map(|item| {
-            let Value::Record(f) = item else { return None };
-            Some(AttributeRecord {
-                tag: text(f, 0),
-                prompt: text(f, 1),
-                default: text(f, 2),
-                constant: flag(f, 3),
-                invisible: flag(f, 4),
-                preset: flag(f, 5),
-                position: point_of(f.get(7).and_then(Option::as_ref))
-                    .unwrap_or_else(Point2::origin),
-            })
-        })
-        .collect()
+fn attribute_definitions(def: &Reader<'_>) -> Vec<Attribute> {
+    arc_draft::attribute::from_values(def.get("attributes"), def.get("attribute_formats"))
 }
 
 /// The start and end of a counterclockwise range from `start` over the signed `sweep`.

@@ -14,6 +14,7 @@ use arc_io_dxf::{Entity, EntityKind};
 use crate::color;
 use crate::error::reasons;
 use crate::geo::rad;
+use crate::map_text::{attribute_text, justified};
 use crate::mapper::{Mapper, extra_f64, extra_int, hex};
 use crate::plan::{
     AttributeSpec, BlockSpec, Container, DimStyleSpec, ElementSpec, LayerSpec, LinetypeSpec,
@@ -428,15 +429,8 @@ impl Mapper<'_> {
         for e in &block.entities {
             if let EntityKind::AttDef(a) = &e.kind {
                 if attributes.len() < bound && seen.insert(a.tag.to_lowercase()) {
-                    attributes.push(AttributeSpec {
-                        tag: truncate(&a.tag, 255),
-                        prompt: Some(truncate(&a.prompt, 4096)).filter(|p| !p.is_empty()),
-                        default: Some(clean_line(&a.value)).filter(|p| !p.is_empty()),
-                        constant: a.flags & 2 != 0,
-                        invisible: a.flags & 1 != 0,
-                        preset: a.flags & 8 != 0,
-                        position: arc_base::math::Point2::new(a.insert[0], a.insert[1]),
-                    });
+                    let spec = self.attribute_spec(e, a);
+                    attributes.push(spec);
                 } else {
                     self.note(reasons::ATTRIBUTE_DROPPED, "ATTDEF", e.source_id());
                 }
@@ -449,6 +443,43 @@ impl Mapper<'_> {
             attributes,
             xdata,
             source,
+        }
+    }
+
+    fn attribute_spec(
+        &mut self,
+        e: &arc_io_dxf::Entity,
+        a: &arc_io_dxf::model::AttDef,
+    ) -> AttributeSpec {
+        let (default, changed) = attribute_text(&a.value);
+        if changed {
+            self.note(reasons::TEXT_ADJUSTED, "ATTDEF", e.source_id());
+        }
+        if matches!(a.horizontal, Some(3 | 5)) {
+            self.note_what(reasons::VALUE_ADJUSTED, e, "text_alignment");
+        }
+        let finite =
+            |value: Option<f64>, default: f64| value.filter(|v| v.is_finite()).unwrap_or(default);
+        let (at, align) = justified(a.insert, a.align, a.horizontal, a.vertical);
+        AttributeSpec {
+            tag: truncate(&a.tag, 255),
+            prompt: Some(truncate(&a.prompt, 4096)).filter(|p| !p.is_empty()),
+            default: Some(default).filter(|p| !p.is_empty()),
+            constant: a.flags & 2 != 0,
+            invisible: a.flags & 1 != 0,
+            preset: a.flags & 8 != 0,
+            position: arc_base::math::Point2::new(at[0], at[1]),
+            height: finite(Some(a.height), 0.0).max(0.0),
+            rotation: rad(finite(a.rotation, 0.0)),
+            width_factor: Some(finite(a.width_factor, 1.0))
+                .filter(|w| *w > 0.0)
+                .unwrap_or(1.0),
+            oblique: rad(finite(a.oblique, 0.0)),
+            align,
+            style: a
+                .style
+                .as_deref()
+                .map(|name| self.text_style_name(name, e.source_id())),
         }
     }
 

@@ -836,18 +836,64 @@ fn block_list(
         return Err(not_a_reference(pending.id));
     };
     match reference_children(reader, block) {
-        Ok(children) => reference_finish(
-            reader,
-            &pending.base,
-            &pending.look,
-            pending.top,
-            &transform,
-            children,
-            options,
-        )
-        .map_err(Box::new),
+        Ok(children) => attributed_finish(reader, &pending, block, &transform, children, options)
+            .map_err(Box::new),
         Err(error) => Err(error),
     }
+}
+
+/// The list of a block reference with its attribute values, after the recursion into its members.
+#[inline(never)]
+fn attributed_finish(
+    reader: &dyn Reader,
+    pending: &Pending,
+    block: ObjectId,
+    transform: &Transform2,
+    children: Vec<(ObjectId, DerivedValue)>,
+    options: &DisplayOptions,
+) -> Result<EntityList> {
+    let values = reader.field(pending.id, "attributes")?;
+    let members = Members {
+        children,
+        attributes: attribute_list(reader, block, values.as_ref(), &pending.base, options)?,
+    };
+    reference_finish(
+        reader,
+        &pending.base,
+        &pending.look,
+        pending.top,
+        transform,
+        &members,
+        options,
+    )
+}
+
+/// The attribute values of a reference `base` of `block`, whose appearance is still open.
+fn attribute_list(
+    reader: &dyn Reader,
+    block: ObjectId,
+    values: Option<&Value>,
+    base: &Primitive,
+    options: &DisplayOptions,
+) -> Result<Vec<Primitive>> {
+    let open = Primitive {
+        color: None,
+        linetype: None,
+        lineweight: None,
+        transparency: None,
+        layers: Vec::new(),
+        path: Vec::new(),
+        ..base.clone()
+    };
+    crate::attribute::primitives(reader, block, values, &open, options)
+}
+
+/// What a block reference draws, in coordinates of its definition.
+struct Members {
+    /// The lists of the members of the definition.
+    children: Vec<(ObjectId, DerivedValue)>,
+    /// The attribute values, which are drawn over the members.
+    attributes: Vec<Primitive>,
 }
 
 /// The list of an array.
@@ -1118,11 +1164,26 @@ fn text_placement(reader: &dyn Reader, id: ObjectId, rendition: &Rendition) -> R
         _ => Point2::origin(),
     };
     let rotation = read_number(reader, id, "rotation")?.unwrap_or(0.0);
+    Ok(placed_text(
+        position,
+        rotation,
+        rendition.factor,
+        [backwards, upside_down],
+    ))
+}
+
+/// The map of a text from text space: scale by `factor`, the mirror flags (backwards and upside
+/// down), rotation and translation to `position`.
+pub(crate) fn placed_text(
+    position: Point2,
+    rotation: f64,
+    factor: f64,
+    [backwards, upside_down]: [bool; 2],
+) -> Transform2 {
     let (sin, cos) = rotation.sin_cos();
-    let factor = rendition.factor;
     let fx = if backwards { -factor } else { factor };
     let fy = if upside_down { -factor } else { factor };
-    Ok(Transform2::from_matrix_unchecked(Matrix3::new(
+    Transform2::from_matrix_unchecked(Matrix3::new(
         cos * fx,
         -sin * fy,
         position.x,
@@ -1132,7 +1193,7 @@ fn text_placement(reader: &dyn Reader, id: ObjectId, rendition: &Rendition) -> R
         0.0,
         0.0,
         1.0,
-    )))
+    ))
 }
 
 /// The primitives of the text entity `id` for every rendition: one layout at the stored sizes,
@@ -1381,12 +1442,12 @@ fn reference_finish(
     look: &Look,
     top: bool,
     transform: &Transform2,
-    children: Vec<(ObjectId, DerivedValue)>,
+    members: &Members,
     options: &DisplayOptions,
 ) -> Result<EntityList> {
     let id = base.source;
-    let mut lists = Vec::with_capacity(children.len());
-    for (member, value) in &children {
+    let mut lists = Vec::with_capacity(members.children.len());
+    for (member, value) in &members.children {
         let list = value
             .downcast_ref::<EntityList>()
             .ok_or_else(|| Error::new(codes::OBJECT_WRONG_TYPE))?;
@@ -1402,7 +1463,11 @@ fn reference_finish(
     if depth > options.max_nesting {
         return Err(nesting(options.max_nesting));
     }
-    let count: usize = lists.iter().map(|(_, _, l)| l.primitives.len()).sum();
+    let count = lists
+        .iter()
+        .map(|(_, _, l)| l.primitives.len())
+        .sum::<usize>()
+        .saturating_add(members.attributes.len());
     if count > options.max_primitives {
         return Err(Error::new(codes::DISPLAY_TOO_LARGE).with_arg(
             "limit",
@@ -1415,36 +1480,41 @@ fn reference_finish(
         .iter()
         .flat_map(|(_, _, l)| l.problems.iter().copied())
         .collect();
-    for (_, member, list) in lists {
-        for child in &list.primitives {
-            let mut p = child.clone();
+    let drawn = lists
+        .iter()
+        .flat_map(|(_, member, l)| l.primitives.iter().map(move |p| (Some(*member), p)))
+        .chain(members.attributes.iter().map(|p| (None, p)));
+    for (member, child) in drawn {
+        let mut p = child.clone();
+        // An attribute value belongs to the reference itself, so it has no member.
+        if let Some(member) = member {
             p.path.insert(0, member);
-            let level = p.path.len();
-            if p.linetype.is_none()
-                && let Some(lt) = &own_linetype
-                && let Shape::Stroke { curve, drawn } = &mut p.shape
-            {
-                *drawn = dash(
-                    reader,
-                    curve,
-                    lt.value,
-                    (p.linetype_scale, p.continuous),
-                    options,
-                )?;
-            }
-            fill(&mut p.color, look.color(), level);
-            fill(&mut p.linetype, own_linetype.clone(), level);
-            fill(&mut p.lineweight, look.lineweight(), level);
-            fill(&mut p.transparency, look.transparency(), level);
-            p.shape = transform_shape(&p.shape, transform, &options.tolerance)?;
-            p.source = id;
-            p.draw_order = base.draw_order;
-            p.layers.extend(look.layer);
-            if top {
-                close(&mut p);
-            }
-            primitives.push(p);
         }
+        let level = p.path.len().max(1);
+        if p.linetype.is_none()
+            && let Some(lt) = &own_linetype
+            && let Shape::Stroke { curve, drawn } = &mut p.shape
+        {
+            *drawn = dash(
+                reader,
+                curve,
+                lt.value,
+                (p.linetype_scale, p.continuous),
+                options,
+            )?;
+        }
+        fill(&mut p.color, look.color(), level);
+        fill(&mut p.linetype, own_linetype.clone(), level);
+        fill(&mut p.lineweight, look.lineweight(), level);
+        fill(&mut p.transparency, look.transparency(), level);
+        p.shape = transform_shape(&p.shape, transform, &options.tolerance)?;
+        p.source = id;
+        p.draw_order = base.draw_order;
+        p.layers.extend(look.layer);
+        if top {
+            close(&mut p);
+        }
+        primitives.push(p);
     }
     Ok(EntityList {
         order: base.draw_order,
@@ -1465,8 +1535,12 @@ pub(crate) fn reference_list(
     options: &DisplayOptions,
 ) -> Result<EntityList> {
     let (block, transform) = reference_head(reader, values, base.source)?;
-    let children = reference_children(reader, block).map_err(|error| *error)?;
-    reference_finish(reader, &base, look, top, &transform, children, options)
+    let members = Members {
+        children: reference_children(reader, block).map_err(|error| *error)?,
+        // These callers keep no values, so only constant attributes show.
+        attributes: attribute_list(reader, block, None, &base, options)?,
+    };
+    reference_finish(reader, &base, look, top, &transform, &members, options)
 }
 
 /// The evaluator of [`DISPLAY`] with `options`.

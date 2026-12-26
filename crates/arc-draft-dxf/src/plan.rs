@@ -352,8 +352,20 @@ pub struct AttributeSpec {
     pub invisible: bool,
     /// Whether the attribute is preset.
     pub preset: bool,
-    /// The position in the block.
+    /// The justification point in the block.
     pub position: Point2,
+    /// The text height; 0 takes that of the style.
+    pub height: f64,
+    /// The rotation in radians.
+    pub rotation: f64,
+    /// The horizontal scale of the glyphs.
+    pub width_factor: f64,
+    /// The slant in radians.
+    pub oblique: f64,
+    /// The horizontal and vertical justification codes of [`arc_draft::attribute::AttributeFormat`].
+    pub align: (u32, u32),
+    /// The name of the text style.
+    pub style: Option<String>,
 }
 
 /// A block definition to create.

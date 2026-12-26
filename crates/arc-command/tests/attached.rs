@@ -258,6 +258,11 @@ fn a_client_follows_the_active_document_and_finds_the_application_again() {
             "cmd.document.unknown"
         );
     });
+    if cfg!(windows) {
+        // A pipe exists while a client holds it, so a socket started again in the same process waits
+        // for the next call of its earlier clients. The end of a process closes it at once.
+        let _ = client.call("query.objects", &list);
+    }
     // The application was closed and started again: at most one call is lost.
     let (documents, _again) = open();
     application(&temp, &documents, &person, |_| {

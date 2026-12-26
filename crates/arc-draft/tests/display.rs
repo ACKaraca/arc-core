@@ -695,3 +695,89 @@ fn transform_shape_maps_points_strokes_and_fills() {
     };
     assert!((f.vertices()[2].point - at(7.0, 9.0)).norm() < 1e-12);
 }
+
+/// The box around the drawn strokes of the attribute values in a list: the primitives without a member.
+fn value_box(list: &EntityList) -> Option<(Point2, Point2)> {
+    let mut out: Option<(Point2, Point2)> = None;
+    for p in list.primitives.iter().filter(|p| p.path.is_empty()) {
+        let Shape::Stroke { curve, .. } = &p.shape else {
+            panic!("the default font draws strokes")
+        };
+        let b = curve.bounding_box().unwrap();
+        let (lo, hi) = out.unwrap_or((b.min(), b.max()));
+        out = Some((
+            Point2::new(lo.x.min(b.min().x), lo.y.min(b.min().y)),
+            Point2::new(hi.x.max(b.max().x), hi.y.max(b.max().y)),
+        ));
+    }
+    out
+}
+
+#[test]
+fn a_reference_draws_its_attribute_values_in_the_format_of_the_definition() {
+    let mut f = Fixture::drafting();
+    let space = f.space("model");
+    let title = f.create(
+        "core.draft.block.define",
+        json!({"name": "Title", "attributes": [
+            {"tag": "NO", "position": [10.0, 20.0], "height": 4.0},
+            {"tag": "SECRET", "default": "H", "position": [500.0, 0.0], "invisible": true},
+        ]}),
+    );
+    let options = DisplayOptions::default();
+    let list =
+        |f: &Fixture, id| display::entity_list(&f.document.snapshot(), id, &options).unwrap();
+
+    let empty = insert(&mut f, space, title, json!({}));
+    assert_eq!(
+        value_box(&list(&f, empty)),
+        None,
+        "an empty value draws nothing"
+    );
+
+    // The capital fills the height from the baseline at the position of the definition.
+    let plain = insert(&mut f, space, title, json!({"attributes": {"NO": "H"}}));
+    let (lo, hi) = value_box(&list(&f, plain)).unwrap();
+    assert!(near(Point2::new(lo.y, hi.y), (20.0, 24.0)), "{lo:?} {hi:?}");
+    assert!(lo.x >= 10.0 && hi.x < 15.0);
+    let drawn = &list(&f, plain).primitives[0];
+    assert_eq!(drawn.source, plain);
+    assert!(
+        drawn.color.is_some(),
+        "the appearance is that of the reference"
+    );
+
+    // The value follows the scale and the rotation of the reference.
+    let turned = insert(
+        &mut f,
+        space,
+        title,
+        json!({"position": [100.0, 0.0], "scale": [2.0, 2.0, 1.0], "rotation": FRAC_PI_2, "attributes": {"NO": "H"}}),
+    );
+    let (lo, hi) = value_box(&list(&f, turned)).unwrap();
+    assert!(near(Point2::new(lo.x, hi.x), (52.0, 60.0)), "{lo:?} {hi:?}");
+
+    // A right justified value ends at the position; a constant one shows in every reference.
+    let fixed = f.create(
+        "core.draft.block.define",
+        json!({"name": "Fixed", "attributes": [
+            {"tag": "C", "default": "H", "constant": true, "height": 4.0, "halign": "right", "valign": "top"},
+        ]}),
+    );
+    let reference = insert(&mut f, space, fixed, json!({}));
+    let (lo, hi) = value_box(&list(&f, reference)).unwrap();
+    assert!(
+        near(Point2::new(lo.y, hi.y), (-4.0, 0.0)) && hi.x <= EPS,
+        "{lo:?} {hi:?}"
+    );
+
+    // A changed format reaches the references through the dependency graph.
+    let before = graph_list(&f, space);
+    f.set(
+        "core.draft.block.modify",
+        &[fixed],
+        "attribute_formats",
+        json!([]),
+    );
+    assert_ne!(graph_list(&f, space), before);
+}

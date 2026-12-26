@@ -10,6 +10,7 @@ use arc_command::Context;
 use arc_doc::relationship::ReferenceField;
 use arc_doc::source_map::RECORD_KIND as SOURCE_RECORD_KIND;
 use arc_doc::{ColorValue, GeometryBytes, Header, Snapshot, SourceMap, StoredForeign, Value};
+use arc_draft::attribute::{Attribute, AttributeFormat};
 use arc_draft::dimension::DefinitionPoint;
 use arc_draft::layout::{LAYOUT, VIEWPORT};
 use arc_draft::text::paragraphs_value;
@@ -555,14 +556,24 @@ impl Applier<'_, '_> {
             name = format!("{} ({n})", s.name);
             n += 1;
         }
+        let definitions: Vec<Attribute> = s
+            .attributes
+            .iter()
+            .map(|a| {
+                let style = a.style.as_ref().map(|name| name.to_lowercase());
+                attribute(
+                    a,
+                    style.and_then(|key| self.ids.text_styles.get(&key).copied()),
+                )
+            })
+            .collect();
+        let (attributes, formats) = arc_draft::attribute::to_values(&definitions);
         let mut b = self.builder(BLOCK);
         b.set("name", Value::String(name))?
             .set("base_point", Value::Point2(s.base))?
             .set("unit", Value::Enum(s.unit.code()))?
-            .set(
-                "attributes",
-                Value::List(s.attributes.iter().map(attribute_value).collect()),
-            )?;
+            .set("attributes", attributes)?
+            .set("attribute_formats", formats)?;
         let id = self.create(BLOCK, None, b.values)?;
         self.ids.blocks.insert(s.name.to_lowercase(), id);
         self.order.insert(id, 0);
@@ -893,15 +904,24 @@ fn element_value(e: &ElementSpec) -> Value {
     ])
 }
 
-fn attribute_value(a: &AttributeSpec) -> Value {
-    Value::Record(vec![
-        Some(Value::String(a.tag.clone())),
-        a.prompt.clone().map(Value::String),
-        a.default.clone().map(Value::String),
-        Some(Value::Bool(a.constant)),
-        Some(Value::Bool(a.invisible)),
-        Some(Value::Bool(a.preset)),
-        Some(Value::Bool(false)),
-        Some(Value::Point2(a.position)),
-    ])
+fn attribute(a: &AttributeSpec, style: Option<ObjectId>) -> Attribute {
+    Attribute {
+        tag: a.tag.clone(),
+        prompt: a.prompt.clone().unwrap_or_default(),
+        default: a.default.clone().unwrap_or_default(),
+        constant: a.constant,
+        invisible: a.invisible,
+        preset: a.preset,
+        multiline: false,
+        position: a.position,
+        format: AttributeFormat {
+            height: a.height,
+            rotation: a.rotation,
+            width_factor: Some(a.width_factor),
+            oblique: Some(a.oblique),
+            halign: a.align.0,
+            valign: a.align.1,
+            style,
+        },
+    }
 }

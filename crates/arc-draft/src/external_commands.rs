@@ -248,6 +248,7 @@ fn bind(ctx: &mut Context<'_>, links: &Links, budget: WorkBudget, p: Bind) -> Re
         Some(Value::Enum(unit.code())),
         None,
         Some(Value::List(Vec::new())),
+        Some(Value::List(Vec::new())),
     ];
     let plan = bind::plan(
         linked,

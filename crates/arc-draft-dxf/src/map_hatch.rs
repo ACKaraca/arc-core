@@ -1,6 +1,6 @@
 //! Mapping of hatches, wipeouts and block references.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use arc_base::math::{Point2, Vector2};
 use arc_draft::hatch_pattern::{MAX_DASHES, MAX_LINES};
@@ -10,9 +10,9 @@ use arc_io_dxf::{Entity, EntityKind};
 
 use crate::error::reasons;
 use crate::geo::{bulge_of, pt, rad, sweep};
-use crate::map_tables::{clean_line, truncate};
+use crate::map_text::{attribute_text, justified};
 use crate::mapper::{Built, Mapper, extra_int};
-use crate::plan::{Container, EntitySpec, FamilySpec, HatchSpec, InsertSpec, Shape};
+use crate::plan::{BlockSpec, Container, EntitySpec, FamilySpec, HatchSpec, InsertSpec, Shape};
 
 /// A bounded segment of a boundary chain: a line when `bulge` is 0, else an arc.
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +35,10 @@ impl Seg {
 fn near(p: Point2, q: Point2, tol: f64) -> bool {
     (p.x - q.x).hypot(p.y - q.y) <= tol
 }
+
+/// The distance of an attribute from the place its definition gives, in text heights, from which on
+/// the import reports it as moved.
+const ATTRIBUTE_SHIFT: f64 = 0.01;
 
 impl Mapper<'_> {
     pub(crate) fn hatch(&mut self, e: &Entity, h: &Hatch, f: f64) -> Option<Built> {
@@ -238,6 +242,54 @@ impl Mapper<'_> {
         }
     }
 
+    /// The tag and the place of every attribute of `block`, by the tag without case.
+    fn attribute_places(block: &BlockSpec) -> BTreeMap<String, (String, Point2)> {
+        block
+            .attributes
+            .iter()
+            .map(|a| (a.tag.to_lowercase(), (a.tag.clone(), a.position)))
+            .collect()
+    }
+
+    /// The attribute values of `i` under the tags of its block, whose base point is `base`. A reference
+    /// has values only, so a place other than that of the definition is reported.
+    fn attribute_values(
+        &mut self,
+        i: &Insert,
+        base: Point2,
+        known: &BTreeMap<String, (String, Point2)>,
+    ) -> Vec<(String, String)> {
+        let (sin, cos) = rad(i.rotation.unwrap_or(0.0)).sin_cos();
+        let mut out = Vec::new();
+        for child in &i.attribs {
+            let EntityKind::Attrib(a) = &child.kind else {
+                continue;
+            };
+            let Some((tag, defined)) = known.get(&a.tag.to_lowercase()) else {
+                self.note(reasons::ATTRIBUTE_DROPPED, "ATTRIB", child.source_id());
+                continue;
+            };
+            let (value, changed) = attribute_text(&a.value);
+            if changed {
+                self.note(reasons::TEXT_ADJUSTED, "ATTRIB", child.source_id());
+            }
+            let (at, _) = justified(a.insert, a.align, a.horizontal, a.vertical);
+            let (x, y) = (
+                (defined.x - base.x) * i.x_scale.unwrap_or(1.0),
+                (defined.y - base.y) * i.y_scale.unwrap_or(1.0),
+            );
+            let off = [
+                i.insert[0] + x * cos - y * sin - at[0],
+                i.insert[1] + x * sin + y * cos - at[1],
+            ];
+            if off[0].hypot(off[1]) > ATTRIBUTE_SHIFT * a.height.abs() {
+                self.note_what(reasons::VALUE_ADJUSTED, child, "attribute_position");
+            }
+            out.push((tag.clone(), value));
+        }
+        out
+    }
+
     pub(crate) fn add_insert(&mut self, e: &Entity, i: &Insert, container: &Container, f: f64) {
         let source = e.source_id();
         let Some(block) = self.blocks.find(&i.block) else {
@@ -246,11 +298,9 @@ impl Mapper<'_> {
         };
         let block_name = block.name.clone();
         let block_unit = block.unit;
-        let known: BTreeSet<String> = block
-            .attributes
-            .iter()
-            .map(|a| a.tag.to_lowercase())
-            .collect();
+        // The tags compare without case; the values are kept under the tag of the definition.
+        let attributes = Self::attribute_places(block);
+        let base = block.base;
         if let Container::Block(owner) = container
             && self.would_cycle(owner, &block_name)
         {
@@ -278,16 +328,7 @@ impl Mapper<'_> {
             let raw = 1.0 / block_unit.factor_to(sheet.unit);
             scale = scale.map(|s| s * raw);
         }
-        let mut attributes = Vec::new();
-        for child in &i.attribs {
-            if let EntityKind::Attrib(a) = &child.kind {
-                if known.contains(&a.tag.to_lowercase()) {
-                    attributes.push((a.tag.clone(), truncate(&clean_line(&a.value), 4096)));
-                } else {
-                    self.note(reasons::ATTRIBUTE_DROPPED, "ATTRIB", child.source_id());
-                }
-            }
-        }
+        let attributes = self.attribute_values(i, base, &attributes);
         let rotation = rad(i.rotation.unwrap_or(0.0));
         let appearance = self.appearance(e, f, &[i.insert[2]]);
         let (cols, rows) = self.array_size(e, i);
