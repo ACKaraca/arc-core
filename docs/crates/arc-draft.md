@@ -1690,6 +1690,8 @@ once and calls `snap_candidates_indexed(snapshot, &index, &query)` for each curs
 snapshot and space the result equals `snap_candidates`; the query supplies the cursor, aperture, modes,
 previous point and UCS, which may change on each call.
 
+- `SnapIndex::build_with_links` takes the loaded links of the document as well: the points and curves of
+  the linked drawings are then sources, apart from those of the drawings that these link themselves.
 - The index records its document revision (`SnapIndex::revision`) and its space (`SnapIndex::space`). A
   query against another revision fails with `draft.snap.index_stale`; the host builds a new index. The
   revision number identifies a state only within one document, so the host pairs an index with the

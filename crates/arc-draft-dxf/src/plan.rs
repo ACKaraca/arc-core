@@ -30,6 +30,9 @@ pub struct ImportOptions {
     /// The label of the source document the bindings of the import refer to (the file the
     /// handles come from). Empty when the import has no label.
     pub source_document: String,
+    /// Whether external drawing references become link objects and placed references. The document must
+    /// have the link type (`arc_doc::link::register`). When not, they are reported as unmapped.
+    pub external_references: bool,
 }
 
 impl Default for ImportOptions {
@@ -39,6 +42,7 @@ impl Default for ImportOptions {
             limits: Limits::DEFAULT,
             tolerance: Tolerance::DEFAULT,
             source_document: String::new(),
+            external_references: false,
         }
     }
 }
@@ -368,6 +372,15 @@ pub struct AttributeSpec {
     pub style: Option<String>,
 }
 
+/// The drawing an external reference names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSpec {
+    /// The path as the file has it.
+    pub path: String,
+    /// Whether it is an overlay, which a drawing that references this one does not show.
+    pub overlay: bool,
+}
+
 /// A block definition to create.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockSpec {
@@ -379,6 +392,9 @@ pub struct BlockSpec {
     pub unit: SpaceUnit,
     /// The attribute definitions.
     pub attributes: Vec<AttributeSpec>,
+    /// The drawing, when the block is an external reference: the apply step creates a link object in place
+    /// of a block, and placed references in place of block references.
+    pub external: Option<ExternalSpec>,
     /// Extended data of the source record: group 1001 and the groups after it, in file order
     /// (empty when none is kept). The apply step stores it with the object it creates.
     pub xdata: Vec<Group>,

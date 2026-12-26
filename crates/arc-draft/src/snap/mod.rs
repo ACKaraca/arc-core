@@ -25,6 +25,7 @@ use std::fmt;
 
 use arc_base::math::{Point2, Vector2};
 use arc_base::{Error, Limits, ObjectId, Result, Tolerance};
+use arc_doc::link::Links;
 use arc_doc::{Snapshot, Value};
 use arc_geom::{Aabb2, Curve2, PolylineSegment, SpatialIndex2};
 
@@ -32,8 +33,8 @@ use crate::display::{self, DisplayOptions, Primitive, Shape};
 use crate::error::codes;
 use crate::text::{RICH_TEXT, TEXT};
 use crate::types::{
-    ARC, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, LINE, POINT, POLYLINE, RAY,
-    SPLINE, layer,
+    ARC, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, EXTERNAL_REF, LINE, POINT,
+    POLYLINE, RAY, SPLINE, layer,
 };
 use crate::validate::DEFAULT_MAX_NESTING;
 
@@ -246,7 +247,7 @@ pub fn snap_candidates(
     if query.aperture <= 0.0 || query.active_modes() == SnapModes::NONE {
         return Ok(Vec::new());
     }
-    let scene = Scene::collect(snapshot, space, &BuildParams::of(query))?;
+    let scene = Scene::collect(snapshot, None, space, &BuildParams::of(query))?;
     query_scene(&scene, query)
 }
 
@@ -280,9 +281,24 @@ impl SnapIndex {
     /// The errors of [`snap_candidates`] for a space that cannot be read, and
     /// `draft.snap.limit_exceeded` when the index would hold more items than `limits.record_count`.
     pub fn build(snapshot: &Snapshot, space: ObjectId, query: &SnapQuery) -> Result<Self> {
+        Self::build_with_links(snapshot, None, space, query)
+    }
+
+    /// As [`SnapIndex::build`], with the loaded `links` of the document: the points and curves of the
+    /// linked drawings are sources too, apart from those of drawings that these link themselves.
+    ///
+    /// # Errors
+    ///
+    /// As [`SnapIndex::build`].
+    pub fn build_with_links(
+        snapshot: &Snapshot,
+        links: Option<&Links>,
+        space: ObjectId,
+        query: &SnapQuery,
+    ) -> Result<Self> {
         check_query(query)?;
         let params = BuildParams::of(query);
-        let scene = Scene::collect(snapshot, space, &params)?;
+        let scene = Scene::collect(snapshot, links, space, &params)?;
         let items = scene.items();
         if u64::try_from(items).unwrap_or(u64::MAX) > query.limits.record_count {
             return Err(limit_error(query.limits.record_count));
@@ -505,7 +521,12 @@ impl Scene {
         self.entries.len() + self.nodes.len() + self.insertions.len() + self.closed.len()
     }
 
-    fn collect(snapshot: &Snapshot, space: ObjectId, params: &BuildParams) -> Result<Self> {
+    fn collect(
+        snapshot: &Snapshot,
+        links: Option<&Links>,
+        space: ObjectId,
+        params: &BuildParams,
+    ) -> Result<Self> {
         let members = display::members(snapshot, space);
         let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
         if count > params.record_count {
@@ -521,15 +542,18 @@ impl Scene {
             let Some(key) = type_key(snapshot, member) else {
                 continue;
             };
-            if matches!(key.as_str(), BLOCK_REF | TEXT | RICH_TEXT) {
+            if matches!(key.as_str(), BLOCK_REF | EXTERNAL_REF | TEXT | RICH_TEXT) {
                 scene.add_insertion(snapshot, member);
             }
             if !is_drawn(&key) {
                 continue;
             }
-            let list = display::entity_list(snapshot, member, &options)?;
+            let linked = (key == EXTERNAL_REF)
+                .then(|| linked_drawing(snapshot, links?, member))
+                .flatten();
+            let list = display::entity_list_with_links(snapshot, links, member, &options)?;
             for primitive in list.primitives {
-                scene.add_primitive(snapshot, primitive);
+                scene.add_primitive(snapshot, linked.as_ref(), primitive);
             }
         }
         scene.finish()?;
@@ -551,7 +575,14 @@ impl Scene {
         self.insertions.push((source, point));
     }
 
-    fn add_primitive(&mut self, snapshot: &Snapshot, primitive: Primitive) {
+    /// Adds what `primitive` offers. `linked` is the drawing whose object it shows, when that is not
+    /// `snapshot`.
+    fn add_primitive(
+        &mut self,
+        snapshot: &Snapshot,
+        linked: Option<&Snapshot>,
+        primitive: Primitive,
+    ) {
         if primitive
             .layers
             .iter()
@@ -560,7 +591,7 @@ impl Scene {
             return;
         }
         let drawing = primitive.path.last().copied().unwrap_or(primitive.source);
-        let Some(key) = type_key(snapshot, drawing) else {
+        let Some(key) = type_key(linked.unwrap_or(snapshot), drawing) else {
             return;
         };
         let source = SnapSource {
@@ -653,13 +684,25 @@ fn is_curve(key: &str) -> bool {
 
 /// The entity types whose display lists the scene reads.
 fn is_drawn(key: &str) -> bool {
-    is_curve(key) || key == POINT || key == BLOCK_REF || key == crate::array::ARRAY
+    is_curve(key)
+        || key == POINT
+        || key == BLOCK_REF
+        || key == EXTERNAL_REF
+        || key == crate::array::ARRAY
 }
 
 fn intersects(curve: &Curve2, window: &Aabb2) -> bool {
     curve
         .bounding_box()
         .is_some_and(|bounds| bounds.intersects(window))
+}
+
+/// The drawing that the placed external reference `entity` shows, when its link is loaded.
+fn linked_drawing(snapshot: &Snapshot, links: &Links, entity: ObjectId) -> Option<Snapshot> {
+    let Some(Value::Reference(link)) = field(snapshot, entity, "link") else {
+        return None;
+    };
+    links.linked(link)?.snapshot().cloned()
 }
 
 fn type_key(snapshot: &Snapshot, id: ObjectId) -> Option<String> {

@@ -13,7 +13,7 @@ mod support;
 
 use arc_base::id::Identifier;
 use arc_base::math::Point2;
-use arc_base::{Limits, ObjectId, Result};
+use arc_base::{Limits, ObjectId, Result, Tolerance};
 use arc_doc::link::{self, LinkSpec, LinkState, Links, LoadMode, Opened};
 use arc_doc::{Snapshot, Txn};
 use arc_draft::display::{
@@ -21,6 +21,7 @@ use arc_draft::display::{
 };
 use arc_draft::external::{WorkBudget, WorkUse};
 use arc_draft::external_commands::bind_command;
+use arc_draft::snap::{SnapIndex, SnapKind, SnapModes, SnapQuery, snap_candidates_indexed};
 use arc_geom::{Aabb2, Circle2, Curve2, Polyline2, PolylineVertex, Segment2};
 use serde_json::json;
 use support::{Fixture, curve_json};
@@ -901,4 +902,34 @@ fn a_block_holding_a_placed_reference_draws_through_a_graph_list() {
     assert_eq!(out.primitives.len(), 2, "the linked line and circle");
     let bounds = boxes(&out.primitives[0].shape);
     assert!((bounds[0].min().x - 100.0).abs() < 1e-9, "{:?}", bounds[0]);
+}
+
+#[test]
+fn the_snap_index_offers_the_points_of_a_linked_drawing() {
+    let linked = drawing();
+    let (mut f, space) = host(id(LINKED), "linked.arc");
+    let reference = place(&mut f, space, [100.0, 0.0]);
+    let resolver = opening(id(LINKED), linked.document.snapshot());
+    let links = load(&f, &resolver);
+    let snapshot = f.document.snapshot();
+    let query = SnapQuery::new(
+        Point2::new(110.1, 0.1),
+        0.5,
+        SnapModes::ALL,
+        Tolerance::DEFAULT,
+    );
+    let ends = |links: Option<&Links>| {
+        let index = SnapIndex::build_with_links(&snapshot, links, space, &query).unwrap();
+        snap_candidates_indexed(&snapshot, &index, &query)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.kind == SnapKind::Endpoint)
+            .map(|c| (c.point, c.sources[0].block_path.first().copied()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ends(Some(&links)),
+        [(Point2::new(110.0, 0.0), Some(reference))]
+    );
+    assert!(ends(None).is_empty());
 }

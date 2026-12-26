@@ -7,16 +7,19 @@ use arc_base::id::Identifier;
 use arc_base::math::{Point2, Vector3};
 use arc_base::{Error, ObjectId, Result};
 use arc_command::Context;
+use arc_doc::link::{self, LINK_TYPE, LinkSpec, LoadMode};
 use arc_doc::relationship::ReferenceField;
 use arc_doc::source_map::RECORD_KIND as SOURCE_RECORD_KIND;
-use arc_doc::{ColorValue, GeometryBytes, Header, Snapshot, SourceMap, StoredForeign, Value};
+use arc_doc::{
+    ColorValue, FieldPath, GeometryBytes, Header, Snapshot, SourceMap, StoredForeign, Value,
+};
 use arc_draft::attribute::{Attribute, AttributeFormat};
 use arc_draft::dimension::DefinitionPoint;
 use arc_draft::layout::{LAYOUT, VIEWPORT};
 use arc_draft::text::paragraphs_value;
 use arc_draft::types::{
-    BLOCK, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, ENTITIES, LAYER, LINE,
-    LINETYPE, POINT, POLYLINE, RAY, SPACE, SPLINE, SpaceKind, SpaceUnit, WIPEOUT,
+    BLOCK, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, ENTITIES, EXTERNAL_REF,
+    LAYER, LINE, LINETYPE, POINT, POLYLINE, RAY, SPACE, SPLINE, SpaceKind, SpaceUnit, WIPEOUT,
 };
 use arc_geom::Curve2;
 use arc_geom::encoding::GeomCodec;
@@ -26,9 +29,9 @@ use crate::error::codes;
 use crate::fields::{Builder, Reader};
 use crate::plan::{
     Appearance, AttributeSpec, BlockSpec, By, Container, DimStyleSpec, ElementSpec, EntitySpec,
-    FOREIGN_APPID, FOREIGN_CLASS, FOREIGN_DICTIONARY, FOREIGN_FORMAT, FOREIGN_HEADER,
-    FOREIGN_XDATA, FamilySpec, ForeignSpec, HatchSpec, LayerSpec, LayoutSpec, LinetypeSpec, Op,
-    Plan, Shape, TextStyleSpec, ViewportSpec,
+    ExternalSpec, FOREIGN_APPID, FOREIGN_CLASS, FOREIGN_DICTIONARY, FOREIGN_FORMAT, FOREIGN_HEADER,
+    FOREIGN_XDATA, FamilySpec, ForeignSpec, HatchSpec, InsertSpec, LayerSpec, LayoutSpec,
+    LinetypeSpec, Op, Plan, Shape, TextStyleSpec, ViewportSpec,
 };
 
 /// An object an import created, in creation order.
@@ -63,6 +66,8 @@ pub struct Applied {
     pub dim_styles: u64,
     /// Block definitions.
     pub blocks: u64,
+    /// Link objects of external drawing references.
+    pub externals: u64,
     /// Layouts: a layout space with its settings.
     pub layouts: u64,
     /// Viewports of layouts.
@@ -107,6 +112,8 @@ struct Ids {
     text_styles: BTreeMap<String, ObjectId>,
     dim_styles: BTreeMap<String, ObjectId>,
     blocks: BTreeMap<String, ObjectId>,
+    /// The link objects of the external references.
+    externals: BTreeMap<String, ObjectId>,
     /// The layout spaces of the plan, in order.
     layouts: Vec<ObjectId>,
 }
@@ -251,6 +258,7 @@ pub fn apply(ctx: &mut Context<'_>, space: ObjectId, plan: &Plan) -> Result<Appl
             text_styles: existing(&snapshot, arc_draft::style::TEXT_STYLE),
             dim_styles: existing(&snapshot, arc_draft::style::DIM_STYLE),
             blocks: BTreeMap::new(),
+            externals: BTreeMap::new(),
             layouts: Vec::new(),
         },
         order: BTreeMap::from([(space, next_order(&snapshot, space))]),
@@ -549,7 +557,35 @@ impl Applier<'_, '_> {
         self.extended(id, &s.xdata, s.source)
     }
 
+    /// The link object of an external reference. The file names a path and no document identifier.
+    fn external(&mut self, s: &BlockSpec, external: &ExternalSpec) -> Result<()> {
+        let id: ObjectId = self.ctx.new_id();
+        let link = LinkSpec {
+            document: link::any_document(),
+            path: &external.path,
+            hub_resource: None,
+            mode: LoadMode::Full,
+        };
+        let txn = self.ctx.txn()?;
+        link::create(txn, id, &link)?;
+        txn.modify(
+            id,
+            FieldPath::new(link::NAME),
+            Some(Value::String(s.name.clone())),
+        )?;
+        if external.overlay {
+            txn.modify(id, FieldPath::new(link::OVERLAY), Some(Value::Bool(true)))?;
+        }
+        self.ids.externals.insert(s.name.to_lowercase(), id);
+        self.applied.externals += 1;
+        self.bind(id, LINK_TYPE, s.source)?;
+        self.extended(id, &s.xdata, s.source)
+    }
+
     fn block(&mut self, s: &BlockSpec, taken: &BTreeMap<String, ObjectId>) -> Result<()> {
+        if let Some(external) = &s.external {
+            return self.external(s, external);
+        }
         let mut name = s.name.clone();
         let mut n = 2_u32;
         while taken.contains_key(&name.to_lowercase()) {
@@ -822,29 +858,36 @@ impl Applier<'_, '_> {
                     .set("frame", Value::Bool(false))?;
                 (WIPEOUT, b)
             }
-            Shape::Insert(i) => {
-                let block = self
-                    .ids
-                    .blocks
-                    .get(&i.block.to_lowercase())
-                    .ok_or_else(|| invalid("block"))?;
-                let attributes = i
-                    .attributes
-                    .iter()
-                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                    .collect();
-                let mut b = Builder::new(reg, BLOCK_REF);
-                b.set("block", Value::Reference(*block))?
-                    .set("position", Value::Point2(i.position))?
-                    .set(
-                        "scale",
-                        Value::Vector3(Vector3::new(i.scale[0], i.scale[1], i.scale[2])),
-                    )?
-                    .set("rotation", Value::F64(i.rotation))?
-                    .set("attributes", Value::Map(attributes))?;
-                (BLOCK_REF, b)
-            }
+            Shape::Insert(i) => self.insert(i)?,
         })
+    }
+
+    /// A reference to a block, or to the drawing that an external reference names.
+    fn insert(&self, i: &InsertSpec) -> Result<(&'static str, Builder)> {
+        let reg = self.snapshot.registry();
+        let name = i.block.to_lowercase();
+        let (key, mut b) = if let Some(link) = self.ids.externals.get(&name) {
+            let mut b = Builder::new(reg, EXTERNAL_REF);
+            b.set("link", Value::Reference(*link))?;
+            (EXTERNAL_REF, b)
+        } else {
+            let block = self.ids.blocks.get(&name);
+            let block = block.ok_or_else(|| invalid("block"))?;
+            let attributes = i
+                .attributes
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect();
+            let mut b = Builder::new(reg, BLOCK_REF);
+            b.set("block", Value::Reference(*block))?
+                .set("attributes", Value::Map(attributes))?;
+            (BLOCK_REF, b)
+        };
+        let scale = Vector3::new(i.scale[0], i.scale[1], i.scale[2]);
+        b.set("position", Value::Point2(i.position))?
+            .set("scale", Value::Vector3(scale))?
+            .set("rotation", Value::F64(i.rotation))?;
+        Ok((key, b))
     }
 }
 
