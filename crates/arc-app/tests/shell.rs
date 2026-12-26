@@ -1271,8 +1271,12 @@ fn the_keys_of_the_command_line_work_while_its_panel_is_hidden() {
     );
     let created = app.invoke(tab, &session, create).unwrap();
     let point: arc_base::ObjectId = created.value["id"].as_str().unwrap().parse().unwrap();
+    // A line typed before leaves the field a cursor at its start.
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    submit(&mut shell, &mut app, &ctx, "first");
     frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
     shell.layout_mut().close("test.line").unwrap();
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
     let select = Intent::new(commands::SELECT_SET)
         .with("objects", arc_ui::object_list(&[point]))
         .with("mode", "replace");
@@ -1300,7 +1304,7 @@ fn the_keys_of_the_command_line_work_while_its_panel_is_hidden() {
     assert!(shell.layout().contains("test.line"));
     press(&mut shell, &mut app, egui::Event::Text("i".into()));
     press(&mut shell, &mut app, key(egui::Key::Enter, none));
-    assert_eq!(seen.lock().unwrap().lines, ["hi"]);
+    assert_eq!(seen.lock().unwrap().lines, ["first", "hi"]);
 }
 
 /// After a typed line the empty command field still has the keyboard: a bound Delete is for the

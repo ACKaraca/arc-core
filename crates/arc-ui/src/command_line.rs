@@ -328,6 +328,7 @@ impl CommandLineView {
         self.field = Some(id);
         if std::mem::take(&mut self.take_focus) {
             ui.memory_mut(|m| m.request_focus(id));
+            self.cursor_to_end(ui, id);
         }
         let focused = ui.memory(|m| m.focused());
         let in_field = focused == Some(id);
@@ -496,16 +497,21 @@ impl CommandLineView {
             }
         }
         // The field must continue after the text this function put into the line.
+        self.cursor_to_end(ui, id);
+        let mut actions = actions.into_iter();
+        let first = actions.next();
+        self.queued.extend(actions);
+        first
+    }
+
+    /// Puts the text cursor behind the typed text.
+    fn cursor_to_end(&self, ui: &Ui, id: egui::Id) {
         let end = egui::text::CCursor::new(self.input.chars().count());
         let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(ui.ctx(), id);
-        let mut actions = actions.into_iter();
-        let first = actions.next();
-        self.queued.extend(actions);
-        first
     }
 
     /// The row of the label and the input field.
