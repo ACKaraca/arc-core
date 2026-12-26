@@ -36,8 +36,13 @@ use arc_doc::Document;
 use toml::{Table, Value};
 
 mod approvals;
+pub mod assist;
+mod chat;
+mod endpoint;
 
 pub use approvals::{Answer, Approvals, Question, UNASKED_RUN};
+pub use chat::ChatView;
+pub use endpoint::Endpoint;
 
 use crate::codes;
 use crate::product::ProductBuilder;
@@ -46,6 +51,12 @@ use crate::settings_file;
 
 /// The setting that enables the automation socket.
 pub const ENABLED: &str = "automation.enabled";
+
+/// The setting with the address of the assistant panel's model.
+pub const ADDRESS: &str = "assistant.address";
+
+/// The setting with the name of the assistant panel's model.
+pub const MODEL: &str = "assistant.model";
 
 /// The dotted key of the grants, registered so that a system lock applies to it.
 pub const GRANTS_KEY: &str = "automation.grants";
@@ -80,13 +91,28 @@ const ALL_PERMISSIONS: [Permission; 7] = [
     Permission::Settings,
 ];
 
-/// Registers [`ENABLED`] and [`GRANTS_KEY`].
+/// Registers [`ENABLED`], [`GRANTS_KEY`], [`ADDRESS`] and [`MODEL`].
 ///
 /// # Errors
 /// `app.settings.duplicate_key` when the product registered one of the keys already.
 pub fn register_settings(builder: &mut ProductBuilder) -> Result<()> {
     builder.setting(setting())?;
-    builder.setting(grants_setting())
+    builder.setting(grants_setting())?;
+    let text = SettingValue::Text(String::new());
+    builder.setting(Setting {
+        key: ADDRESS,
+        ty: SettingType::Text,
+        default: text.clone(),
+        scope: Scope::User,
+        message_id: "app-setting-assistant-address",
+    })?;
+    builder.setting(Setting {
+        key: MODEL,
+        ty: SettingType::Text,
+        default: text,
+        scope: Scope::User,
+        message_id: "app-setting-assistant-model",
+    })
 }
 
 /// The definition of [`ENABLED`]: a truth value, off by default, settable in the user scope.
@@ -320,6 +346,8 @@ pub struct AutomationView {
     /// The settings a Model Context Protocol client needs to connect, when the command-line
     /// program of the product is beside the application.
     pub setup: Option<String>,
+    /// The conversation with the user's own model.
+    pub chat: ChatView,
 }
 
 /// What the user asks of the automation switch in the window.
@@ -333,6 +361,19 @@ pub enum AutomationRequest {
     Answer(u64, Answer),
     /// End a run without questions.
     AskAgain,
+    /// Set the model the conversation is with.
+    SetModel {
+        /// The address of the model.
+        address: String,
+        /// The name of the model.
+        model: String,
+    },
+    /// Send this message to the model.
+    Send(String),
+    /// Stop the model.
+    StopModel,
+    /// Stop the model and forget the conversation.
+    ClearChat,
 }
 
 /// What the socket threads report and the user interface reads. Guarded by one lock that is
@@ -431,6 +472,7 @@ pub struct Automation {
     next_client: u64,
     documents: Arc<LiveDocuments>,
     approvals: Arc<Approvals>,
+    chat: chat::Chat,
 }
 
 impl std::fmt::Debug for Automation {
@@ -531,7 +573,59 @@ impl Automation {
                 self.approvals.ask_again();
                 Ok(())
             }
+            AutomationRequest::SetModel { address, model } => {
+                Endpoint::new(address, model)?;
+                for (key, value) in [(ADDRESS, address), (MODEL, model)] {
+                    let value = SettingValue::Text(value.trim().to_owned());
+                    crate::settings_editor::set(store, Scope::User, key, value, file)?;
+                }
+                Ok(())
+            }
+            // The window sends it, with the document it shows: see `send`.
+            AutomationRequest::Send(_) => Ok(()),
+            AutomationRequest::StopModel => {
+                self.chat.stop();
+                Ok(())
+            }
+            AutomationRequest::ClearChat => {
+                self.chat.clear();
+                Ok(())
+            }
         }
+    }
+
+    /// Sends `text` to the model of the settings in `store`, which reads `document` and proposes
+    /// changes of it with the commands of `product`; every change waits for an answer in
+    /// [`approvals`](Self::approvals). Does nothing while the model still works.
+    ///
+    /// # Errors
+    /// As [`Endpoint::new`], and `app.automation.failed` when the thread cannot start.
+    pub fn send(
+        &self,
+        text: &str,
+        store: &SettingsStore,
+        document: &Arc<Document>,
+        product: &headless::Product,
+    ) -> Result<()> {
+        let model = Endpoint::new(&text_of(store, ADDRESS), &text_of(store, MODEL))?;
+        self.chat
+            .send(text.to_owned(), model, document, product, &self.approvals)
+    }
+
+    /// The conversation, with the model of the settings in `store`.
+    #[must_use]
+    pub fn chat(&self, store: &SettingsStore) -> ChatView {
+        ChatView {
+            address: text_of(store, ADDRESS),
+            model: text_of(store, MODEL),
+            turns: self.chat.turns(),
+            busy: self.chat.is_busy(),
+        }
+    }
+
+    /// Stops the model when the document it works on is not `open` any more.
+    pub fn stop_unless(&self, open: impl Fn(&Arc<Document>) -> bool) {
+        self.chat.stop_unless(open);
     }
 
     /// Binds the socket in `directory` and serves `product`'s commands on a thread, with one
@@ -784,6 +878,14 @@ impl Automation {
             self.stop();
             Ok(())
         }
+    }
+}
+
+/// The text setting `key`; empty when it is not registered.
+fn text_of(store: &SettingsStore, key: &str) -> String {
+    match store.get(key).map(|e| e.value) {
+        Ok(SettingValue::Text(text)) => text,
+        _ => String::new(),
     }
 }
 

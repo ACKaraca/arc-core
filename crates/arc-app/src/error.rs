@@ -215,6 +215,42 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "app-automation-client-invalid",
     };
+    /// The address of the assistant's model is not one of this computer.
+    pub const ASSISTANT_ADDRESS_REFUSED: ErrorCode = ErrorCode {
+        code: "app.assistant.address_refused",
+        category: Category::InvalidInput,
+        message_id: "app-assistant-address-refused",
+    };
+    /// No name of a model is set for the assistant.
+    pub const ASSISTANT_MODEL_MISSING: ErrorCode = ErrorCode {
+        code: "app.assistant.model_missing",
+        category: Category::InvalidInput,
+        message_id: "app-assistant-model-missing",
+    };
+    /// The assistant's model cannot be reached, or did not answer in time.
+    pub const ASSISTANT_UNREACHABLE: ErrorCode = ErrorCode {
+        code: "app.assistant.unreachable",
+        category: Category::Io,
+        message_id: "app-assistant-unreachable",
+    };
+    /// The assistant's model refused the request.
+    pub const ASSISTANT_REFUSED: ErrorCode = ErrorCode {
+        code: "app.assistant.refused",
+        category: Category::FailedOperation,
+        message_id: "app-assistant-refused",
+    };
+    /// The answer of the assistant's model is not a chat completion.
+    pub const ASSISTANT_ANSWER_INVALID: ErrorCode = ErrorCode {
+        code: "app.assistant.answer_invalid",
+        category: Category::CorruptData,
+        message_id: "app-assistant-answer-invalid",
+    };
+    /// The assistant's model asked for tools more often than a message allows.
+    pub const ASSISTANT_TOO_MANY_STEPS: ErrorCode = ErrorCode {
+        code: "app.assistant.too_many_steps",
+        category: Category::LimitExceeded,
+        message_id: "app-assistant-too-many-steps",
+    };
     /// A thumbnail is larger than the byte or pixel bound.
     pub const THUMBNAIL_TOO_LARGE: ErrorCode = ErrorCode {
         code: "app.thumbnail.too_large",
@@ -366,6 +402,12 @@ pub mod codes {
         INSTANCE_PATH_TOO_LONG,
         AUTOMATION_FAILED,
         AUTOMATION_CLIENT_INVALID,
+        ASSISTANT_ADDRESS_REFUSED,
+        ASSISTANT_MODEL_MISSING,
+        ASSISTANT_UNREACHABLE,
+        ASSISTANT_REFUSED,
+        ASSISTANT_ANSWER_INVALID,
+        ASSISTANT_TOO_MANY_STEPS,
         RECENT_NOT_FOUND,
         RECENT_TOO_MANY_PINNED,
         PRODUCT_INVALID_ID,

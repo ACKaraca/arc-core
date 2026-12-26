@@ -424,6 +424,31 @@ standard error. Windows uses the data directory.
   parameters and how many objects it creates, changes and deletes. Panels and the card only read
   `AutomationView` and emit `AutomationRequest`s; the event loop carries them out.
 
+### Assistant host (CORE-APP-023, in part)
+
+- `automation::assist::Conversation::send` sends a message to a `Model` and runs the tools the
+  model asks for until it answers without one. The tools are those of the
+  [Model Context Protocol endpoint](arc-command.md) of a `Server`, so permissions, limits and the
+  user's approval of every change are those of any other client. `render_view` is not offered:
+  pictures need an approval of their own.
+- A request is the body of a chat completion (`messages`, `tools`); the `Model` adds the model's
+  name and carries it to the address.
+- Limits: 24 requests for one message, 16 tool calls of one answer, 32 KiB of one tool result and
+  512 KiB of the conversation; above that the oldest tool results are left out.
+- `automation::Endpoint` is the `Model` behind an address: `http` to a loopback address of this
+  computer only, without a key, one answer in one piece within 10 minutes. Hosted providers and
+  their keys need an encrypted connection and are not available yet.
+- The user settings `assistant.address` and `assistant.model` name it. Nothing is set by default,
+  and nothing is sent before the user sends a message; the panel names the address beside the
+  message.
+- `Automation::send` runs a message on a thread of its own, with the permissions `read` and `edit`,
+  on the document that is active when it is sent, also when another tab is chosen meanwhile. The
+  changes wait for their answer in `approvals`, like those of the socket's clients. Stopping,
+  closing the document or starting a new conversation ends it; a change that was applied stays and
+  is undone like any other. A run without questions ends with the message.
+- `AssistantPanel` shows the conversation (`AutomationView::chat`) and, on its second page, the
+  other programs that may connect. It belongs to a window with an automation folder.
+
 ### View rendering (CORE-CMD-026, feature `render`)
 
 - The module `render` (feature `render`, on with `window`) renders the default view of a snapshot
@@ -521,6 +546,12 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.managed.untrusted` | `permission_denied` | On Unix, the system settings file or its folder is not owned by uid 0, is not a regular file, or is writable by group or other users; the application does not start |
 | `app.automation.failed` | `failed_operation` | The automation socket's serving thread cannot be started, or it ends with an error (recorded as the failure) |
 | `app.automation.client_invalid` | `invalid_input` | A client label is empty, longer than 64 bytes or contains control characters |
+| `app.assistant.address_refused` | `invalid_input` | The address of the model is not an `http` address of this computer |
+| `app.assistant.model_missing` | `invalid_input` | The name of the model is empty |
+| `app.assistant.unreachable` | `io` | The address of the model does not accept a connection, or the answer broke off or took over 10 minutes |
+| `app.assistant.refused` | `failed_operation` | The endpoint answered with another status than 200 (`status`, and its `reason`) |
+| `app.assistant.answer_invalid` | `corrupt_data` | The answer of the assistant's model is not a chat completion, or holds neither text nor a tool call |
+| `app.assistant.too_many_steps` | `limit_exceeded` | The assistant's model asked for tools in 24 requests for one message |
 | `app.managed.invalid` | `corrupt_data` | The system settings file is larger than 1 MiB, not UTF-8 or not valid TOML; the application does not start |
 | `app.secrets.invalid` | `invalid_input` | An address or a secret is empty |
 | `app.secrets.store` | `io` | The operating system's credential store cannot be read or changed |

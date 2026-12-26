@@ -28,7 +28,7 @@ use super::prompts::UNTITLED;
 use super::start_log::StartLog;
 use super::{FrameInput, Request, Shell, ShellConfig, UserFiles, WindowModel, prefs};
 use crate::application::{Application, Closed, Tab, TabId};
-use crate::automation::{self, Automation, AutomationView};
+use crate::automation::{self, Automation, AutomationRequest, AutomationView};
 use crate::codes;
 use crate::locale::Localizer;
 use crate::settings::SettingValue;
@@ -143,6 +143,7 @@ pub fn run(startup: Startup) -> Result<()> {
         automation_applied: None,
         automation_revision: None,
         automation_setup: setup,
+        assisting: false,
         start_log: startup.start_log,
         reopen: false,
         replaced: None,
@@ -222,6 +223,8 @@ struct Handler {
     automation_revision: Option<(TabId, u64)>,
     /// What [`AutomationView::setup`] shows.
     automation_setup: Option<String>,
+    /// The user's model worked on an answer at the last look.
+    assisting: bool,
     /// Until the first picture is shown.
     start_log: Option<StartLog>,
     /// The windows of a lost device are gone and the new ones are not open yet.
@@ -747,11 +750,14 @@ impl Handler {
         }
         if let Request::Automation(request) = request {
             let file = self.shell.files.as_ref().map(|f| f.settings.clone());
-            let settings = self.app.settings_mut();
-            if let Err(e) = self
-                .automation
-                .carry_out(settings, file.as_deref(), request)
-            {
+            let result = if let AutomationRequest::Send(text) = request {
+                self.send_message(text)
+            } else {
+                let settings = self.app.settings_mut();
+                self.automation
+                    .carry_out(settings, file.as_deref(), request)
+            };
+            if let Err(e) = result {
                 self.shell.report(&self.app, e);
             }
             self.request_redraw_all();
@@ -901,7 +907,7 @@ impl ApplicationHandler for Handler {
         }
         let now = Instant::now();
         // The socket's threads change documents and ask questions without waking the window.
-        let mut next = if self.automation.is_running() {
+        let mut next = if self.automation.is_running() || self.assisting {
             Some(now + AUTOMATION_POLL)
         } else {
             self.instance.as_ref().map(|_| now + FORWARD_POLL)
@@ -988,6 +994,17 @@ impl Handler {
         self.request_redraw_all();
     }
 
+    /// Sends a message of the panel to the user's model, about the active document.
+    fn send_message(&self, text: &str) -> Result<()> {
+        let tab = self.app.active().and_then(|t| self.app.tab(t).ok());
+        let Some(tab) = tab else {
+            return Ok(());
+        };
+        let (settings, product) = (self.app.settings(), self.app.product());
+        self.automation
+            .send(text, settings, tab.shared_document(), product.headless())
+    }
+
     /// Serves the active document to the clients and draws the window again when a client changed
     /// it, connected, or asks about a change.
     fn show_automation(&mut self) {
@@ -999,6 +1016,14 @@ impl Handler {
         let revision = tab.map(|t| (t.id(), t.document().snapshot().revision()));
         let moved = self.automation_revision != revision;
         self.automation_revision = revision;
+        self.automation.stop_unless(|document| {
+            let tabs = self.app.tabs();
+            tabs.iter()
+                .any(|t| Arc::ptr_eq(t.shared_document(), document))
+        });
+        let chat = self.automation.chat(self.app.settings());
+        // One more look after the end, for what it changed last.
+        self.assisting = chat.busy;
         let view = AutomationView {
             enabled: self.automation_applied == Some(true),
             failure: self.automation.failure(),
@@ -1007,6 +1032,7 @@ impl Handler {
             question: self.automation.approvals().question(),
             unasked: self.automation.approvals().unasked(),
             setup: self.automation_setup.clone(),
+            chat,
         };
         if self.shell.set_automation(Some(view)) || moved {
             self.request_redraw_all();
