@@ -191,7 +191,7 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
             Message {
                 message_id: "shell-panel-assistant",
             },
-            || shell::panel(AssistantPanel),
+            || shell::panel(AssistantPanel::default()),
         ),
     ];
     for p in panels {

@@ -63,6 +63,12 @@ impl Localize for Names {
                 "app-close-save" => "Save",
                 "app-close-discard" => "Discard",
                 "app-close-cancel" => "Cancel",
+                "app-assistant-send" => "Send",
+                "app-assistant-stop" => "Stop",
+                "app-assistant-message" => "Message",
+                "app-assistant-address" => "Address",
+                "app-assistant-model" => "Model",
+                "app-assistant-save" => "Keep",
                 "app-assistant-apply" => "Apply",
                 "app-assistant-decline" => "Decline",
                 "app-assistant-apply-run" => "Apply 50",
@@ -2477,4 +2483,85 @@ fn a_change_of_a_client_is_shown_and_answered_in_the_window() {
     shell.set_automation(Some(AutomationView::default()));
     let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
     assert!(run.nodes.iter().all(|n| n.label() != Some("Apply")));
+}
+
+/// The panel asks for an address of this computer first, then sends what is typed.
+#[test]
+fn the_assistant_panel_sets_the_model_sends_a_message_and_stops_it() {
+    use arc_app::automation::{AutomationRequest, AutomationView, ChatView, assist::Turn};
+
+    let dir = TempDir::new("chat");
+    let mut b = ProductBuilder::new("arc-shell", "0.1.0")
+        .with_types(arc_shell_sample::types().unwrap())
+        .with_commands(arc_shell_sample::registry().unwrap());
+    commands::register(b.commands_mut()).unwrap();
+    b.panel(Entry {
+        id: "test.viewport".into(),
+        message_id: "test-viewport".into(),
+        factory: Arc::new(|| shell::panel(shell::AssistantPanel::default())),
+    })
+    .unwrap();
+    let mut app = application(b, &dir.0);
+    app.new_document().unwrap();
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    // What the events ask for, and what is shown after them.
+    let mut run = |shell: &mut Shell, events: Vec<egui::Event>| {
+        let asked = frame(shell, &mut app, &ctx, events, Vec::new(), false).requests;
+        let shown = frame(shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+        (asked, shown.nodes)
+    };
+    let text = |t: &str| vec![egui::Event::Text(t.into())];
+    // The nodes come in no order: `at` counts from the top.
+    let field = |nodes: &[accesskit::Node], role, at: usize| {
+        let mut found: Vec<_> = nodes.iter().filter(|n| n.role() == role).collect();
+        found.sort_by(|a, b| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
+        click(found[at])
+    };
+
+    shell.set_automation(Some(AutomationView::default()));
+    let (_, nodes) = run(&mut shell, Vec::new());
+    assert!(button(&nodes, "Keep").is_disabled());
+    for (at, typed) in ["http://localhost:1/v1", "small"].into_iter().enumerate() {
+        run(&mut shell, field(&nodes, accesskit::Role::TextInput, at));
+        run(&mut shell, text(typed));
+    }
+    let (_, nodes) = run(&mut shell, Vec::new());
+    let (asked, _) = run(&mut shell, click(button(&nodes, "Keep")));
+    let mut chat = ChatView {
+        address: "http://localhost:1/v1".into(),
+        model: "small".into(),
+        ..ChatView::default()
+    };
+    let set = AutomationRequest::SetModel {
+        address: chat.address.clone(),
+        model: chat.model.clone(),
+    };
+    assert_eq!(asked, [Request::Automation(set)]);
+
+    let show = |shell: &mut Shell, chat: &ChatView| {
+        shell.set_automation(Some(AutomationView {
+            chat: chat.clone(),
+            ..AutomationView::default()
+        }));
+    };
+    show(&mut shell, &chat);
+    let (_, nodes) = run(&mut shell, Vec::new());
+    assert!(button(&nodes, "Send").is_disabled());
+    let message = accesskit::Role::MultilineTextInput;
+    run(&mut shell, field(&nodes, message, 0));
+    run(&mut shell, text("hi"));
+    let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
+    let (asked, _) = run(&mut shell, vec![enter]);
+    let sent = AutomationRequest::Send("hi".into());
+    assert_eq!(asked, [Request::Automation(sent)]);
+
+    chat.busy = true;
+    chat.turns = Arc::new(vec![Turn::User("hi".into())]);
+    show(&mut shell, &chat);
+    let (_, nodes) = run(&mut shell, Vec::new());
+    assert!(nodes.iter().any(|n| n.value() == Some("hi")));
+    let (asked, _) = run(&mut shell, click(button(&nodes, "Stop")));
+    assert_eq!(asked, [Request::Automation(AutomationRequest::StopModel)]);
 }

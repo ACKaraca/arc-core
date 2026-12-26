@@ -11,7 +11,8 @@ use arc_ui::{Localize, Message, fonts, resolve};
 use super::{Action, Panel, PanelContext, prompts};
 use crate::application::Application;
 use crate::automation::{
-    ASSISTANT, Answer, AutomationRequest, AutomationView, ClientInfo, Question, UNASKED_RUN,
+    ASSISTANT, Answer, AutomationRequest, AutomationView, ChatView, ClientInfo, Endpoint, Question,
+    UNASKED_RUN, assist::Turn,
 };
 
 const UNAVAILABLE: Message = Message {
@@ -75,6 +76,64 @@ const ASK_AGAIN: Message = Message {
     message_id: "app-assistant-ask-again",
 };
 
+const CHAT: Message = Message {
+    message_id: "app-assistant-chat",
+};
+const EXTERNAL: Message = Message {
+    message_id: "app-assistant-external",
+};
+const ADDRESS_LABEL: Message = Message {
+    message_id: "app-assistant-address",
+};
+const MODEL_LABEL: Message = Message {
+    message_id: "app-assistant-model",
+};
+const SAVE: Message = Message {
+    message_id: "app-assistant-save",
+};
+const SETTINGS: Message = Message {
+    message_id: "app-assistant-settings",
+};
+const START: Message = Message {
+    message_id: "app-assistant-start",
+};
+const START_HINT: Message = Message {
+    message_id: "app-assistant-start-hint",
+};
+const SCOPE: Message = Message {
+    message_id: "app-assistant-scope",
+};
+const MESSAGE: Message = Message {
+    message_id: "app-assistant-message",
+};
+const SEND: Message = Message {
+    message_id: "app-assistant-send",
+};
+const STOP: Message = Message {
+    message_id: "app-assistant-stop",
+};
+const CLEAR: Message = Message {
+    message_id: "app-assistant-clear",
+};
+const WORKING: Message = Message {
+    message_id: "app-assistant-working",
+};
+const YOU: Message = Message {
+    message_id: "app-assistant-you",
+};
+const NAME_LABEL: Message = Message {
+    message_id: "app-assistant-name",
+};
+const USED: Message = Message {
+    message_id: "app-assistant-used",
+};
+const NOT_USED: Message = Message {
+    message_id: "app-assistant-not-used",
+};
+
+/// The longest message, in characters.
+const MAX_MESSAGE: usize = 16_000;
+
 fn permission(permission: Permission) -> Message {
     match permission {
         Permission::Read => Message {
@@ -101,10 +160,22 @@ fn permission(permission: Permission) -> Message {
     }
 }
 
-/// The panel of the programs that may work on the open document (CORE-APP-020): allows an
-/// assistant, copies the settings it connects with, lists the clients and takes a grant away.
+/// The panel of the assistant (CORE-APP-020, CORE-APP-023): the conversation with the user's own
+/// model, and the programs that may work on the open document, which it allows and takes the
+/// grant away from.
 #[derive(Debug, Default)]
-pub struct AssistantPanel;
+pub struct AssistantPanel {
+    /// The other programs are shown instead of the conversation.
+    external: bool,
+    /// The address and the model being typed; `None` while the settings are closed.
+    settings: Option<(String, String)>,
+    /// The typed address and model were saved; the form closes when they are in effect.
+    saved: bool,
+    /// The message being typed.
+    message: String,
+    /// How many turns the last frame showed.
+    shown: usize,
+}
 
 impl Panel for AssistantPanel {
     fn needs_document(&self) -> bool {
@@ -117,33 +188,210 @@ impl Panel for AssistantPanel {
             ui.label(UNAVAILABLE.text(l));
             return;
         };
-        egui::ScrollArea::vertical()
-            .id_salt("arc-app-assistant")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                if let Some(code) = &view.failure {
-                    let code = [("code", Value::from(code.as_str()))];
-                    let text = resolve(l, FAILED.message_id, &code);
-                    ui.colored_label(tokens(ui).colors.error, text);
-                }
-                for client in &view.clients {
-                    show_client(ui, client, view, l, cx.actions);
-                }
-                if view.clients.iter().any(|c| c.label == ASSISTANT) {
-                    return;
-                }
-                if view.clients.is_empty() {
-                    controls::empty_state(ui, &NONE.text(l), NONE_HINT.text(l));
-                }
-                ui.vertical_centered(|ui| {
-                    ui.add_space(tokens(ui).metrics.margin);
-                    if ui.add(controls::primary_button(ALLOW.text(l))).clicked() {
-                        cx.actions
-                            .push(Action::Automation(AutomationRequest::AllowAssistant));
-                    }
-                });
-            });
+        let (chat, external) = (CHAT.text(l), EXTERNAL.text(l));
+        let current = usize::from(self.external);
+        if let Some(chosen) = controls::segmented(ui, current, &[&chat, &external]) {
+            self.external = chosen == 1;
+        }
+        ui.add_space(tokens(ui).metrics.spacing);
+        if self.external {
+            show_external(ui, view, l, cx.actions);
+            return;
+        }
+        let chat = &view.chat;
+        if self.saved
+            && let Some((address, model)) = &self.settings
+            && address.trim() == chat.address
+            && model.trim() == chat.model
+        {
+            self.settings = None;
+            self.saved = false;
+        }
+        if self.settings.is_none() && Endpoint::new(&chat.address, &chat.model).is_err() {
+            self.settings = Some((chat.address.clone(), chat.model.clone()));
+        }
+        if self.settings.is_some() {
+            self.show_settings(ui, l, cx.actions);
+        } else {
+            self.show_chat(ui, chat, cx.tab.is_some(), l, cx.actions);
+        }
     }
+}
+
+impl AssistantPanel {
+    fn show_settings(&mut self, ui: &mut Ui, l: &dyn Localize, actions: &mut Vec<Action>) {
+        let Some((address, model)) = &mut self.settings else {
+            return;
+        };
+        ui.add(egui::Label::new(START_HINT.text(l)).wrap());
+        ui.add_space(tokens(ui).metrics.spacing);
+        let label = ui.label(ADDRESS_LABEL.text(l));
+        let edit = egui::TextEdit::singleline(address).hint_text("http://localhost:8080/v1");
+        let mut edited = ui.add(edit).labelled_by(label.id).changed();
+        let label = ui.label(MODEL_LABEL.text(l));
+        edited |= ui
+            .text_edit_singleline(model)
+            .labelled_by(label.id)
+            .changed();
+        self.saved &= !edited;
+        let problem = Endpoint::new(address, model).err();
+        if let Some(problem) = &problem
+            && !address.is_empty()
+        {
+            let text = resolve(l, problem.message_id(), &[]);
+            let color = tokens(ui).colors.error;
+            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+        }
+        ui.add_space(tokens(ui).metrics.spacing);
+        let save = controls::primary_button(SAVE.text(l));
+        if ui.add_enabled(problem.is_none(), save).clicked() {
+            actions.push(Action::Automation(AutomationRequest::SetModel {
+                address: address.trim().to_owned(),
+                model: model.trim().to_owned(),
+            }));
+            self.saved = true;
+        }
+    }
+
+    fn show_chat(
+        &mut self,
+        ui: &mut Ui,
+        chat: &ChatView,
+        document: bool,
+        l: &dyn Localize,
+        actions: &mut Vec<Action>,
+    ) {
+        let m = tokens(ui).metrics;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(SETTINGS.text(l)).clicked() {
+                self.settings = Some((chat.address.clone(), chat.model.clone()));
+            }
+            let clear = egui::Button::new(CLEAR.text(l));
+            if ui.add_enabled(!chat.turns.is_empty(), clear).clicked() {
+                actions.push(Action::Automation(AutomationRequest::ClearChat));
+            }
+        });
+        // The message and what is below it stay in place under the conversation.
+        egui::Panel::bottom("arc-app-assistant-message")
+            .show_separator_line(false)
+            .show(ui, |ui| self.show_message(ui, chat, document, l, actions));
+        egui::ScrollArea::vertical()
+            .id_salt("arc-app-assistant-chat")
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if chat.turns.is_empty() {
+                    controls::empty_state(ui, &START.text(l), START_HINT.text(l));
+                }
+                for turn in chat.turns.iter() {
+                    show_turn(ui, turn, l);
+                    ui.add_space(m.spacing);
+                }
+                if chat.busy {
+                    ui.weak(WORKING.text(l));
+                }
+            });
+        // The area moves to a new end in the frame after it.
+        if std::mem::replace(&mut self.shown, chat.turns.len()) != chat.turns.len() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn show_message(
+        &mut self,
+        ui: &mut Ui,
+        chat: &ChatView,
+        document: bool,
+        l: &dyn Localize,
+        actions: &mut Vec<Action>,
+    ) {
+        let label = MESSAGE.text(l);
+        let id = ui.make_persistent_id("arc-app-assistant-text");
+        // Enter sends; Shift+Enter starts a new line.
+        let ready = document && !chat.busy && !self.message.trim().is_empty();
+        let enter = ready
+            && ui.memory(|memory| memory.has_focus(id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let edit = egui::TextEdit::multiline(&mut self.message)
+            .id(id)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .char_limit(MAX_MESSAGE)
+            .hint_text(&label);
+        let name = ui.add_enabled(document, edit);
+        name.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::MultilineTextInput, document, &label)
+        });
+        let to = [("address", Value::from(chat.address.as_str()))];
+        ui.add(
+            egui::Label::new(egui::RichText::new(resolve(l, SCOPE.message_id, &to)).weak()).wrap(),
+        );
+        if chat.busy {
+            if ui.button(STOP.text(l)).clicked() {
+                actions.push(Action::Automation(AutomationRequest::StopModel));
+            }
+            return;
+        }
+        let send = ui.add_enabled(ready, controls::primary_button(SEND.text(l)));
+        if send.clicked() || enter {
+            let text = std::mem::take(&mut self.message).trim().to_owned();
+            actions.push(Action::Automation(AutomationRequest::Send(text)));
+        }
+    }
+}
+
+fn show_turn(ui: &mut Ui, turn: &Turn, l: &dyn Localize) {
+    let said = |ui: &mut Ui, who: Message, text: &str| {
+        ui.label(fonts::title(who.text(l)));
+        ui.add(egui::Label::new(text).wrap().selectable(true));
+    };
+    match turn {
+        Turn::User(text) => said(ui, YOU, text),
+        Turn::Model(text) => said(ui, NAME_LABEL, text),
+        Turn::Tool { name, failed } => {
+            let message = if *failed { NOT_USED } else { USED };
+            let name = [("name", Value::from(name.as_str()))];
+            ui.weak(resolve(l, message.message_id, &name));
+        }
+        Turn::Failed {
+            message_id,
+            arguments,
+        } => {
+            let arguments: Vec<_> = arguments.iter().map(|(k, v)| (*k, v.clone())).collect();
+            let text = resolve(l, message_id, &arguments);
+            let color = tokens(ui).colors.error;
+            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+        }
+    }
+}
+
+/// The programs that may work on the open document.
+fn show_external(ui: &mut Ui, view: &AutomationView, l: &dyn Localize, actions: &mut Vec<Action>) {
+    egui::ScrollArea::vertical()
+        .id_salt("arc-app-assistant")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if let Some(code) = &view.failure {
+                let code = [("code", Value::from(code.as_str()))];
+                let text = resolve(l, FAILED.message_id, &code);
+                ui.colored_label(tokens(ui).colors.error, text);
+            }
+            for client in &view.clients {
+                show_client(ui, client, view, l, actions);
+            }
+            if view.clients.iter().any(|c| c.label == ASSISTANT) {
+                return;
+            }
+            if view.clients.is_empty() {
+                controls::empty_state(ui, &NONE.text(l), NONE_HINT.text(l));
+            }
+            ui.vertical_centered(|ui| {
+                ui.add_space(tokens(ui).metrics.margin);
+                if ui.add(controls::primary_button(ALLOW.text(l))).clicked() {
+                    actions.push(Action::Automation(AutomationRequest::AllowAssistant));
+                }
+            });
+        });
 }
 
 fn show_client(

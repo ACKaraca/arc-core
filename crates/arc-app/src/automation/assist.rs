@@ -7,6 +7,8 @@
 //! The requests follow the chat completions form (`messages`, `tools`, `tool_calls`), which local
 //! model runtimes and hosted providers serve. How a request reaches the model is the [`Model`]'s.
 
+use std::collections::BTreeMap;
+
 use arc_base::{Cancel, Error, Result};
 use arc_command::Server;
 use arc_command::protocol::McpConfig;
@@ -45,7 +47,7 @@ pub trait Model: Send + Sync {
 }
 
 /// Something that happened in a conversation, to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Turn {
     /// The user wrote this.
     User(String),
@@ -58,8 +60,13 @@ pub enum Turn {
         /// Whether it was refused or declined, or failed.
         failed: bool,
     },
-    /// The conversation stopped with the error of this code; the user can go on with a new message.
-    Failed(String),
+    /// The conversation stopped with an error; the user can go on with a new message.
+    Failed {
+        /// The message of the error.
+        message_id: &'static str,
+        /// The arguments of the message.
+        arguments: BTreeMap<&'static str, arc_base::error::Value>,
+    },
 }
 
 /// The messages of a conversation as they are sent.
@@ -251,7 +258,7 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
     use arc_command::protocol::{Approver, NoLog, ProposedChange};
