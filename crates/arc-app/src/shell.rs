@@ -2526,9 +2526,18 @@ impl Shell {
             }
         }
         // What an action changed shows in the next frame, which nothing else would ask for.
-        let acted = !actions.is_empty();
+        let mut acted = !actions.is_empty();
         for action in actions {
             self.act(app, action, &mut requests);
+        }
+        if self.controlled(app) {
+            match self.with_controller(app, &mut requests, |c, cx| c.advance(cx)) {
+                Ok(more) => acted |= more,
+                Err(e) => {
+                    self.report(app, e);
+                    acted = true;
+                }
+            }
         }
         self.pump(app, None);
         self.note_prompt(app);
@@ -2975,6 +2984,17 @@ impl Shell {
         line: LineAction,
         requests: &mut Vec<Request>,
     ) -> Result<()> {
+        self.with_controller(app, requests, |controller, cx| controller.line(cx, line))
+    }
+
+    /// Calls the active tab's controller, then carries out what it asked for. Without a controller
+    /// nothing is called.
+    fn with_controller<T: Default>(
+        &mut self,
+        app: &mut Application,
+        requests: &mut Vec<Request>,
+        call: impl FnOnce(&mut dyn Interaction, &InteractionContext<'_>) -> Result<T>,
+    ) -> Result<T> {
         let tab = app
             .active()
             .ok_or_else(|| Error::new(crate::codes::DOCUMENT_UNKNOWN))?;
@@ -2991,8 +3011,8 @@ impl Shell {
             &self.language,
         );
         let result = match view.interaction.as_deref_mut() {
-            Some(controller) => controller.line(&cx, line),
-            None => Ok(()),
+            Some(controller) => call(controller, &cx),
+            None => Ok(T::default()),
         };
         let (asked, ran, settings) = (cx.take_asked(), cx.take_ran(), cx.take_settings());
         let panels = cx.take_panels();
