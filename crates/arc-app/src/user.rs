@@ -1,4 +1,7 @@
-//! The name of the operating system user, for the owner of an edit lock.
+//! The operating system user: their name, for the owner of an edit lock, and the folder an
+//! application keeps their data in.
+
+use std::path::PathBuf;
 
 /// The user name from `USER`, `LOGNAME` or `USERNAME`, else (on Unix) the password database entry
 /// of the user id that owns this process. `None` when neither names the user; a lock then shows
@@ -9,6 +12,30 @@ pub fn system_user_name() -> Option<String> {
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
         .or_else(passwd_name)
+}
+
+/// The per-user data directory of `app`: the environment variable `variable` when it is set, else
+/// the platform's application data directory with `app` appended. An application and its
+/// command-line program call it with the same names, so they work on the same folder.
+#[must_use]
+pub fn data_dir(app: &str, variable: &str) -> PathBuf {
+    let folder = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(dir) = folder(variable) {
+        return dir;
+    }
+    let home = || folder("HOME").unwrap_or_else(|| PathBuf::from("."));
+    let base = if cfg!(target_os = "windows") {
+        folder("APPDATA").unwrap_or_else(|| PathBuf::from("."))
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support")
+    } else {
+        folder("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))
+    };
+    base.join(app)
 }
 
 #[cfg(unix)]

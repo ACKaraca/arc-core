@@ -105,6 +105,11 @@ pub(super) fn remove_endpoint(endpoint: &Path) {
 /// itself, which the serving loop drops at once.
 pub(super) type Held = ();
 
+/// Connects to the socket at `endpoint` as a client.
+pub(super) fn connect(endpoint: &Path) -> io::Result<Stream> {
+    UnixStream::connect(endpoint)
+}
+
 /// Connects to the socket at `endpoint` only to end its `accept`.
 pub(super) fn wake(endpoint: &Path) -> Held {
     let _ = UnixStream::connect(endpoint);

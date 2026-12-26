@@ -304,7 +304,7 @@ pub fn carry_out(
             Ok(Done::Asking)
         }
         Request::AskClose(tab) => close(shell, app, dialogs, *tab).map(Done::Closed),
-        Request::FullScreen => Ok(Done::Cancelled),
+        Request::FullScreen | Request::Automation(_) => Ok(Done::Cancelled),
         Request::Quit => {
             while let Some(tab) = app.tabs().first().map(crate::application::Tab::id) {
                 if !dialogs.can_ask() && app.tab(tab)?.is_dirty() {

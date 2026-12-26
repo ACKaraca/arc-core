@@ -10,6 +10,7 @@ shell-panel-diagnostics = Tanılama
 shell-panel-settings = Ayarlar
 shell-title = Arc Kabuğu
 shell-panel-log = Günlük
+shell-panel-assistant = Asistan
 shell-tab-home = Giriş
 shell-group-file = Dosya
 shell-file-new = Yeni

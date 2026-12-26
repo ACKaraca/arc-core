@@ -14,11 +14,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use arc_base::{Error, ObjectId};
 use arc_doc::events::CommittedEvent;
-use arc_doc::{Document, Event, Snapshot, Subscription};
+use arc_doc::{Event, Snapshot, Subscription};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::encode::Summary;
+use super::live::Held;
 use super::{Answer, Failure, Server, decode, invalid_params, limit, text};
 use crate::context::Session;
 use crate::error::codes;
@@ -351,12 +352,14 @@ impl Hub {
         {
             return Err(invalid_params(method, "events"));
         }
-        let documents: Vec<(&String, &Document)> = match &p.document {
-            Some(id) => {
-                server.document(id)?;
-                server.documents.get_key_value(id).into_iter().collect()
-            }
-            None => server.documents.iter().collect(),
+        let documents: Vec<(String, Held<'_>)> = match &p.document {
+            Some(id) => vec![(id.clone(), server.document(id)?)],
+            None => server
+                .documents
+                .ids()
+                .into_iter()
+                .filter_map(|id| server.document(&id).ok().map(|document| (id, document)))
+                .collect(),
         };
         for event in &p.events {
             match event.as_str() {

@@ -36,6 +36,7 @@ use crate::error::codes;
 use crate::protocol::{LogLevel, Server, response};
 use crate::spec::Permission;
 
+mod client;
 #[cfg(unix)]
 mod unix;
 #[cfg(not(any(unix, windows)))]
@@ -50,6 +51,7 @@ use self::unsupported as transport;
 #[cfg(windows)]
 use self::windows as transport;
 
+pub use client::SocketClient;
 #[cfg(windows)]
 pub use windows::pipe_path;
 

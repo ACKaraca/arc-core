@@ -1,6 +1,6 @@
 //! The run directory: the private folder that holds the single-instance channel and the
-//! automation socket. [`choose`] picks it from candidates the caller has read; it reads no
-//! environment variable itself.
+//! automation socket. [`choose`] picks it from candidates the caller has read; [`of_process`] reads
+//! them from the environment.
 //!
 //! On Unix the candidates are tried in this order:
 //!
@@ -42,6 +42,40 @@ pub struct RunInputs<'a> {
     pub temp_dir: &'a Path,
     /// Socket paths relative to the run directory. Each one must fit the platform limit.
     pub sockets: &'a [&'a str],
+}
+
+/// The sockets the shell puts in the run directory.
+const SOCKETS: [&str; 2] = ["instance/instance.sock", "automation/automation.sock"];
+
+/// The run directory of application `app` with the data directory `data_dir`, chosen from the
+/// environment of this process. The application and its command-line program both call it, so the
+/// second finds the socket of the first.
+///
+/// # Errors
+/// As [`choose`].
+pub fn of_process(app: &str, data_dir: &Path) -> Result<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    choose(&RunInputs {
+        app,
+        runtime_dir: runtime.as_deref(),
+        data_dir,
+        temp_dir: &std::env::temp_dir(),
+        sockets: &SOCKETS,
+    })
+}
+
+/// The configuration of the automation socket in the run directory `run`, for a program that
+/// connects to it.
+#[must_use]
+pub fn automation_socket(run: &Path) -> arc_command::protocol::SocketConfig {
+    arc_command::protocol::SocketConfig {
+        enabled: true,
+        directory: run.join("automation"),
+        name: crate::automation::SOCKET_NAME.to_owned(),
+        handshake_timeout: arc_command::protocol::HANDSHAKE_TIMEOUT,
+    }
 }
 
 /// Refuses a socket path longer than [`SOCKET_PATH_LIMIT`] bytes. The path is not reported: it
@@ -177,9 +211,6 @@ mod tests {
 
     use super::*;
     use crate::testutil::padded;
-
-    /// The socket paths of the application, relative to the run directory.
-    const SOCKETS: [&str; 2] = ["instance/instance.sock", "automation/automation.sock"];
 
     /// A fresh folder with a short name, so that the socket paths below it fit on every platform.
     fn base(tag: char) -> PathBuf {

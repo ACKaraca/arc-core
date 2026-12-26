@@ -399,6 +399,12 @@ pub mod codes {
         category: Category::PermissionDenied,
         message_id: "cmd-socket-disabled",
     };
+    /// The person at the application declined a client's change.
+    pub const CHANGE_DECLINED: ErrorCode = ErrorCode {
+        code: "cmd.change.declined",
+        category: Category::PermissionDenied,
+        message_id: "cmd-change-declined",
+    };
     /// A connection to the local socket did not present the session token.
     pub const SOCKET_UNAUTHORIZED: ErrorCode = ErrorCode {
         code: "cmd.socket.unauthorized",
@@ -550,6 +556,7 @@ pub mod codes {
         MACRO_VERSION_UNSUPPORTED,
         MACRO_LIMIT_EXCEEDED,
         SOCKET_DISABLED,
+        CHANGE_DECLINED,
         SOCKET_UNAUTHORIZED,
         SOCKET_UNSUPPORTED,
         SOCKET_DIRECTORY,

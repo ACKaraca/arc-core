@@ -121,7 +121,7 @@ pub struct Tab {
     /// The product's own format the document was opened with, and saves through; `None` for a
     /// package document. A native document has no edit lock and no recovery journal.
     format: Option<Arc<NativeFormat>>,
-    document: Document,
+    document: Arc<Document>,
     journal: Option<Arc<RecoveryJournal>>,
     /// The revision of the saved state; `None` when the state was never saved (a recovered
     /// document), which is always dirty.
@@ -173,6 +173,12 @@ impl Tab {
     /// The document, with its own undo history.
     #[must_use]
     pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The document, to share with a thread that serves it to other programs.
+    #[cfg(feature = "window")]
+    pub(crate) fn shared_document(&self) -> &Arc<Document> {
         &self.document
     }
 
@@ -619,7 +625,7 @@ impl Application {
             path: None,
             package: None,
             format: None,
-            document,
+            document: Arc::new(document),
             journal,
             saved_revision: Some(revision),
             saved_position: Some(position),
@@ -688,7 +694,7 @@ impl Application {
             path: Some(path.to_path_buf()),
             package: Some(package),
             format: None,
-            document,
+            document: Arc::new(document),
             journal,
             saved_revision: Some(revision),
             saved_position: Some(position),
@@ -712,7 +718,7 @@ impl Application {
             path: Some(path.to_path_buf()),
             package: None,
             format: Some(format),
-            document,
+            document: Arc::new(document),
             journal: None,
             saved_revision: Some(revision),
             saved_position: Some(position),
@@ -1109,7 +1115,7 @@ impl Application {
             path: package.as_ref().map(|p| p.path().to_path_buf()),
             package,
             format: None,
-            document: recovered.document,
+            document: Arc::new(recovered.document),
             journal: Some(recovered.journal),
             saved_revision: None,
             saved_position: None,

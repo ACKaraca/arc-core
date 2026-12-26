@@ -14,7 +14,7 @@ use arc_app::application::{AppConfig, Application};
 use arc_app::locale::Localizer;
 use arc_app::managed;
 use arc_app::recent::RecentFiles;
-use arc_app::run_dir::{self, RunInputs};
+use arc_app::run_dir;
 use arc_app::shell::UserFiles;
 use arc_app::shell::event_loop::{self, Startup};
 use arc_app::shell::start_log::StartLog;
@@ -73,25 +73,7 @@ fn env(names: &[&str], fallback: &str) -> String {
 /// The per-user data directory: `ARC_SHELL_DATA`, else the platform's application data
 /// directory with `arc-shell` appended.
 fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("ARC_SHELL_DATA")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir);
-    }
-    let base = if cfg!(target_os = "windows") {
-        PathBuf::from(env(&["APPDATA"], "."))
-    } else if cfg!(target_os = "macos") {
-        PathBuf::from(env(&["HOME"], ".")).join("Library/Application Support")
-    } else {
-        std::env::var("XDG_DATA_HOME")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .map_or_else(
-                || PathBuf::from(env(&["HOME"], ".")).join(".local/share"),
-                PathBuf::from,
-            )
-    };
-    base.join("arc-shell")
+    arc_app::user::data_dir("arc-shell", "ARC_SHELL_DATA")
 }
 
 /// The administrator's settings file. It is read from a fixed system location only: a path from
@@ -117,20 +99,9 @@ fn report(error: &Error, localizer: &Localizer) {
 }
 
 /// The run directory of the sockets (see `arc_app::run_dir`), or `None` after the reason has been
-/// reported. The environment is read here and passed in.
+/// reported.
 fn run_directory(data: &Path, localizer: &Localizer) -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    let temp = std::env::temp_dir();
-    let chosen = run_dir::choose(&RunInputs {
-        app: "arc-shell",
-        runtime_dir: runtime.as_deref(),
-        data_dir: data,
-        temp_dir: &temp,
-        sockets: &["instance/instance.sock", "automation/automation.sock"],
-    });
-    match chosen {
+    match run_dir::of_process("arc-shell", data) {
         Ok(run) => Some(run),
         Err(e) => {
             report(&e, localizer);

@@ -8,8 +8,9 @@ use std::sync::Arc;
 use arc_app::product::{Entry, Extractor, FileType, Product, ProductBuilder};
 use arc_app::render::SnapshotRenderer;
 use arc_app::shell::{
-    self, ButtonSize, CommandGroup, CommandLinePanel, CommandTab, DiagnosticsPanelView, LogPanel,
-    OutlinerPanel, PropertiesPanel, SettingsPanel, ShellConfig, ToolItem, ViewportPanel,
+    self, AssistantPanel, ButtonSize, CommandGroup, CommandLinePanel, CommandTab,
+    DiagnosticsPanelView, LogPanel, OutlinerPanel, PropertiesPanel, SettingsPanel, ShellConfig,
+    ToolItem, ViewportPanel,
 };
 use arc_base::math::Point3;
 use arc_base::{Cancel, Color, Error, Result};
@@ -34,6 +35,8 @@ pub const DIAGNOSTICS: &str = "shell.diagnostics";
 pub const SETTINGS: &str = "shell.settings";
 /// The log viewer.
 pub const LOG: &str = "shell.log";
+/// The assistant panel's identifier.
+pub const ASSISTANT: &str = "shell.assistant";
 
 /// The command the property grid's edits name.
 pub const EDIT_COMMAND: &str = "shell.object.set_field";
@@ -183,6 +186,13 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
             },
             || shell::panel(LogPanel),
         ),
+        entry(
+            ASSISTANT,
+            Message {
+                message_id: "shell-panel-assistant",
+            },
+            || shell::panel(AssistantPanel),
+        ),
     ];
     for p in panels {
         builder.panel(p)?;
@@ -231,7 +241,7 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         axis: Axis::Vertical,
         fraction: 0.75,
         first: Box::new(top),
-        second: Box::new(tabs(&[COMMAND_LINE, DIAGNOSTICS, SETTINGS, LOG])),
+        second: Box::new(tabs(&[COMMAND_LINE, DIAGNOSTICS, SETTINGS, LOG, ASSISTANT])),
     };
     let binding = |keys: &str, command: &str| Binding {
         keys: keys.into(),

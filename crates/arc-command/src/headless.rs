@@ -25,7 +25,10 @@ use serde_json::{Map, Value, json};
 use crate::context::{Clock, Session};
 use crate::error::codes;
 use crate::macros::{self, MacroStep, Recorder, parse_macro};
-use crate::protocol::{Log, LogLevel, McpConfig, Server, ServerConfig, ViewRenderer, errors};
+use crate::protocol::{
+    ACTIVE_DOCUMENT, Log, LogLevel, McpConfig, Server, ServerConfig, SocketClient, SocketConfig,
+    ViewRenderer, errors,
+};
 use crate::registry::Registry;
 use crate::roots::Roots;
 use crate::schema::parse_params;
@@ -155,7 +158,11 @@ usage: <product>-cli <subcommand> [flags]
   validate <file>                               check a package
   serve --stdio [<file>...] [--save] [--create] [--record M]
                                                 serve the automation protocol on stdin/stdout
-  mcp [<file>] [--save] [--create] [--record M] serve the Model Context Protocol on stdin/stdout
+  mcp [<file>] [--save] [--create] [--record M] [--all-tools]
+                                                serve the Model Context Protocol on stdin/stdout,
+                                                with one tool per command with --all-tools
+  mcp --attach [--all-tools]                    the same on the active document of the running
+                                                application, which must allow automation
   help                                          this text
 flags: --seed N (run, play, batch, serve, mcp), --read-root <dir>, --write-root <dir>
        (repeatable), --allow-edit, --allow-network,
@@ -192,6 +199,8 @@ struct Options {
     create: bool,
     check: bool,
     stdio: bool,
+    attach: bool,
+    all_tools: bool,
     macro_path: Option<PathBuf>,
     record: Option<PathBuf>,
     read_roots: Vec<PathBuf>,
@@ -273,6 +282,49 @@ pub fn run_with_setup<R, W, E>(
     setup: Option<&DocumentSetup>,
     stdin: R,
     stdout: W,
+    stderr: E,
+) -> Exit
+where
+    R: BufRead,
+    W: Write + Send,
+    E: Write + Send,
+{
+    let host = Host {
+        renderer,
+        setup,
+        ..Host::default()
+    };
+    run_hosted(args, product, &host, stdin, stdout, stderr)
+}
+
+/// What a product gives the runner beyond its commands. The default has none of it.
+#[derive(Default)]
+pub struct Host<'a> {
+    /// Answers `view.render` and the MCP `render_view` tool.
+    pub renderer: Option<&'a dyn ViewRenderer>,
+    /// Called for every document the runner opens or creates.
+    pub setup: Option<&'a DocumentSetup>,
+    /// The texts of message identifiers, for the descriptions of the MCP tools and commands.
+    pub messages: BTreeMap<String, String>,
+    /// The automation socket of the product's application, for `mcp --attach`.
+    pub application: Option<SocketConfig>,
+}
+
+impl std::fmt::Debug for Host<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host")
+            .field("application", &self.application)
+            .finish_non_exhaustive()
+    }
+}
+
+/// [`run`] with everything a product may add.
+pub fn run_hosted<R, W, E>(
+    args: impl IntoIterator<Item = OsString>,
+    product: &Product,
+    host: &Host<'_>,
+    stdin: R,
+    stdout: W,
     mut stderr: E,
 ) -> Exit
 where
@@ -282,7 +334,7 @@ where
 {
     let args: Vec<OsString> = args.into_iter().collect();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        execute(args, product, renderer, setup, stdin, stdout, &mut stderr)
+        execute(args, product, host, stdin, stdout, &mut stderr)
     }));
     let failure = match outcome {
         Ok(Ok(exit)) => return exit,
@@ -321,6 +373,8 @@ fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
         create: false,
         check: false,
         stdio: false,
+        attach: false,
+        all_tools: false,
         macro_path: None,
         record: None,
         read_roots: Vec::new(),
@@ -419,38 +473,46 @@ fn flag_into(
             if has_value {
                 return Err(usage(format!("unexpected_value:{name}")));
             }
-            match name {
-                "--allow-edit" => {
-                    o.allow.insert(Permission::Edit);
-                }
-                "--allow-network" => {
-                    o.allow.insert(Permission::Network);
-                }
-                "--allow-process" => {
-                    o.allow.insert(Permission::Process);
-                }
-                "--json" => {}
-                "--save" => {
-                    allowed(&[Sub::Run, Sub::Serve, Sub::Mcp, Sub::Play, Sub::Batch])?;
-                    o.save = true;
-                }
-                "--create" => {
-                    allowed(&[Sub::Run, Sub::Serve, Sub::Mcp, Sub::Play, Sub::Batch])?;
-                    o.create = true;
-                }
-                "--check" => {
-                    allowed(&[Sub::Inspect])?;
-                    o.check = true;
-                }
-                "--stdio" => {
-                    allowed(&[Sub::Serve])?;
-                    o.stdio = true;
-                }
-                "--help" => o.sub = Sub::Help,
-                _ => return Err(usage(format!("unknown_flag:{name}"))),
-            }
+            switch_into(o, name, allowed)?;
         }
     }
+    Ok(())
+}
+
+/// Applies the flag `name`, which takes no value, to `o`. `allowed` refuses a flag that the
+/// subcommand does not take.
+fn switch_into(
+    o: &mut Options,
+    name: &str,
+    allowed: impl Fn(&[Sub]) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let edits = [Sub::Run, Sub::Serve, Sub::Mcp, Sub::Play, Sub::Batch];
+    let permission = match name {
+        "--allow-edit" => Some(Permission::Edit),
+        "--allow-network" => Some(Permission::Network),
+        "--allow-process" => Some(Permission::Process),
+        _ => None,
+    };
+    if let Some(permission) = permission {
+        o.allow.insert(permission);
+        return Ok(());
+    }
+    let (subs, switch): (&[Sub], _) = match name {
+        "--json" => return Ok(()),
+        "--help" => {
+            o.sub = Sub::Help;
+            return Ok(());
+        }
+        "--save" => (&edits, &mut o.save),
+        "--create" => (&edits, &mut o.create),
+        "--check" => (&[Sub::Inspect], &mut o.check),
+        "--stdio" => (&[Sub::Serve], &mut o.stdio),
+        "--attach" => (&[Sub::Mcp], &mut o.attach),
+        "--all-tools" => (&[Sub::Mcp], &mut o.all_tools),
+        _ => return Err(usage(format!("unknown_flag:{name}"))),
+    };
+    allowed(subs)?;
+    *switch = true;
     Ok(())
 }
 
@@ -480,6 +542,18 @@ fn check_arity(o: &Options) -> Result<(), Failure> {
     if matches!(o.sub, Sub::Play | Sub::Batch) && o.macro_path.is_none() {
         return Err(usage("missing_flag:--macro"));
     }
+    // The document, its file and the permissions are those of the running application.
+    if o.attach
+        && (count > 0
+            || o.save
+            || o.create
+            || o.record.is_some()
+            || !o.allow.is_empty()
+            || !o.read_roots.is_empty()
+            || !o.write_roots.is_empty())
+    {
+        return Err(usage("attach_arguments"));
+    }
     // A macro names no document, so a recording covers one.
     if o.record.is_some() && count > 1 {
         return Err(usage("record_documents"));
@@ -507,8 +581,7 @@ impl<E: Write + Send> Log for StderrLog<E> {
 fn execute<R, W, E>(
     args: Vec<OsString>,
     product: &Product,
-    renderer: Option<&dyn ViewRenderer>,
-    setup: Option<&DocumentSetup>,
+    host: &Host<'_>,
     stdin: R,
     mut stdout: W,
     stderr: &mut E,
@@ -526,7 +599,7 @@ where
     let limits = Limits::DEFAULT;
     let config = config(&o, product)?;
     if o.sub == Sub::Batch {
-        return batch(&o, product, &config, setup, &limits, &mut stdout);
+        return batch(&o, product, &config, host.setup, &limits, &mut stdout);
     }
     // The recording's path is checked before anything runs; the file is written at the end.
     if let Some(path) = o.record.as_deref() {
@@ -539,8 +612,7 @@ where
         &o,
         product,
         config,
-        renderer,
-        setup,
+        host,
         &limits,
         stdin,
         &mut stdout,
@@ -559,8 +631,7 @@ fn run_session<R, W, E>(
     o: &Options,
     product: &Product,
     config: ServerConfig,
-    renderer: Option<&dyn ViewRenderer>,
-    setup: Option<&DocumentSetup>,
+    host: &Host<'_>,
     limits: &Limits,
     stdin: R,
     stdout: &mut W,
@@ -586,7 +657,7 @@ where
                 .ok_or_else(|| usage("document_name"))?
                 .to_owned();
             let (package, document) =
-                open(product, &config.roots, path, o, setup, limits, created)?;
+                open(product, &config.roots, path, o, host.setup, limits, created)?;
             if documents.insert(key, document).is_some() {
                 return Err(usage("duplicate_document_name"));
             }
@@ -597,7 +668,7 @@ where
     let roots = config.roots.clone();
     let recording = record.is_some().then_some(&recorder);
     let server = Server::new(&product.registry, &documents, config, &log);
-    let server = attached(server, recording, renderer);
+    let server = attached(server, recording, host.renderer);
     let call = |method: &str, params: Value| server.call(method, params).map_err(failure);
     let name = || -> Result<String, Failure> {
         o.positional
@@ -651,8 +722,11 @@ where
         }
         Sub::Inspect | Sub::Validate => check(o.sub, o.check, file(), limits)?,
         Sub::Serve | Sub::Mcp | Sub::Batch | Sub::Help => {
-            serve_stdio(&server, o.sub == Sub::Mcp, &documents, stdin, stdout)
-                .map_err(io_failure)?;
+            if o.sub == Sub::Mcp {
+                serve_mcp(&server, o, host, &documents, stdin, stdout)?;
+            } else {
+                server.serve(stdin, stdout).map_err(io_failure)?;
+            }
             check_recording(record, &recorder)?;
             save_if(o.save, &mut packages, &documents, created)?;
             write_record(record, &roots, &recorder)?;
@@ -681,21 +755,38 @@ fn attached<'a>(
     }
 }
 
-/// Serves the automation protocol, or the Model Context Protocol on the first document, over
-/// the streams.
-fn serve_stdio<R: BufRead, W: Write + Send>(
+/// Serves the Model Context Protocol over the streams: on the first document, or with `--attach`
+/// on the active document of the running application.
+fn serve_mcp<R: BufRead, W: Write + Send>(
     server: &Server<'_>,
-    mcp: bool,
+    o: &Options,
+    host: &Host<'_>,
     documents: &BTreeMap<String, Document>,
     stdin: R,
     stdout: &mut W,
-) -> io::Result<()> {
-    if mcp {
-        let document = documents.keys().next().cloned().unwrap_or_default();
-        server.serve_mcp(&McpConfig::new(document), stdin, stdout)
+) -> Result<(), Failure> {
+    let document = if o.attach {
+        ACTIVE_DOCUMENT.to_owned()
     } else {
-        server.serve(stdin, stdout)
+        documents.keys().next().cloned().unwrap_or_default()
+    };
+    let config = McpConfig {
+        document,
+        messages: host.messages.clone(),
+        compact: !o.all_tools,
+    };
+    if !o.attach {
+        return server.serve_mcp(&config, stdin, stdout).map_err(io_failure);
     }
+    let application = host
+        .application
+        .clone()
+        .ok_or_else(|| Error::new(codes::SOCKET_UNSUPPORTED))?;
+    let client = SocketClient::new(application, "mcp", [Permission::Read, Permission::Edit]);
+    let call = |method: &str, params: Value| client.call(method, &params);
+    server
+        .serve_mcp_through(&call, &config, stdin, stdout)
+        .map_err(io_failure)
 }
 
 /// The protocol configuration of the flags: the ceiling is `read`, the classes of the

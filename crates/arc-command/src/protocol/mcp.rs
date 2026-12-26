@@ -37,6 +37,8 @@ pub const MCP_FIXED_TOOLS: &[&str] = &[
     "list_commands",
     "query_objects",
     "render_view",
+    "run_command",
+    "undo",
 ];
 
 /// What the endpoint serves.
@@ -47,6 +49,10 @@ pub struct McpConfig {
     /// Texts of message identifiers (command descriptions and labels), from the active
     /// catalog; an identifier without text is used as it is.
     pub messages: BTreeMap<String, String>,
+    /// Offers the fixed tools only: a client finds commands with `list_commands`, reads one with
+    /// `describe_command` and runs it with `run_command`. A product has a few hundred commands,
+    /// and a tool for each with its schema fills much of what a model can hold.
+    pub compact: bool,
 }
 
 impl McpConfig {
@@ -56,6 +62,7 @@ impl McpConfig {
         Self {
             document: document.into(),
             messages: BTreeMap::new(),
+            compact: false,
         }
     }
 }
@@ -75,7 +82,17 @@ fn object_schema(properties: &Value, required: &[&str]) -> Value {
     })
 }
 
+fn entry(name: &str, description: &str, schema: Value, read_only: bool) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": schema,
+        "annotations": {"readOnlyHint": read_only},
+    })
+}
+
 fn fixed_tools() -> Vec<Value> {
+    let tool = |name: &str, text: &str, schema: Value| entry(name, text, schema, true);
     let page = json!({
         "limit": {"type": "integer", "minimum": 1, "description": "The page size."},
         "cursor": {"type": "string", "description": "The nextCursor of the previous page."},
@@ -91,15 +108,7 @@ fn fixed_tools() -> Vec<Value> {
         }
         properties
     };
-    let tool = |name: &str, description: &str, schema: Value| {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": schema,
-            "annotations": {"readOnlyHint": true},
-        })
-    };
-    vec![
+    let mut tools = vec![
         tool(
             "describe_command",
             "Describes one command: its parameters, result and permission classes.",
@@ -129,8 +138,14 @@ fn fixed_tools() -> Vec<Value> {
         ),
         tool(
             "list_commands",
-            "Lists the commands of the product with their enabled state.",
-            object_schema(&json!({}), &[]),
+            "Lists the commands of the product with a short description. describe_command gives the parameters of one.",
+            object_schema(
+                &json!({"search": {
+                    "type": "string",
+                    "description": "Words that the identifier, label or description contains.",
+                }}),
+                &[],
+            ),
         ),
         tool(
             "query_objects",
@@ -160,6 +175,33 @@ fn fixed_tools() -> Vec<Value> {
                 &[],
             ),
         ),
+    ];
+    tools.extend(changing_tools());
+    tools
+}
+
+/// The fixed tools that change the document.
+fn changing_tools() -> [Value; 2] {
+    [
+        entry(
+            "run_command",
+            "Runs one command. A person at the application may have to approve a change first. With preview it only reports what would change.",
+            object_schema(
+                &json!({
+                    "command": {"type": "string", "description": "The identifier from list_commands."},
+                    "params": {"type": "object", "description": "The parameters, after describe_command."},
+                    "preview": {"type": "boolean"},
+                }),
+                &["command"],
+            ),
+            false,
+        ),
+        entry(
+            "undo",
+            "Undoes the last change of the document.",
+            object_schema(&json!({}), &[]),
+            false,
+        ),
     ]
 }
 
@@ -170,9 +212,14 @@ struct CallParams {
     arguments: Option<Value>,
 }
 
+/// Answers a method of the automation protocol, like [`Server::call`].
+type Call<'s> = dyn Fn(&str, Value) -> Result<Value, Value> + 's;
+
 /// One MCP session.
 struct Session<'s, 'a> {
     server: &'s Server<'a>,
+    /// Who answers the methods behind the tools.
+    call: &'s Call<'s>,
     config: &'s McpConfig,
     initialized: bool,
 }
@@ -190,6 +237,20 @@ impl Session<'_, '_> {
             .get(id)
             .cloned()
             .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// The description `command` of a command with the texts of its label and description.
+    fn with_texts(&self, mut command: Value) -> Value {
+        for key in ["label", "description"] {
+            if let Some(text) = command
+                .get(key)
+                .and_then(Value::as_str)
+                .map(|id| self.message(id))
+            {
+                command[key] = text.into();
+            }
+        }
+        command
     }
 
     /// Handles one line; the response to write, if any.
@@ -314,6 +375,9 @@ impl Session<'_, '_> {
     /// first in identifier order keeps it and the other is not offered.
     fn tools(&self) -> Vec<Value> {
         let mut tools = fixed_tools();
+        if self.config.compact {
+            return tools;
+        }
         let mut names: BTreeSet<String> = MCP_FIXED_TOOLS.iter().map(|n| (*n).to_owned()).collect();
         for spec in self
             .server
@@ -358,21 +422,31 @@ impl Session<'_, '_> {
         if call.name == "render_view" {
             return Ok(self.render_view(&arguments));
         }
-        let server = self.server;
         let outcome =
             match call.name.as_str() {
-                "list_commands" => server.call("command.list", with_document(Map::new())),
-                "describe_command" => server.call("command.describe", with_document(arguments)),
-                "query_objects" => server.call("query.objects", with_document(arguments)),
-                "get_diagnostics" => server.call("query.diagnostics", with_document(arguments)),
+                "list_commands" => self.list_commands(&arguments),
+                "run_command" => {
+                    let mut params = Map::new();
+                    for key in ["command", "params", "preview"] {
+                        if let Some(value) = arguments.get(key) {
+                            params.insert(key.into(), value.clone());
+                        }
+                    }
+                    (self.call)("command.run", with_document(params))
+                }
+                "undo" => (self.call)("history.undo", with_document(Map::new())),
+                "describe_command" => (self.call)("command.describe", with_document(arguments))
+                    .map(|command| self.with_texts(command)),
+                "query_objects" => (self.call)("query.objects", with_document(arguments)),
+                "get_diagnostics" => (self.call)("query.diagnostics", with_document(arguments)),
                 "get_object" => self.get_object(arguments),
                 name => {
-                    let Some(spec) = server.registry.iter().find(|s| {
+                    let Some(spec) = self.server.registry.iter().find(|s| {
                         s.exposure().contains(&Surface::Mcp) && tool_name(s.id()) == name
                     }) else {
                         return Err(invalid_params(METHOD, "tool"));
                     };
-                    server.call(
+                    (self.call)(
                         "command.run",
                         json!({"document": document, "command": spec.id(), "params": arguments}),
                     )
@@ -398,7 +472,7 @@ impl Session<'_, '_> {
                 params.insert(key.into(), value.clone());
             }
         }
-        match self.server.call("view.render", Value::Object(params)) {
+        match (self.call)("view.render", Value::Object(params)) {
             Ok(image) => json!({
                 "content": [
                     {"type": "image", "data": image["data"], "mimeType": image["mimeType"]},
@@ -412,6 +486,40 @@ impl Session<'_, '_> {
                 json!({"content": [{"type": "text", "text": value.to_string()}], "isError": true})
             }
         }
+    }
+
+    /// `list_commands`: `command.list` with what a client needs to choose a command. A search keeps
+    /// the commands that have every word of it.
+    fn list_commands(&self, arguments: &Map<String, Value>) -> Result<Value, Value> {
+        let search = arguments
+            .get("search")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        let words: Vec<&str> = search.split_whitespace().collect();
+        let list = (self.call)("command.list", json!({"document": self.config.document}))?;
+        let commands: Vec<Value> = list
+            .get("commands")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry["id"].as_str()?;
+                let label = self.message(entry["label"].as_str().unwrap_or_default());
+                let description = self.message(entry["description"].as_str().unwrap_or_default());
+                let text = format!("{id} {label} {description}").to_lowercase();
+                words.iter().all(|word| text.contains(word)).then(|| {
+                    json!({
+                        "id": id,
+                        "label": label,
+                        "description": description,
+                        "enabled": entry["enabled"],
+                        "permissions": entry["permissions"],
+                    })
+                })
+            })
+            .collect();
+        Ok(json!({"commands": commands}))
     }
 
     /// `get_object`: `query.objects` with one identifier, answering the object itself.
@@ -430,7 +538,7 @@ impl Session<'_, '_> {
         if let Some(fields) = arguments.get("fields") {
             params.insert("fields".into(), fields.clone());
         }
-        let found = self.server.call("query.objects", Value::Object(params))?;
+        let found = (self.call)("query.objects", Value::Object(params))?;
         match found
             .get("objects")
             .and_then(Value::as_array)
@@ -460,11 +568,34 @@ impl Server<'_> {
     pub fn serve_mcp<R: BufRead, W: Write>(
         &self,
         config: &McpConfig,
+        input: R,
+        output: W,
+    ) -> io::Result<()> {
+        self.serve_mcp_through(
+            &|method, params| self.call(method, params),
+            config,
+            input,
+            output,
+        )
+    }
+
+    /// [`serve_mcp`](Self::serve_mcp) with the methods behind the tools answered by `call`, such as
+    /// [`SocketClient::call`](super::SocketClient::call) on a running application. This server only
+    /// supplies the command registry, the limits and the log.
+    ///
+    /// # Errors
+    ///
+    /// A read or write error of the streams.
+    pub fn serve_mcp_through<R: BufRead, W: Write>(
+        &self,
+        call: &dyn Fn(&str, Value) -> Result<Value, Value>,
+        config: &McpConfig,
         mut input: R,
         mut output: W,
     ) -> io::Result<()> {
         let mut session = Session {
             server: self,
+            call,
             config,
             initialized: false,
         };

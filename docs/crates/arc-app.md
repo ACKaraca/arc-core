@@ -255,7 +255,9 @@ reports, Hub) are added in later parts behind settings that default to off.
 The single-instance channel and the automation socket live in a short run directory, because a
 Unix socket path holds at most 103 bytes (`SOCKET_PATH_LIMIT` of `arc-command`). `run_dir::choose`
 (Unix) picks it from the candidates that the caller reads (`RunInputs`); it reads no environment
-variable. The order, first match wins:
+variable. `run_dir::of_process` reads them from the environment of the process, and
+`run_dir::automation_socket` gives the socket's configuration there; an application and its
+command-line program both use them, so `mcp --attach` finds the window. The order, first match wins:
 
 1. `<runtime>/<app>`, when the runtime directory (`XDG_RUNTIME_DIR`) is set, absolute and not
    empty, and the folder is a directory that is not a symbolic link, owned by the current user, with
@@ -402,13 +404,25 @@ standard error. Windows uses the data directory.
   and `failure()` reports `app.automation.failed`. A failed `start` (for example `cmd.socket.directory`
   when the directory is not private) records its code as the failure and leaves no files. `sync`
   with the switch on starts again after either, since `start` joins the ended thread first.
-- The served documents: `sync` serves none, so document commands answer with an unknown-document
-  error until the shell publishes its open documents to the serving thread. `start` takes the
-  documents, which the tests use. Server-side log records go to `tracing` by event name only, never
-  by detail, since some details are client labels.
-- Not provided yet: the panel that shows the clients and connections in the window (the model is
-  readable; the window does not draw it), and grants from the window (the `grant` and `revoke`
-  methods exist, the editor does not call them).
+- The served document: `publish` serves a document as `active` (`ACTIVE_DOCUMENT`) and withdraws
+  it with `None`. The event loop publishes the document of the active tab, so a client works on what
+  the user sees; a request keeps the document it started with. The socket's threads change the
+  document without waking the window, so while the socket listens the event loop looks every 100 ms
+  for a new revision, connection or question and draws again when there is one. Server-side log
+  records go to `tracing` by event name only, never by detail, since some details are client labels.
+- Approval: every change of a client is previewed and waits in `Approvals` (the `Approver` of the
+  server) until the window answers: apply, decline, or apply this one and the next 50
+  (`UNASKED_RUN`) without a question. A run without questions ends when it is used up, when the
+  user ends it, and when a connection closes. A question ends when its client goes away. The
+  answered change is bound to the previewed revision, so a document changed in the meantime refuses
+  it and the client previews again. Each change is one undo step.
+- The window: `AssistantPanel` allows the client `Assistant` (which turns the switch on and grants
+  `read` and `edit`), lists the clients with their permissions and whether they are connected, and
+  removes a grant. It copies the connection settings of a Model Context Protocol client when
+  `<application>-cli` is beside the application. The question shows as a card over the panels that
+  takes neither the focus nor the pointer from the drawing: it names the document, the command, its
+  parameters and how many objects it creates, changes and deletes. Panels and the card only read
+  `AutomationView` and emit `AutomationRequest`s; the event loop carries them out.
 
 ### View rendering (CORE-CMD-026, feature `render`)
 
@@ -1109,7 +1123,7 @@ needs no window:
   factory of another type is reported with `app.product.invalid_id` and left out. The standard
   panels are `ViewportPanel`, `PropertiesPanel` (with the product's edit command),
   `OutlinerPanel` (every object, flat, labelled by its `name` text field or type and
-  identifier), `CommandLinePanel`, `DiagnosticsPanelView`, `SettingsPanel` and `LogPanel`.
+  identifier), `CommandLinePanel`, `DiagnosticsPanelView`, `SettingsPanel`, `LogPanel` and `AssistantPanel`.
   Extractors are product `Extractor`s whose factory returns an `arc_gpu` extractor
   (`shell::extractor`). An extractor sees the snapshot, so it may read other objects, but the shell
   extracts only the objects a commit changed: `ProductBuilder::extraction_dependents(f)` registers

@@ -71,6 +71,7 @@ cmd-macro-malformed = Line { $line } of the macro is not valid.
 cmd-macro-version-unsupported = The macro format version { $version } is not supported.
 cmd-macro-limit-exceeded = The macro exceeds a size or count limit.
 cmd-socket-disabled = Automation is not enabled.
+cmd-change-declined = The person at the application did not approve the change.
 cmd-socket-unauthorized = The connection was refused.
 cmd-socket-unsupported = Local automation connections are not available on this platform yet.
 cmd-socket-directory = The folder for the automation connection is not private to you.
