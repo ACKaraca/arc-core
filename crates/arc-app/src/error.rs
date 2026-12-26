@@ -215,6 +215,18 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "app-automation-client-invalid",
     };
+    /// The answer of the assistant's model is not a chat completion.
+    pub const ASSISTANT_ANSWER_INVALID: ErrorCode = ErrorCode {
+        code: "app.assistant.answer_invalid",
+        category: Category::CorruptData,
+        message_id: "app-assistant-answer-invalid",
+    };
+    /// The assistant's model asked for tools more often than a message allows.
+    pub const ASSISTANT_TOO_MANY_STEPS: ErrorCode = ErrorCode {
+        code: "app.assistant.too_many_steps",
+        category: Category::LimitExceeded,
+        message_id: "app-assistant-too-many-steps",
+    };
     /// A thumbnail is larger than the byte or pixel bound.
     pub const THUMBNAIL_TOO_LARGE: ErrorCode = ErrorCode {
         code: "app.thumbnail.too_large",
@@ -366,6 +378,8 @@ pub mod codes {
         INSTANCE_PATH_TOO_LONG,
         AUTOMATION_FAILED,
         AUTOMATION_CLIENT_INVALID,
+        ASSISTANT_ANSWER_INVALID,
+        ASSISTANT_TOO_MANY_STEPS,
         RECENT_NOT_FOUND,
         RECENT_TOO_MANY_PINNED,
         PRODUCT_INVALID_ID,

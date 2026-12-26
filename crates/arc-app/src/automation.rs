@@ -36,6 +36,7 @@ use arc_doc::Document;
 use toml::{Table, Value};
 
 mod approvals;
+pub mod assist;
 
 pub use approvals::{Answer, Approvals, Question, UNASKED_RUN};
 
