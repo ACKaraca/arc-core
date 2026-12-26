@@ -17,12 +17,13 @@ use arc_draft::types::{self, BLOCK_REF, ENTITIES, POINT, SPLINE};
 use arc_geom::encoding::GeomCodec;
 use arc_geom::{Curve2, Nurbs2, Polyline2};
 use arc_io_dxf::model::{
-    Arc, AttDef, Attrib, Circle, Dimension, Ellipse, EntityProps, Hatch, HatchBoundary, HatchEdge,
-    HatchLoop, HatchVertex, Insert, Line, LwPolyline, LwVertex, MText, PatternLine, Point, Ray,
-    Spline, Text,
+    Arc, AttDef, Attrib, Circle, Dimension, Ellipse, EntityParts, EntityProps, Hatch,
+    HatchBoundary, HatchEdge, HatchLoop, HatchVertex, Insert, Line, LwPolyline, LwVertex, MText,
+    PatternLine, Point, Ray, Spline, Text,
 };
 use arc_io_dxf::{Entity, EntityKind, Handle, PreservedRecord};
 
+use crate::arc_data::{ArcData, check};
 use crate::color::to_true;
 use crate::error::reasons;
 use crate::export::{Exporter, alpha_of, invalid, lineweight_code, note_what};
@@ -253,6 +254,7 @@ impl Exporter<'_> {
         let claimable = wanted.filter(|w| !self.taken.contains(&w.0));
         let handle = claimable.unwrap_or(fresh);
         let z = r.f64_or("elevation", 0.0);
+        let mut arc = ArcData::default();
         let kind = match key {
             POINT => point_of(r.get("position")).map(|p| {
                 EntityKind::Point(Point {
@@ -277,7 +279,17 @@ impl Exporter<'_> {
             }
             arc_draft::text::TEXT => Some(self.text(r, z)),
             arc_draft::text::RICH_TEXT => Some(self.rich_text(r, z)),
-            arc_draft::dimension::DIMENSION => self.dimension(r, z),
+            arc_draft::dimension::DIMENSION => self.dimension(r, z, object, &mut arc),
+            arc_draft::leader::MULTILEADER => {
+                let (kind, data) = self.multileader(r, z)?;
+                arc = data;
+                Some(kind)
+            }
+            arc_draft::table::TABLE => {
+                let (kind, data) = self.table_record(r, z, object)?;
+                arc = data;
+                Some(kind)
+            }
             arc_draft::hatch::HATCH => self.hatch(r, z, object)?,
             types::LINE
             | types::RAY
@@ -309,16 +321,31 @@ impl Exporter<'_> {
             None => {}
         }
         self.written.push((object, handle));
+        let head = arc_io_dxf::model::Head {
+            handle: Some(handle),
+            owner: Some(owner),
+            app_groups: Vec::new(),
+        };
+        let mut xdata = self.xdata_of(object);
+        xdata.extend(self.arc_xdata(&arc, key));
+        if let EntityKind::Preserved(record) = kind {
+            // A record of one of the types that arc-io-dxf has not: it gets here with its own groups only.
+            self.own_records.insert(handle.0);
+            let parts = EntityParts {
+                head,
+                props,
+                body: record.groups,
+                xdata,
+            };
+            let record = PreservedRecord::from_entity_parts(&record.kind, parts);
+            return Ok(Some(Entity::new(EntityKind::Preserved(record))));
+        }
         Ok(Some(Entity {
-            head: arc_io_dxf::model::Head {
-                handle: Some(handle),
-                owner: Some(owner),
-                app_groups: Vec::new(),
-            },
+            head,
             props,
             kind,
             extras: Vec::new(),
-            xdata: self.xdata_of(object),
+            xdata,
         }))
     }
 
@@ -455,7 +482,7 @@ impl Exporter<'_> {
 
     /// The position a text is written at and the factor of its sizes. The file has one size per
     /// text: an annotative one is written as its first representation shows it, which is reported.
-    fn text_rendition(&mut self, r: &Reader<'_>, kind: &str) -> (Point2, f64) {
+    pub(crate) fn text_rendition(&mut self, r: &Reader<'_>, kind: &str) -> (Point2, f64) {
         let at = point_of(r.get("position")).unwrap_or_else(Point2::origin);
         if !matches!(r.get("annotative"), Some(Value::Bool(true))) {
             return (at, 1.0);
@@ -564,7 +591,13 @@ impl Exporter<'_> {
         })
     }
 
-    fn dimension(&mut self, r: &Reader<'_>, z: f64) -> Option<EntityKind> {
+    fn dimension(
+        &mut self,
+        r: &Reader<'_>,
+        z: f64,
+        object: ObjectId,
+        arc: &mut ArcData,
+    ) -> Option<EntityKind> {
         let kind = DimensionKind::of(r.enum_code("kind")?)?;
         let points: Vec<DefinitionPoint> = match r.get("points") {
             Some(Value::List(items)) => items
@@ -610,6 +643,21 @@ impl Exporter<'_> {
             .text("text_override")
             .map(|t| t.replace("{}", "<>"))
             .filter(|t| !t.is_empty());
+        let name = match kind {
+            DimensionKind::ArcLength => Some("arc_length"),
+            DimensionKind::AngularArc => Some("angular_arc"),
+            _ => None,
+        };
+        if let Some(name) = name {
+            // The format has no published type for these: they are an angle whose text is the measured value.
+            let options = DisplayOptions::default();
+            let shown = arc_draft::dimension::shown_text(self.snapshot, object, &options).ok()?;
+            arc.push("dimension", format!("{name} {}", check(&shown)));
+            if let Some(own) = d.text.take() {
+                arc.push("text", own);
+            }
+            d.text = Some(shown);
+        }
         d.attachment = Some(5);
         Some(EntityKind::Dimension(d))
     }
@@ -959,7 +1007,7 @@ pub(crate) fn lw_polyline(p: &Polyline2) -> LwPolyline {
 }
 
 /// Escapes the characters that start formatting codes in multi-line text.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '\\' | '{' | '}') {
@@ -1100,7 +1148,7 @@ fn dimension_data(
             d.point15 = Some(p3(on, z));
             d.text_mid = p3(line, z);
         }
-        DimensionKind::AngularPoints => {
+        DimensionKind::AngularPoints | DimensionKind::AngularArc | DimensionKind::ArcLength => {
             d.kind = 5;
             d.point15 = Some(p3(at(0)?, z));
             d.point13 = Some(p3(at(1)?, z));
@@ -1128,7 +1176,6 @@ fn dimension_data(
             d.point14 = Some(p3(line, z));
             d.text_mid = p3(line, z);
         }
-        DimensionKind::AngularArc | DimensionKind::ArcLength => return None,
     }
     Some(d)
 }

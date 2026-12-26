@@ -57,6 +57,7 @@ fn the_plan_creates_definitions_before_the_entities_that_use_them() {
             Op::Layer(_) => "layer",
             Op::TextStyle(_) => "style",
             Op::DimStyle(_) => "dimstyle",
+            Op::LeaderStyle(_) | Op::TableStyle(_) => "annotation style",
             Op::Block(_) => "block",
             Op::Layout(_) => "layout",
             Op::Viewport { .. } => "viewport",
@@ -599,7 +600,10 @@ fn an_export_reads_back_in_every_version_without_structure_warnings() {
         "core.draft.rich_text.set",
         json!({"objects": [rich.to_string()], "paragraphs": [{"runs": [{"text": "bold", "bold": true}]}]}),
     );
-    env.create("core.draft.multileader.create", json!({"owner": owner, "leaders": [[[0.0, 0.0], [1.0, 1.0]]], "position": [2.0, 2.0], "text": "x"}));
+    env.create(
+        "core.draft.leader.create",
+        json!({"owner": owner, "points": [[0.0, 0.0], [1.0, 1.0]]}),
+    );
     for version in ["2000", "2004", "2007", "2010", "2013", "2018"] {
         let out = env.path(&format!("v{version}.dxf"));
         let result = env.run(
@@ -626,7 +630,7 @@ fn an_export_reads_back_in_every_version_without_structure_warnings() {
         );
         assert!(
             reasons.contains(&"draft.dxf.export_unmapped"),
-            "the multi-leader has no DXF counterpart"
+            "the plain leader has no DXF counterpart"
         );
         assert!(
             reasons.contains(&"draft.dxf.export_approximated"),

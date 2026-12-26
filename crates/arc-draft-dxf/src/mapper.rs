@@ -9,6 +9,8 @@ use arc_io_dxf::loss::{Argument, LossReport, Reason};
 use arc_io_dxf::model::{HeaderVariable, XData};
 use arc_io_dxf::{Drawing, Entity, EntityKind, Group, Handle, PreservedRecord, Value};
 
+use crate::annotation_styles::FileStyles;
+use crate::arc_data::ArcData;
 use crate::depth::too_deep;
 use crate::error::reasons;
 use crate::header;
@@ -16,8 +18,9 @@ use crate::images::FileImages;
 use crate::plan::{
     Appearance, BlockSpec, Container, DimStyleSpec, EntitySpec, FOREIGN_APPID, FOREIGN_CLASS,
     FOREIGN_DICTIONARY, FOREIGN_ENTITY, FOREIGN_HEADER, FOREIGN_OBJECT, ForeignSpec, ImportOptions,
-    LayerSpec, LayoutSpec, LinetypeSpec, MAX_FOREIGN_RECORDS, MAX_HEADER_VARIABLES, NamedSource,
-    Op, Plan, Shape, TextStyleSpec, ViewportSpec, encode_record,
+    LayerSpec, LayoutSpec, LeaderStyleSpec, LinetypeSpec, MAX_FOREIGN_RECORDS,
+    MAX_HEADER_VARIABLES, NamedSource, Op, Plan, Shape, TableStyleSpec, TextStyleSpec,
+    ViewportSpec, encode_record,
 };
 use crate::records;
 use crate::report::Reporter;
@@ -81,6 +84,9 @@ pub(crate) struct Mapper<'a> {
     pub(crate) text_styles: Defs<TextStyleSpec>,
     pub(crate) dim_styles: Defs<DimStyleSpec>,
     pub(crate) blocks: Defs<BlockSpec>,
+    pub(crate) leader_styles: Defs<LeaderStyleSpec>,
+    pub(crate) table_styles: Defs<TableStyleSpec>,
+    pub(crate) styles: FileStyles,
     pub(crate) style_by_handle: BTreeMap<u64, String>,
     pub(crate) layouts: Vec<LayoutSpec>,
     pub(crate) viewports: Vec<(Container, ViewportSpec)>,
@@ -146,6 +152,9 @@ impl<'a> Mapper<'a> {
             text_styles: Defs::default(),
             dim_styles: Defs::default(),
             blocks: Defs::default(),
+            leader_styles: Defs::default(),
+            table_styles: Defs::default(),
+            styles: FileStyles::of(d),
             style_by_handle: BTreeMap::new(),
             layouts: Vec::new(),
             viewports: Vec::new(),
@@ -178,10 +187,13 @@ impl<'a> Mapper<'a> {
         kind: &str,
         source: Option<Handle>,
     ) -> Vec<Group> {
-        if xdata.is_empty() {
+        // The export writes the values of Arc again from the object.
+        let kept = xdata.iter().filter(|x| x.app != crate::arc_data::APP);
+        let kept: Vec<XData> = kept.cloned().collect();
+        if kept.is_empty() {
             return Vec::new();
         }
-        let groups = records::xdata_groups(xdata);
+        let groups = records::xdata_groups(&kept);
         if !records::xdata_well_formed(&groups, false) {
             self.rep
                 .note(reasons::XDATA_OMITTED, kind, hex(source), &[]);
@@ -221,6 +233,7 @@ impl<'a> Mapper<'a> {
     pub(crate) fn run(&mut self) {
         self.setup_units();
         self.map_tables();
+        self.map_annotation_styles();
         self.map_blocks();
         self.map_model_space();
         self.map_layouts();
@@ -351,16 +364,49 @@ impl<'a> Mapper<'a> {
     /// Maps `e` and stores it in `container`; `f` scales its lengths.
     pub(crate) fn add_entity(&mut self, e: &Entity, container: &Container, f: f64) {
         if let EntityKind::Preserved(record) = &e.kind {
-            self.keep(record, FOREIGN_ENTITY, container);
+            if !self.add_annotation(record, container, f) {
+                self.keep(record, FOREIGN_ENTITY, container);
+            }
             return;
         }
         if let EntityKind::Insert(i) = &e.kind {
             self.add_insert(e, i, container, f);
             return;
         }
-        let Some(built) = self.map_shape(e, f) else {
-            return;
+        if let Some(built) = self.map_shape(e, f) {
+            self.add_built(e, built, container, f);
+        }
+    }
+
+    /// Maps a record of a type that only the drafting model types; whether it did.
+    fn add_annotation(&mut self, record: &PreservedRecord, container: &Container, f: f64) -> bool {
+        let leader = record.kind == crate::multileaders::RECORD;
+        if !leader && record.kind != crate::tables::RECORD {
+            return false;
+        }
+        let Some(mut parts) = record.entity_parts() else {
+            return false;
         };
+        let arc = ArcData::take(&mut parts.xdata);
+        let entity = Entity {
+            head: parts.head.clone(),
+            props: parts.props.clone(),
+            kind: EntityKind::Preserved(record.clone()),
+            extras: Vec::new(),
+            xdata: std::mem::take(&mut parts.xdata),
+        };
+        let built = if leader {
+            self.multileader(&entity, &parts, &arc, f)
+        } else {
+            self.table(&entity, &parts, &arc, f)
+        };
+        built.is_some_and(|built| {
+            self.add_built(&entity, built, container, f);
+            true
+        })
+    }
+
+    fn add_built(&mut self, e: &Entity, built: Built, container: &Container, f: f64) {
         let appearance = self.appearance(e, f, &built.z);
         if !finite(&built.shape, &appearance) {
             self.note(reasons::GEOMETRY_INVALID, e.kind.type_name(), e.source_id());
@@ -632,6 +678,8 @@ impl<'a> Mapper<'a> {
         ops.extend(self.layers.items.into_iter().map(Op::Layer));
         ops.extend(self.text_styles.items.into_iter().map(Op::TextStyle));
         ops.extend(self.dim_styles.items.into_iter().map(Op::DimStyle));
+        ops.extend(self.leader_styles.items.into_iter().map(Op::LeaderStyle));
+        ops.extend(self.table_styles.items.into_iter().map(Op::TableStyle));
         ops.extend(self.blocks.items.into_iter().map(Op::Block));
         let (mut in_blocks, in_space): (Vec<_>, Vec<_>) = self
             .entities
@@ -696,6 +744,12 @@ impl<'a> Mapper<'a> {
         }
         for style in &mut self.dim_styles.items {
             claim_source(&mut seen, rep, "DIMSTYLE", &mut style.source);
+        }
+        for style in &mut self.leader_styles.items {
+            claim_source(&mut seen, rep, "MLEADERSTYLE", &mut style.source);
+        }
+        for style in &mut self.table_styles.items {
+            claim_source(&mut seen, rep, "TABLESTYLE", &mut style.source);
         }
         for block in &mut self.blocks.items {
             claim_source(&mut seen, rep, "BLOCK_RECORD", &mut block.source);
@@ -780,6 +834,11 @@ pub(crate) fn finite(shape: &Shape, a: &Appearance) -> bool {
                 && [f.angle, f.shift, f.spacing].iter().all(|v| v.is_finite())
                 && f.dashes.iter().all(|v| v.is_finite())
         }),
+        Shape::MultiLeader(l) => {
+            p(&l.position) && l.block_scale.is_finite() && l.leaders.iter().flatten().all(p)
+        }
+        // Checked where it is read.
+        Shape::Table(t) => t.position.x.is_finite() && t.position.y.is_finite(),
         Shape::Insert(i) => {
             p(&i.position) && i.rotation.is_finite() && i.scale.iter().all(|v| v.is_finite())
         }

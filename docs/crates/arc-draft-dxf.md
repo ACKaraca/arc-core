@@ -237,10 +237,11 @@ the unit of the space as `$INSUNITS` and the unit of each block in its block rec
 | SPLINE | `core.draft.spline` | A NURBS curve of the control points, knots and weights; when those do not form a valid curve the fit points are interpolated; fit points are kept as data |
 | TEXT | `core.draft.text` | Percent codes `%%d`, `%%p`, `%%c` and `%%nnn` are replaced; underline and overline switches are dropped; the second alignment point is the position for non-default alignment; aligned and fit alignment are left-aligned and reported; width factor and oblique angle of the text are not kept |
 | MTEXT | `core.draft.rich_text` (plain paragraphs) | Formatting codes are removed (`\P` and `\N` start a paragraph, `\~` is a space, a stacked fraction keeps its slash); the removal is reported (`draft.dxf.text_formatting`) |
-| DIMENSION | `core.draft.dimension` | Rotated, aligned, two-line angular, three-point angular, radial, diameter and ordinate dimensions with their definition points, as non-associative dimensions (`draft.dxf.dimension_nonassociative`); the text `<>` stands for the measurement; the anonymous block of the file is not used |
+| DIMENSION | `core.draft.dimension` | Rotated, aligned, two-line angular, three-point angular, radial, diameter and ordinate dimensions with their definition points, as non-associative dimensions (`draft.dxf.dimension_nonassociative`); the text `<>` stands for the measurement; an angle that this crate wrote for an arc length becomes one again; the anonymous block of the file is not used |
 | HATCH | `core.draft.hatch` | Boundary loops of polylines with bulges, chains of line and arc edges (closed within a relative tolerance of 1e-6, reversed edges are turned) and single full circle or ellipse edges; solid fill or pattern lines stored inline in the final frame of the hatch (offset converted to shift and spacing); island style normal, outer and ignore; a loop with ellipse or spline edges drops the hatch (`draft.dxf.hatch_dropped`); gradient fills and pattern names without lines become solid fills (`draft.dxf.hatch_approximated`) |
 | WIPEOUT | `core.draft.wipeout` | The clip boundary (rectangle or polygon) in world coordinates; the frame flag is not kept |
 | IMAGE with IMAGEDEF, IMAGEDEF_REACTOR and RASTERVARIABLES | `core.draft.image` | See [Images](#images) |
+| MULTILEADER, ACAD_TABLE and their styles | `core.draft.multileader`, `core.draft.table`, `core.draft.leader_style`, `core.draft.table_style` | See [Tables and multi-leaders](#tables-and-multi-leaders) |
 | VIEWPORT on a sheet | `core.draft.viewport` | See [Layouts](#layouts) |
 | LEADER, SOLID, TRACE, 3DFACE, ATTRIB and ATTDEF outside their block | none | Reported with their kind and handle (`draft.dxf.entity_unmapped`) |
 | Preserved records (types the neutral model does not type) | foreign data rows | Kept and reported (`draft.dxf.record_preserved`), see below |
@@ -378,14 +379,15 @@ record has a handle and an owner assigned by the export; a stored record keeps i
 | text | TEXT | Alignment code and second alignment point when not left and baseline; a height of 0 is written as the default height 2.5 |
 | rich text | MTEXT | Paragraphs joined with `\P`, `\`, `{` and `}` escaped, stacked fractions as `\S`; run and paragraph formatting is not written (`draft.dxf.export_approximated`, `text_formatting`) |
 | annotative text or rich text | TEXT, MTEXT | Position and sizes as its first representation shows them in the model; the other representations are not written (`draft.dxf.export_approximated`, `annotation_scales`) |
-| dimension | DIMENSION | Linear, aligned, radial, diameter, angular (points and lines) and ordinate; definition points are written (an associative dimension is written with the points its geometry gives at the export, and its lost association is reported); angular-arc and arc-length dimensions are not written; the file has no anonymous dimension block, so a reader draws the dimension from its definition |
+| dimension | DIMENSION | Linear, aligned, radial, diameter, angular (points and lines) and ordinate; definition points are written (an associative dimension is written with the points its geometry gives at the export, and its lost association is reported); an arc length and an angle of an arc, which the format has no published type for, are written as a three-point angle, the arc length with its value as the text, and with [the values of Arc](#values-of-arc) that say what it is; the file has no anonymous dimension block, so a reader draws the dimension from its definition |
 | hatch | HATCH | Loops (polyline, circle and ellipse edges; an associative hatch is written with the boundary its objects give at the export, the stored one when they enclose nothing, and its lost association is reported), solid or the lines of the inline families or of the referenced pattern in the final frame (scale and angle applied); a gradient is written solid (reported) |
 | wipeout | WIPEOUT | The boundary as the clip polygon of an image over its bounding box; the frame is not written (reported) |
 | image | IMAGE with IMAGEDEF, IMAGEDEF_REACTOR and RASTERVARIABLES | See [Images](#images) |
 | block reference | INSERT with ATTRIB | Attribute values for the tags of the definition, at the definition's attribute positions transformed by the reference and in the text format of the definition: the height and width factor follow the scales, and a negative scale writes the text backwards or upside down. `ATTDEF` carries the format of the definition; what the format leaves to the text style is written out |
 | external reference | INSERT, and a BLOCK with flag 4 (and 8 for an overlay) and the path | The block has no entities. A clip boundary is not written and is reported (`draft.dxf.export_approximated`, `clip`) |
 | array | INSERT, one per item | The block reference of each item at the placement the display list draws, with the array's scale and layer; the definition is not written and is reported (`draft.dxf.array_approximated`). See [Arrays](#arrays) |
-| leader, multi-leader, other types | none | Reported (`draft.dxf.export_unmapped`) |
+| multi-leader, table and their styles | MULTILEADER, ACAD_TABLE, MLEADERSTYLE, TABLESTYLE | See [Tables and multi-leaders](#tables-and-multi-leaders) |
+| leader, other types | none | Reported (`draft.dxf.export_unmapped`) |
 | foreign data rows of format `dxf`, kind `header` | the header variables | See [Header variables of the export](#header-variables-of-the-export) |
 | foreign data rows of format `dxf` | the preserved records | Rows of kind `entity` attached to the exported space or a block are written after its drawn entities, rows of kind `object` attached to the exported space after the standard objects, each with its groups as stored except the owner group of an entity, which names the container it is written to, and the handle references rewritten as [References](#references-of-kept-records) describes. The handles the export assigns start above the handles of the rows. A row that does not decode is reported (`draft.dxf.export_unmapped`) |
 | foreign data rows of kind `xdata` | the extended data of the object the row is attached to | Written with the object, see [Extended data](#extended-data-registered-applications-classes-and-dictionaries) |
@@ -409,6 +411,33 @@ The export writes one IMAGEDEF for each path and size in pixels, listed in the d
 chord, and when only some images have a frame every image gets one; both are reported
 (`draft.dxf.export_approximated`). The class records that images and wipeouts need are written when
 the file had none.
+
+### Tables and multi-leaders
+
+The neutral model has no types for MULTILEADER and ACAD_TABLE, so this crate reads and writes the
+groups of these records itself. A record it cannot represent stays a preserved record: a
+multi-leader without a line or with a tolerance frame, and a table that grows upward or whose counts,
+sizes or merges do not fit together.
+
+- Multi-leader: the lines, the end of the landing, the side, the text or block with its scale and the
+  attachment. Sizes that differ from those of its style become a style of their own, named after it.
+  A tolerance frame of a drawing is written as text.
+- Table: the place, the rotation, the widths, the rows with their type, the merges, and the text or
+  block of each cell. The lines of a cell become one line and its formatting is dropped, both reported
+  (`draft.dxf.text_adjusted`). The export also writes the anonymous block that draws the table, for
+  readers that show only that; the import skips it.
+- Styles: the text style, sizes, landing and gap of a leader style; the margin, and the text style,
+  height, alignment and borders of the three row types of a table style. An arrowhead other than the
+  standard one is written as a value of Arc, and other readers show the standard one (reported).
+
+### Values of Arc
+
+What the format has no place for is written as extended data of the application `ARC_DRAFT`, in pairs
+of a key and a value: numbers and formulas of cells, column breaks, the format of numbers, arrowheads
+and the kind of a dimension. Other programs keep extended data without reading it. A value that
+stands behind a shown text carries a checksum of that text: when another program changed the text, the
+import takes the text and leaves the value. The import never keeps this data as foreign data, because
+the export writes it again from the object.
 
 ### Header variables of the export
 
@@ -719,6 +748,10 @@ definitions is tested on the displayed geometry (`tests/block_units.rs`), and th
 lengths and offsets are tested in `tests/mapping.rs`, and the layouts in `tests/layouts.rs`. The nesting limit
 is tested on chains of 64 and 65 references (the deepest one dropped, exactly one item), on a wide
 graph with shared sub-blocks, and through the import command, which must complete.
+
+The annotation tests (`tests/annotations.rs`) write tables, multi-leaders, their styles and the dimensions
+without a type of their own, read them back and compare every field, and cover texts changed by another
+program, sizes that need a new style and records that stay preserved.
 
 The array export tests (`tests/arrays.rs`) write each array kind (rectangular, polar with mirrored items,
 path along an arc and along a segment with spacing), read the file back with the DXF reader and compare every

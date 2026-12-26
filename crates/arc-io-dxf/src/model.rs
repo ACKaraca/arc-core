@@ -109,6 +109,90 @@ impl PreservedRecord {
             .find(|g| g.code == 5)
             .and_then(Group::as_handle)
     }
+
+    /// The record taken apart as an entity; `None` when it has no `AcDbEntity` subclass followed by
+    /// one of its own. Groups that the shared part has and [`EntityProps`] does not are left out.
+    #[must_use]
+    pub fn entity_parts(&self) -> Option<EntityParts> {
+        let end = self.groups.iter().position(|g| g.code == 1001);
+        let (groups, tail) = self.groups.split_at(end.unwrap_or(self.groups.len()));
+        let marker = |g: &Group| g.code == 100;
+        let shared = groups.iter().position(marker)?;
+        if groups.get(shared)?.as_text() != Some("AcDbEntity") {
+            return None;
+        }
+        let own = shared + 1 + groups.iter().skip(shared + 1).position(marker)?;
+        let mut parts = EntityParts {
+            head: Head::default(),
+            props: EntityProps {
+                layer: "0".to_owned(),
+                ..EntityProps::default()
+            },
+            body: groups.get(own..)?.to_vec(),
+            xdata: Vec::new(),
+        };
+        let mut braces = false;
+        for g in groups.iter().take(shared) {
+            match g.code {
+                102 => {
+                    braces = g.as_text().is_some_and(|t| t.starts_with('{'));
+                    parts.head.app_groups.push(g.clone());
+                }
+                _ if braces => parts.head.app_groups.push(g.clone()),
+                5 => parts.head.handle = g.as_handle(),
+                330 => parts.head.owner = g.as_handle(),
+                _ => {}
+            }
+        }
+        for g in groups.iter().take(own).skip(shared + 1) {
+            crate::fields::Fields::take_field(&mut parts.props, g);
+        }
+        for g in tail {
+            match (g.code, g.as_text(), parts.xdata.last_mut()) {
+                (1001, Some(app), _) => parts.xdata.push(XData {
+                    app: app.to_owned(),
+                    groups: Vec::new(),
+                }),
+                (_, _, Some(last)) => last.groups.push(g.clone()),
+                _ => {}
+            }
+        }
+        Some(parts)
+    }
+
+    /// The record of type `kind` with the handle, owner and shared properties of an entity:
+    /// the inverse of [`Self::entity_parts`].
+    #[must_use]
+    pub fn from_entity_parts(kind: &str, parts: EntityParts) -> Self {
+        let mut groups = Vec::new();
+        groups.extend(parts.head.handle.map(|h| Group::text(5, h.to_hex())));
+        groups.extend(parts.head.app_groups);
+        groups.extend(parts.head.owner.map(|h| Group::text(330, h.to_hex())));
+        groups.push(Group::marker("AcDbEntity"));
+        parts.props.put_main(&mut groups);
+        groups.extend(parts.body);
+        for x in parts.xdata {
+            groups.push(Group::text(1001, x.app));
+            groups.extend(x.groups);
+        }
+        Self {
+            kind: kind.to_owned(),
+            groups,
+        }
+    }
+}
+
+/// An entity of a type that the model does not type: what every entity has, and its own groups.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EntityParts {
+    /// The head.
+    pub head: Head,
+    /// The shared properties.
+    pub props: EntityProps,
+    /// The groups from the entity's own subclass marker to the extended data.
+    pub body: Vec<Group>,
+    /// Extended data.
+    pub xdata: Vec<XData>,
 }
 
 /// A section the model does not type.
