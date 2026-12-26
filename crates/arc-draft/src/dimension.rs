@@ -817,29 +817,34 @@ fn radial(d: &mut Drawn, def: &Definition, s: &Sizes, width: f64, tol: &Toleranc
     Ok(())
 }
 
-fn ordinate(d: &mut Drawn, def: &Definition, s: &Sizes, width: f64) -> Result<()> {
+/// The leader of an ordinate dimension runs along the axis it does not measure, with a jog halfway
+/// when its end lies beside the point, and the text continues it.
+fn ordinate(d: &mut Drawn, def: &Definition, s: &Sizes, width: f64, tol: &Tolerance) -> Result<()> {
     let f = def.point(1)?;
     let l = def.line_position;
-    let knee = if def.kind == Kind::OrdinateX {
-        Point2::new(f.x, l.y)
+    let axis = direction(if def.kind == Kind::OrdinateX {
+        std::f64::consts::FRAC_PI_2
     } else {
-        Point2::new(l.x, f.y)
-    };
-    if let Some(e) = unit(knee - f)
-        && length(knee - f) > s.extension_offset
-    {
-        d.line(Part::Line, f + e * s.extension_offset, knee)?;
+        0.0
+    });
+    let run = (l - f).dot(&axis);
+    let g = if run < 0.0 { -axis } else { axis };
+    let half = g * (run.abs() / 2.0);
+    let (a, b) = (f + half, l - half);
+    let offset = s.extension_offset;
+    if length(b - a) <= tol.linear {
+        if run.abs() > offset {
+            d.line(Part::Line, f + g * offset, l)?;
+        }
+    } else {
+        if run.abs() / 2.0 > offset {
+            d.line(Part::Line, f + g * offset, a)?;
+        }
+        d.line(Part::Line, a, b)?;
+        if run.abs() > tol.linear {
+            d.line(Part::Line, b, l)?;
+        }
     }
-    d.line(Part::Line, knee, l)?;
-    let g = unit(l - knee)
-        .or_else(|| unit(knee - f))
-        .unwrap_or_else(|| {
-            direction(if def.kind == Kind::OrdinateX {
-                std::f64::consts::FRAC_PI_2
-            } else {
-                0.0
-            })
-        });
     let center = def.text_position.unwrap_or(l + g * (s.gap + width / 2.0));
     d.text = Some(TextPlacement {
         center,
@@ -881,7 +886,7 @@ pub fn geometry(
         Kind::AngularLines | Kind::AngularPoints | Kind::AngularArc | Kind::ArcLength => {
             angular(&mut d, def, sizes, text_width, tol)?;
         }
-        Kind::OrdinateX | Kind::OrdinateY => ordinate(&mut d, def, sizes, text_width)?,
+        Kind::OrdinateX | Kind::OrdinateY => ordinate(&mut d, def, sizes, text_width, tol)?,
     }
     Ok(d)
 }

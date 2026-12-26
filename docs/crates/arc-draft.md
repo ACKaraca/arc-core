@@ -814,9 +814,9 @@ bottom to top.
   the text.
 - **Diameter.** The line runs between the point on the curve and its reflection through the
   center, with arrows at both, as a linear dimension line with the text at the center.
-- **Ordinate.** A leader runs from `extension_offset` past the feature perpendicular to the
-  measured axis to the height (or width) of `line_position`, then to `line_position`; the text
-  lies beyond its end. Ordinate dimensions have no arrows and ignore `rotation`.
+- **Ordinate.** A leader runs from `extension_offset` past the feature along the axis that is not
+  measured to `line_position`. When that lies beside the feature, the leader has a perpendicular jog
+  halfway. The text continues the leader beyond its end. Ordinate dimensions have no arrows and ignore `rotation`.
 - **Arrowheads** (`annotation::arrowhead`, size s along the pointing direction): `closed_filled`
   a filled triangle from the tip to two corners s back and s/6 aside; `closed` its outline;
   `open` its two sides; `dot` a filled disc of radius s/4 centered on the tip; `tick` a stroke of
