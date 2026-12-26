@@ -51,6 +51,18 @@ pub trait Interaction: Send {
     /// here (handles, highlights). The default does nothing. It must not change the document.
     fn frame(&mut self, _cx: &InteractionContext<'_>) {}
 
+    /// Work of the controller that goes on without input, such as a program that sends commands:
+    /// called once per frame of the active tab, after the actions of the frame. Unlike
+    /// [`Self::frame`] it may change the document. It does a short piece of the work and returns
+    /// `true` when more is left, which asks for another frame at once. The default does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the controller; the shell reports it.
+    fn advance(&mut self, _cx: &InteractionContext<'_>) -> Result<bool> {
+        Ok(false)
+    }
+
     /// An edit of the dynamic input fields the controller supplied.
     fn dynamic(&mut self, cx: &InteractionContext<'_>, event: &DynamicEvent);
 

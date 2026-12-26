@@ -1032,6 +1032,10 @@ it is registered. Without a registration the shell behaves as before.
   shell dispatches each (`Action::Dispatch`): a shell command is carried out, any other command starts on the
   shell's own command line, which runs it when its parameters are complete and does not prompt
   while a controller is registered.
+- `Interaction::advance(cx) -> Result<bool>` (default: nothing, `false`) is called once per frame for
+  the active tab's controller, after the frame's actions, and may change the document. A controller
+  whose work goes on without input, such as a program that sends commands, does a short piece of it
+  there and returns `true` while more is left, which asks for the next frame at once.
 - `ShellConfig::work_plane` (`WorkPlaneProbe`, a function of the application, the active tab and
   its selection returning `Option<arc_ui::WorkPlane>`) sets the plane that point input of the active tab's
   viewport lands on: the click that answers a point prompt without a controller, and the `model` of

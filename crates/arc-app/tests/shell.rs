@@ -306,6 +306,8 @@ impl NativeMenu for FakeMenu {
 }
 
 struct Run {
+    /// Whether the shell asked for another frame.
+    busy: bool,
     requests: Vec<Request>,
     nodes: Vec<accesskit::Node>,
 }
@@ -347,6 +349,7 @@ fn frame(
         .map(|u| u.nodes.into_iter().map(|(_, n)| n).collect())
         .unwrap_or_default();
     Run {
+        busy: out.busy,
         requests: out.requests,
         nodes,
     }
@@ -670,6 +673,8 @@ struct Seen {
     selection: Option<Vec<arc_base::ObjectId>>,
     /// The tab's selection at the last `frame` call.
     tab_selection: Vec<arc_base::ObjectId>,
+    /// The pieces of work the controller has left.
+    work: usize,
 }
 
 /// A controller that keeps a prompt, one option and one history line, consumes viewport clicks
@@ -699,6 +704,18 @@ impl shell::Interaction for FakeController {
             seen.frames += 1;
             seen.tab_selection = cx.selection().to_vec();
         }
+    }
+
+    fn advance(&mut self, cx: &shell::InteractionContext<'_>) -> arc_base::Result<bool> {
+        let mut seen = self.seen.lock().unwrap();
+        if seen.work > 0 {
+            seen.work -= 1;
+            seen.lines.push("worked".into());
+            if seen.work == 0 {
+                cx.ask(Intent::new(commands::FILE_NEW));
+            }
+        }
+        Ok(seen.work > 0)
     }
 
     fn dynamic(&mut self, _: &shell::InteractionContext<'_>, _: &DynamicEvent) {}
@@ -854,6 +871,31 @@ fn shows(nodes: &[accesskit::Node], text: &str) -> bool {
     nodes
         .iter()
         .any(|n| n.label() == Some(text) || n.value() == Some(text))
+}
+
+#[test]
+fn a_controller_works_on_from_frame_to_frame_without_input() {
+    let dir = TempDir::new("advance");
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut app = app_with(&dir.0, false, Some(seen.clone()));
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    open_new_document(&mut shell, &mut app, &ctx);
+    let tab = app.active();
+
+    seen.lock().unwrap().work = 2;
+    let next = |shell: &mut Shell, app: &mut Application| {
+        frame(shell, app, &ctx, Vec::new(), Vec::new(), false).busy
+    };
+    // More is left after the first piece, so another frame is asked for.
+    assert!(next(&mut shell, &mut app));
+    assert_eq!(seen.lock().unwrap().lines, ["worked"]);
+    assert_eq!(app.active(), tab);
+    // What the controller asks for during the work is carried out.
+    next(&mut shell, &mut app);
+    assert_eq!(seen.lock().unwrap().lines, ["worked", "worked"]);
+    assert_ne!(app.active(), tab);
 }
 
 #[test]
