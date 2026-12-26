@@ -19,6 +19,7 @@
 
 mod check;
 mod convert;
+mod detail;
 mod entity;
 pub mod error;
 mod library;
@@ -59,7 +60,12 @@ pub fn read(bytes: &[u8], options: &mut ReadOptions<'_>) -> Result<ReadOutput> {
     library::read(bytes, signature, &limits, |document| {
         cancel.check()?;
         let total = u64::try_from(document.entity_count()).unwrap_or(u64::MAX);
-        let mut mapper = map::Mapper::new(&limits, cancel, progress, total);
+        // A panic of the library's text writer costs the detail, not the drawing.
+        let detail = match library::isolate(|| detail::Detail::of(document, &limits, cancel)) {
+            Err(error) if error.code() == codes::LIBRARY_FAILED.code => None,
+            detail => detail?,
+        };
+        let mut mapper = map::Mapper::new(&limits, cancel, progress, total).with_detail(detail);
         let drawing = mapper.drawing(document, version)?;
         let report = mapper.finish(LossHeader {
             format: "dwg".to_owned(),

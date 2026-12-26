@@ -19,7 +19,7 @@ use acadrust::types::{Vector2, Vector3};
 use acadrust::{CadDocument, DwgWriter};
 
 /// A document of the given version with a layer, a line, an arc, a text, an lwpolyline, an
-/// mtext, a hatch, an unmapped solid, and a block definition with a circle and an insert of it.
+/// mtext, a hatch, a solid, and a block definition with a circle and an insert of it.
 pub fn sample_document(version: DxfVersion) -> CadDocument {
     let mut doc = CadDocument::with_version(version);
     doc.layers.add_or_replace(Layer::new("WALLS"));

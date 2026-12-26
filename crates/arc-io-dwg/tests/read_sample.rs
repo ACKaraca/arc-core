@@ -4,12 +4,12 @@
 
 mod common;
 
-use acadrust::entities::EntityType;
+use acadrust::entities::{Dimension, DimensionLinear, EntityType};
 use acadrust::types::{DxfVersion, Vector2, Vector3};
 use arc_base::Limits;
 use arc_io_dwg::read;
 use arc_io_dxf::ReadOptions;
-use arc_io_dxf::model::{EntityKind, HatchBoundary};
+use arc_io_dxf::model::{EntityKind, HatchBoundary, ObjectKind};
 
 fn read_sample(version: DxfVersion) -> arc_io_dxf::ReadOutput {
     let bytes = common::dwg_bytes(&common::sample_document(version));
@@ -39,7 +39,8 @@ fn sample_entities_map_to_the_neutral_model() {
             "LWPOLYLINE",
             "MTEXT",
             "INSERT",
-            "HATCH"
+            "HATCH",
+            "SOLID"
         ]
     );
 
@@ -125,17 +126,16 @@ fn dropped_and_partial_data_is_counted() {
 
     let header = item("io.dwg.header_dropped").map(|i| i.arguments.get("count").cloned());
     assert_eq!(header, Some(Some(arc_io_dxf::loss::Argument::Int(1))));
+    let objects = item("io.dwg.object_dropped").map(|i| i.record_kind.as_deref());
     assert!(
-        item("io.dwg.object_dropped").is_some(),
-        "the objects of the file are reported"
+        matches!(objects, None | Some(Some("NOTIFICATION"))),
+        "{objects:?}"
     );
-    assert!(
-        item("io.dwg.table_dropped").is_some(),
-        "the view ports are reported"
-    );
-    // The summary counts the kept records as the DXF reader does: the entities (seven top-level
-    // and the circle of the block), the BLOCK and ENDBLK records, the six symbol tables and every
-    // table entry.
+    assert!(item("io.dwg.table_dropped").is_none());
+    assert!(item("io.dwg.entity_dropped").is_none());
+    // The summary counts the kept records as the DXF reader does: the entities (eight top-level
+    // and the circle of the block), the BLOCK and ENDBLK records, the six symbol tables, every
+    // table entry, the objects and the classes.
     let drawing = &output.drawing;
     let table_entries: usize = [
         drawing.tables.layers.as_ref().map(|t| t.entries.len()),
@@ -148,6 +148,11 @@ fn dropped_and_partial_data_is_counted() {
             .block_records
             .as_ref()
             .map(|t| t.entries.len()),
+        drawing.tables.vports.as_ref().map(|t| t.entries.len()),
+        drawing.tables.views.as_ref().map(|t| t.entries.len()),
+        drawing.tables.ucs.as_ref().map(|t| t.entries.len()),
+        Some(drawing.objects.len()),
+        Some(drawing.classes.len()),
     ]
     .into_iter()
     .flatten()
@@ -156,11 +161,64 @@ fn dropped_and_partial_data_is_counted() {
     let kept =
         drawing.entities.len() + block_members + 2 * drawing.blocks.len() + 6 + table_entries;
     assert_eq!(report.summary.mapped, u64::try_from(kept).unwrap_or(0));
-    assert_eq!(drawing.entities.len() + block_members, 8);
-    let solid = item("io.dwg.entity_dropped").filter(|i| i.record_kind.as_deref() == Some("SOLID"));
-    assert!(solid.is_some(), "the solid is reported as dropped");
+    assert_eq!(drawing.entities.len() + block_members, 9);
     assert_eq!(report.header.format, "dwg");
     assert!(report.header.limits.is_some());
+}
+
+/// A dimension keeps the points it measures and its angle in degrees, in every version.
+#[test]
+fn dimension_keeps_its_measured_points() {
+    for version in [DxfVersion::AC1015, DxfVersion::AC1032] {
+        let mut linear = DimensionLinear::rotated(
+            Vector3::new(1.0, 2.0, 0.0),
+            Vector3::new(5.0, 6.0, 0.0),
+            std::f64::consts::FRAC_PI_6,
+        );
+        linear.base.definition_point = Vector3::new(3.0, 9.0, 0.0);
+        linear.definition_point = linear.base.definition_point;
+        let doc = common::document_with(
+            version,
+            EntityType::Dimension(Box::new(Dimension::Linear(linear))),
+        );
+        let output = read_document(&doc);
+        let [entity] = output.drawing.entities.as_slice() else {
+            panic!("{} entities", output.drawing.entities.len());
+        };
+        let EntityKind::Dimension(dim) = &entity.kind else {
+            panic!("the dimension maps to {}", entity.kind.type_name());
+        };
+        assert_eq!(dim.point13, Some([1.0, 2.0, 0.0]));
+        assert_eq!(dim.point14, Some([5.0, 6.0, 0.0]));
+        assert_eq!(dim.def_point, [3.0, 9.0, 0.0]);
+        assert!((dim.angle.unwrap_or(f64::NAN) - 30.0).abs() < 1e-9);
+    }
+}
+
+/// The layouts come as objects that name the block records of the file, so that a sheet finds
+/// its entities.
+#[test]
+fn layouts_name_the_block_records() {
+    let drawing = read_sample(DxfVersion::AC1032).drawing;
+    let records: Vec<_> = drawing
+        .tables
+        .block_records
+        .iter()
+        .flat_map(|t| &t.entries)
+        .collect();
+    let layouts: Vec<_> = drawing
+        .objects
+        .iter()
+        .filter_map(|o| match &o.kind {
+            ObjectKind::Layout(layout) => Some((o.head.handle, layout)),
+            _ => None,
+        })
+        .collect();
+    assert!(layouts.len() >= 2, "{} layouts", layouts.len());
+    for (handle, layout) in layouts {
+        let record = records.iter().find(|r| r.data.layout == handle);
+        assert!(record.is_some(), "no block record of {}", layout.name);
+    }
 }
 
 #[test]

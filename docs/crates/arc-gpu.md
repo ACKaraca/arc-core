@@ -724,7 +724,7 @@ masks and block references). The fifth part adds hatches (CORE-GPU-011) and outl
 ### Curve items (CORE-GPU-010)
 
 A `RenderItem::Curves` (`CurveItem`) holds exact `arc-geom` curves (segments, circles, arcs,
-ellipses, elliptical arcs, polylines; rays and lines are `gpu.item.invalid`) and points relative
+ellipses, elliptical arcs, polylines, splines; rays and lines are `gpu.item.invalid`) and points relative
 to an `f64` origin, in the plane `z = origin.z`, with a line style, a color, an optional
 `DashPattern` and an optional clip rectangle. The scene keeps the curves and flattens them into
 line segments:
@@ -766,7 +766,8 @@ line segments:
   starting phase and may restart the pattern at position 0 at each polyline vertex after the
   first.
 - Every flattened vertex carries the exact arc length along its curve (arcs and circles are
-  divided into equal parts; ellipses are integrated between vertices). Each segment carries the
+  divided into equal parts; ellipses are integrated between vertices;
+  a spline takes the lengths of its chords). Each segment carries the
   pattern position at its start, reduced to one period in `f64`, and at its end.
 - The fragment shader interpolates the position linearly in the image between the segment's
   ends, so dashes continue across vertices and stay fixed in the document while the view pans
