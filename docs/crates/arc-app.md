@@ -686,7 +686,9 @@ passes the answers. Fallible functions return `arc_base::Error` with the codes i
 - `NativeFormat::new(open, save)`: `open(path, config, session)` reads the file and returns an
   `arc_doc::Document` (the application passes the document configuration: identifiers, session
   and limits). `save(document, path, session)` writes a document to a file. What the callbacks
-  receive is in [Native session](#native-session).
+  receive is in [Native session](#native-session). `open` may return an `Opened { document, banners }`
+  instead: its messages, such as what the reader could not carry over, stand above the document until it
+  is saved to another file.
 - A save creates an empty temporary file beside the target before `save` runs: exclusively, with
   `Roots::create_new`, inside the session's write roots, under a name
   `.<name>.<process id>.<number>.tmp`. A name taken by a stale file is tried with the next number,

@@ -23,7 +23,7 @@ use arc_doc::package::{Access, Metadata, Mode, Package, ReadOnlyCause};
 use arc_doc::{Document, DocumentConfig, LoadOptions};
 
 use crate::codes;
-use crate::product::{NativeFormat, Product};
+use crate::product::{NativeFormat, Opened, Product};
 use crate::recent::RecentFiles;
 use crate::settings::SettingsStore;
 
@@ -37,8 +37,18 @@ pub struct Banner {
 }
 
 impl Banner {
+    /// A banner with the message `message_id`.
+    #[must_use]
+    pub fn new(message_id: &'static str) -> Self {
+        Self {
+            message_id,
+            arguments: BTreeMap::new(),
+        }
+    }
+
     /// Adds a named argument.
-    fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+    #[must_use]
+    pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.arguments.insert(name, value.into());
         self
     }
@@ -715,7 +725,10 @@ impl Application {
         let session = self.ids.generate();
         let config = self.document_config(session);
         let scoped = self.native_session(path, false)?;
-        let document = format.read(path, config, &scoped)?;
+        let Opened { document, banners } = format.read(path, config, &scoped)?;
+        let banners = std::iter::once(unprotected_banner())
+            .chain(banners)
+            .collect();
         let revision = document.snapshot().revision();
         let position = document.undo_position();
         self.recent.touch(path);
@@ -728,7 +741,7 @@ impl Application {
             journal: None,
             saved_revision: Some(revision),
             saved_position: Some(position),
-            banners: vec![unprotected_banner()],
+            banners,
             views: Vec::new(),
         }))
     }
@@ -1166,10 +1179,7 @@ pub(crate) fn session_for(read_only: bool, session: &Session) -> Cow<'_, Session
 /// The banner of a native document: it has no recovery journal, so its unsaved changes are lost
 /// if the application stops.
 fn unprotected_banner() -> Banner {
-    Banner {
-        message_id: "app-document-unprotected",
-        arguments: BTreeMap::new(),
-    }
+    Banner::new("app-document-unprotected")
 }
 
 /// The identity of `path` for comparisons: its canonical form. A file that does not exist yet
@@ -1406,7 +1416,7 @@ mod tests {
     fn recording_format(seen: Arc<AtomicU32>, text: &'static str) -> NativeFormat {
         NativeFormat::new(
             |_: &Path, _: DocumentConfig, _: &Session| {
-                Err(Error::new(arc_command::error::codes::PATH_IO))
+                Err::<Document, _>(Error::new(arc_command::error::codes::PATH_IO))
             },
             move |_: &Document, path: &Path, _: &Session| {
                 let permissions = std::fs::metadata(path)

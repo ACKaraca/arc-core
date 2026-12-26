@@ -518,11 +518,17 @@ fn a_file_of_a_type_that_is_only_read_is_saved_as_another_type() {
     for extension in ["old", "own"] {
         let format = arc_app::product::NativeFormat::new(
             |_, config, _| {
-                arc_doc::Document::open(
+                let document = arc_doc::Document::open(
                     arc_doc::Snapshot::empty(Arc::new(arc_shell_sample::types()?)),
                     Arc::new(arc_doc::graph::Evaluators::new()),
                     config,
-                )
+                )?;
+                Ok(arc_app::product::Opened {
+                    document,
+                    banners: vec![
+                        arc_app::application::Banner::new("test-note").with("count", 2_i64),
+                    ],
+                })
             },
             |_, path, _| {
                 std::fs::write(path, "own")
@@ -545,6 +551,12 @@ fn a_file_of_a_type_that_is_only_read_is_saved_as_another_type() {
 
     // Save asks for a file, with the types this document can become and a name of the first.
     let tab = app.open(&old).unwrap();
+    // What the reader has to say stands above the document until it is saved elsewhere.
+    let notes = |app: &Application| {
+        let banners = app.tab(tab).unwrap().banners();
+        banners.iter().map(|b| b.message_id).collect::<Vec<_>>()
+    };
+    assert_eq!(notes(&app), ["app-document-unprotected", "test-note"]);
     let save = vec![Intent::new(commands::FILE_SAVE)];
     let requests = frame(&mut shell, &mut app, &ctx, Vec::new(), save, false).requests;
     assert_eq!(requests, [Request::SaveDialog(tab)]);
@@ -554,6 +566,7 @@ fn a_file_of_a_type_that_is_only_read_is_saved_as_another_type() {
     assert_eq!(dialogs.offered, offered);
     assert_eq!(app.tab(tab).unwrap().path(), Some(own.as_path()));
     assert!(!app.needs_target(tab).unwrap());
+    assert_eq!(notes(&app), ["app-document-unprotected"]);
     platform::carry_out(&mut shell, &mut app, &mut dialogs, &Request::AskClose(tab)).unwrap();
 
     // Closing with changes asks for a file as well, and the file that was read stays as it was.
