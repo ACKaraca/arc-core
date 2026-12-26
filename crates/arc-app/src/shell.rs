@@ -28,6 +28,7 @@ pub mod platform;
 pub mod prefs;
 pub mod prompts;
 mod start;
+pub mod start_log;
 pub mod workspaces;
 
 pub use assistant::AssistantPanel;

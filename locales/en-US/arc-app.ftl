@@ -130,6 +130,7 @@ app-close-cancel = Cancel
 app-window-failed = The application window could not be opened.
 app-window-surface-failed = The graphics device cannot draw into the application window.
 app-window-size-refused = The graphics device cannot draw a window this large. The picture keeps the last size that worked; make the window smaller.
+app-start-ended-early = The last start ended before the window showed. This one draws another way if the computer offers one. The log of the last start is { $path }.
 
 app-menu-file = File
 app-menu-edit = Edit
