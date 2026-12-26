@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use arc_base::Error;
 use serde_json::{Map, Value, json};
@@ -34,7 +35,12 @@ struct Connection {
     reader: BufReader<Reading>,
     writer: transport::Stream,
     next: u64,
+    /// The file of the token, which the application deletes when it stops admitting the client.
+    token: PathBuf,
 }
+
+/// The time between two looks at the token file while an answer is awaited.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// The reading half of a connection.
 struct Reading(transport::Stream);
@@ -143,6 +149,7 @@ impl SocketClient {
             reader: BufReader::new(Reading(reading)),
             writer: stream,
             next: 0,
+            token: path,
         };
         let unauthorized = || Error::new(crate::error::codes::SOCKET_UNAUTHORIZED);
         connection
@@ -194,13 +201,7 @@ impl Connection {
     /// The answer to the last request; the notifications before it are skipped.
     fn receive(&mut self) -> Result<Value, Lost> {
         loop {
-            let mut line = Vec::new();
-            let read = (&mut self.reader)
-                .take(MAX_MESSAGE_BYTES + 1)
-                .read_until(b'\n', &mut line);
-            if read.is_err() || line.last() != Some(&b'\n') {
-                return Err(Lost::Connection);
-            }
+            let line = self.line()?;
             let Ok(Value::Object(mut message)) = serde_json::from_slice(&line) else {
                 return Err(Lost::Connection);
             };
@@ -216,8 +217,33 @@ impl Connection {
     }
 }
 
+impl Connection {
+    /// The next line. The transport of Windows cannot close a connection whose peer only waits, so
+    /// a client that is no longer admitted sees that at its token file.
+    fn line(&mut self) -> Result<Vec<u8>, Lost> {
+        let mut line = Vec::new();
+        loop {
+            let left = (MAX_MESSAGE_BYTES + 1).saturating_sub(line.len() as u64);
+            self.writer
+                .set_read_deadline(Some(Instant::now() + LOOK))
+                .map_err(|_| Lost::Connection)?;
+            match (&mut self.reader).take(left).read_until(b'\n', &mut line) {
+                Ok(_) if line.last() == Some(&b'\n') => return Ok(line),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) && self.token.exists() => {}
+                _ => return Err(Lost::Connection),
+            }
+        }
+    }
+}
+
 impl Drop for Connection {
     fn drop(&mut self) {
+        // Wakes a peer that waits in a read of a connection it has already ended (Windows).
+        let _ = self.writer.write_part(b"\n");
         self.writer.end();
     }
 }

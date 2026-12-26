@@ -16,7 +16,7 @@
 //!
 //! The pipe calls cannot be cancelled with the crates in use. A reader therefore stays in its
 //! read until the peer sends or closes, so a connection that the server ended stays open for an
-//! idle peer until the peer writes or closes. The number of live readers is capped at
+//! idle peer until the peer writes or closes; the name of the pipe stays in use as long. The number of live readers is capped at
 //! `MAX_READERS`; an accepted client beyond the cap is closed unread.
 
 use std::fs::{self, File, OpenOptions};
