@@ -845,8 +845,7 @@ that record, so a concurrent commit by another writer does not change the answer
 - With nothing to step over, `cmd.history.empty` (detail `operation`: `undo` or `redo`) and the
   stacks are unchanged. Inside an open undo group the document's own `doc.undo.sequence_invalid`
   is returned.
-- The Model Context Protocol endpoint has no undo tool: the architecture names one among its fixed
-  tools, and it is not implemented here.
+- `Server::call` answers both, and the Model Context Protocol endpoint has the tool `undo`.
 
 ### Errors
 
@@ -1044,7 +1043,7 @@ in-tree literals (arc-app's product builder and its automation tests) name the f
 | `inspect <file> [--check]` | `arc_doc::package::inspect`; with `--check` adds `findings`, exit 3 when there are any | Inspection JSON |
 | `validate <file>` | `arc_doc::package::check`; exit 3 when there are findings | `{"findings": [...]}` |
 | `serve --stdio [<file>...] [--save] [--create] [--record M]` | Serves the protocol on stdin and stdout; each package is a document named by its file stem (a stem twice, or one not UTF-8, is a usage error); with `--save` each is saved in place when the session ends; with `--record` the session's successful runs are written as a macro when it ends (none when the session stepped the history: `cmd.macro.unrecordable`) | Protocol messages |
-| `mcp [<file>] [--save] [--create] [--record M]` | Serves the [Model Context Protocol](#model-context-protocol-endpoint-and-local-socket-as-implemented) on stdin and stdout for the package (a document named by its file stem), or for no document; the surface is `mcp` and `--allow-edit` lifts read-only | MCP messages |
+| `mcp [<file>] [--save] [--create] [--record M] [--all-tools]`, `mcp --attach` | Serves the [Model Context Protocol](#model-context-protocol-endpoint-and-local-socket-as-implemented) on stdin and stdout for the package (a document named by its file stem), or for no document; the surface is `mcp` and `--allow-edit` lifts read-only. `--attach` serves the active document of the running application instead, and `--all-tools` offers a tool for each command | MCP messages |
 | `help` (also `--help`) | Writes the usage text to standard error | Nothing |
 
 A finding is the protocol's error `data` (`code`, `category`, `messageId`, `arguments`,
@@ -1160,6 +1159,7 @@ gives `validate <file>` the package check, so parameter validation is the separa
 | `cmd.history.empty` | `conflict` | The undo or redo stack has no step to step over; the detail `operation` names it (`undo` or `redo`) |
 | `cmd.transparent.refused` | `conflict` | A transparent command cannot run beside the active prompt; the detail `reason` says why |
 | `cmd.socket.disabled` | `permission_denied` | The user has not enabled automation, so no socket is served |
+| `cmd.change.declined` | `permission_denied` | The person at the application did not approve a client's change |
 | `cmd.socket.unauthorized` | `permission_denied` | A connection did not present the session token |
 | `cmd.socket.unsupported` | `unsupported` | No local socket transport exists on this platform (neither Unix nor Windows) |
 | `cmd.socket.directory` | `invalid_input` | The socket directory is not a private directory of the user, or its owner is not the owner of the token file; the detail `reason` says why |
@@ -1192,7 +1192,7 @@ surface; it defaults to `automation`, so nothing else changes.
   request but `ping` before `initialize` is `cmd.protocol.not_initialized`; notifications and
   responses from the client are ignored (cancellation notifications included: requests are
   answered one at a time). Resources and prompts are not provided.
-- **Tools**: the six fixed tools, then one per command exposed on `mcp` in identifier order,
+- **Tools**: the fixed tools, then, unless `McpConfig::compact` is set, one per command exposed on `mcp` in identifier order,
   named by the identifier with dots replaced by underscores, with the parameter schema as
   `inputSchema`, the description and label (texts from `McpConfig::messages`, else the message
   identifier) and the annotation `readOnlyHint` (every permission class is `read`). A name
@@ -1202,12 +1202,14 @@ surface; it defaults to `automation`, so nothing else changes.
 
 | Fixed tool | Arguments | Same as |
 |---|---|---|
-| `list_commands` | none | `command.list` with the document |
+| `list_commands` | optional `search` | the commands of `command.list` that have every word of `search` in their identifier, label or description, each with `id`, `label`, `description`, `enabled` and `permissions` |
 | `describe_command` | `command` | `command.describe` with the document |
 | `query_objects` | optional `types`, `ids`, `owner`, `fields`, `limit`, `cursor` | `query.objects` |
 | `get_object` | `id`, optional `fields` | the one object of `query.objects` for `id`, or `doc.object.not_found` |
 | `get_diagnostics` | optional `severity`, `limit`, `cursor` | `query.diagnostics` |
 | `render_view` | optional `view`, `width`, `height` | `view.render` of the served document, inline; the result is an MCP `image` content item (PNG, base64) and a text item with `width`, `height` and `bytes`. `cmd.render.unavailable` without a renderer |
+| `run_command` | `command`, optional `params`, `preview` | `command.run` |
+| `undo` | none | `history.undo` |
 
 - **Results**: a call answers `content` with one text item, the JSON text of the result, and
   `isError` (`render_view` is the exception: its content is the image and its size, see
@@ -1218,9 +1220,31 @@ surface; it defaults to `automation`, so nothing else changes.
 - **Read-only unless edit is allowed**: the server's ceiling decides. The headless `mcp`
   subcommand has `read` unless `--allow-edit`; a read-only session lists the edit tools and
   every call of one is refused with `cmd.permission_denied`. Tools work on the one document of
-  `McpConfig::document`; a `document` argument is replaced. Edits are applied directly. Running
-  edits as previews until a user approves them (CORE-CMD-030) is a later row, as are the `undo`
-  tool and the `--attach` mode.
+  `McpConfig::document`; a `document` argument is replaced. In a
+  headless session edits are applied directly.
+- **On a running application**: `Server::serve_mcp_through` answers the methods behind the tools
+  with a function of the host, and `SocketClient::call` is that function for the application of the
+  same user. `mcp --attach` of the headless runner uses the two on the active document. The
+  application decides what the client may do and asks its user about every change
+  ([Approval](#approval-of-changes)).
+
+### Approval of changes
+
+A host gives its server an `Approver` with `Server::with_approver` (CORE-CMD-030). Every
+`command.run`, and every command that `command.prompt` completes, whose permissions are more than
+`read` is then previewed first. The approver gets a `ProposedChange`: the document, the command, its
+parameters and the change summary of the preview. A yes runs the command with the revision of the
+preview as its expected revision, so what runs is what was shown; a document that moved on in the
+meantime answers with the revision conflict and nothing runs. A no is `cmd.change.declined`. The
+steps of the history are asked about too, without a summary. A client's own previews are not asked
+about. The call is made on the session's thread, which waits; its cancellation token is cancelled
+when the client goes away or is removed.
+
+### Live documents
+
+`Server::live` serves the documents of a `LiveDocuments`, which the host changes while the server
+runs: `publish(id, document)` adds, replaces or withdraws one. A request keeps the document it
+started with. A windowed application publishes its active document as `active` (`ACTIVE_DOCUMENT`).
 
 ### Local socket
 
@@ -1244,8 +1268,8 @@ after [ADR-0010](../adr/0010-automation-protocol-transport.md).
 - **Path length**: the socket path must hold at most `SOCKET_PATH_LIMIT` (103) bytes, the smaller
   of the Unix limits (Linux 107, macOS 103), so that a path accepted here binds on every Unix
   platform. `bind` checks it first, before the directory is created or any connection is made, and
-  answers `cmd.socket.path_too_long`. The client helper of this layer does not exist yet; a client
-  that connects must apply the same limit to the path it connects to.
+  answers `cmd.socket.path_too_long`. A
+  client applies the same limit to the path it connects to.
 - **Token**: 32 bytes from the operating system's random source (`/dev/urandom`), as 64
   hexadecimal digits. It is compared in constant time (equal lengths, every byte folded), and
   never logged, sent, printed by `Debug` or reported in an error.
@@ -1272,6 +1296,12 @@ after [ADR-0010](../adr/0010-automation-protocol-transport.md).
   Connections that already authenticated do not count against the share. Stopping revokes and
   closes the open ones. The protocol, its limits and its framing are those of `Server::serve`
   unchanged.
+- **Client**: `SocketClient` is the other end, for a program of the same user. It reads the token
+  file of the one client in the directory (its owner is checked against the directory's), sends the
+  handshake and `arc.initialize`, and answers `call(method, params)`; notifications are skipped. It
+  connects at the first call and again after the application was closed. `cmd.socket.io` says why it
+  cannot, with the reasons `not_running`, `clients` (more than one client, so none can be chosen),
+  `token`, `connect` and `closed`.
 - **Client table**: `LocalSocket::bind_clients` binds in client-table mode, which creates no
   `<name>.token` file. `add_client(name, ceiling)` writes `<name>@<client>.token` (owner-only,
   exclusive creation, same owner check as the session token) and returns its path. The client

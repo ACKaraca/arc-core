@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::encode::{Summary, diagnostic_json};
 use super::events::Hub;
-use super::{Answer, Failure, Server};
+use super::{Answer, Failure, ProposedChange, Server};
 use crate::command_line::{CommandLine, LineStep, Submitted, Target as LineTarget};
 use crate::context::Session;
 use crate::error::codes;
@@ -133,6 +133,7 @@ impl Server<'_> {
         if preview {
             return self.preview(document, session, invocation);
         }
+        self.approve(doc_id, document, session, &mut invocation)?;
         let outcome = self.invoke(document, session, invocation, true)?;
         Ok(Self::settle(hub, doc_id, document, session, &outcome))
     }
@@ -211,7 +212,10 @@ impl Server<'_> {
         let mut extra = Map::new();
         let mut runner = |mut invocation: Invocation| -> arc_base::Result<Outcome> {
             invocation.cancel = cancel.clone();
-            match self.invoke(document, session, invocation, true) {
+            let answer = self
+                .approve(doc_id, document, session, &mut invocation)
+                .and_then(|()| self.invoke(document, session, invocation, true));
+            match answer {
                 Ok(outcome) => {
                     ran = Some(Self::settle(hub, doc_id, document, session, &outcome));
                     Ok(outcome)
@@ -257,6 +261,22 @@ impl Server<'_> {
         key: &str,
     ) -> Answer {
         let _run = Self::lock_run(target.state);
+        if self.approver.is_some() {
+            let command = match direction {
+                Direction::Undo => "history.undo",
+                Direction::Redo => "history.redo",
+            };
+            self.ask(
+                target.document,
+                ProposedChange {
+                    document: target.id.to_owned(),
+                    command: command.to_owned(),
+                    params: Value::Null,
+                    summary: Value::Null,
+                },
+                cancel,
+            )?;
+        }
         {
             // From here on the step runs to its end: `command.cancel` answers `cancelled: false`.
             let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);

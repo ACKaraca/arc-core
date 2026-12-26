@@ -28,11 +28,16 @@ use std::thread::{self, JoinHandle};
 use arc_base::{Error, Result};
 use arc_command::headless;
 use arc_command::protocol::{
-    ConnectionObserver, HANDSHAKE_TIMEOUT, LocalSocket, SocketConfig, SocketStop,
+    ACTIVE_DOCUMENT, ConnectionObserver, HANDSHAKE_TIMEOUT, LiveDocuments, LocalSocket,
+    SocketConfig, SocketStop,
 };
 use arc_command::{Log, LogLevel, Permission, Registry, Server, ServerConfig, ViewRenderer};
 use arc_doc::Document;
 use toml::{Table, Value};
+
+mod approvals;
+
+pub use approvals::{Answer, Approvals, Question, UNASKED_RUN};
 
 use crate::codes;
 use crate::product::ProductBuilder;
@@ -50,6 +55,9 @@ pub const TABLE: &str = "automation";
 
 /// The key of the grants array inside [`TABLE`].
 pub const GRANTS: &str = "grants";
+
+/// The label of the client the assistant panel allows.
+pub const ASSISTANT: &str = "Assistant";
 
 /// The base name of the socket and token files.
 pub const SOCKET_NAME: &str = "automation";
@@ -294,6 +302,39 @@ pub struct Connection {
     pub permissions: BTreeSet<Permission>,
 }
 
+/// What the window shows of the automation switch and asks about.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AutomationView {
+    /// The effective value of [`ENABLED`].
+    pub enabled: bool,
+    /// The error code of a start or serving that failed.
+    pub failure: Option<String>,
+    /// The clients the socket admits.
+    pub clients: Vec<ClientInfo>,
+    /// The open connections.
+    pub connections: Vec<Connection>,
+    /// The change that waits for an answer.
+    pub question: Option<Question>,
+    /// How many more changes apply without a question.
+    pub unasked: u32,
+    /// The settings a Model Context Protocol client needs to connect, when the command-line
+    /// program of the product is beside the application.
+    pub setup: Option<String>,
+}
+
+/// What the user asks of the automation switch in the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutomationRequest {
+    /// Turn automation on and let the client [`ASSISTANT`] read and edit.
+    AllowAssistant,
+    /// Take the grant of this client away.
+    Revoke(String),
+    /// Answer the question of this number.
+    Answer(u64, Answer),
+    /// End a run without questions.
+    AskAgain,
+}
+
 /// What the socket threads report and the user interface reads. Guarded by one lock that is
 /// held only for the copy or update of its fields.
 #[derive(Debug, Default)]
@@ -344,7 +385,7 @@ impl Shared {
 
 /// The socket's observer: records the connections that pass their handshake and forgets them
 /// when they end. It takes no socket lock.
-struct Observer(Arc<Shared>);
+struct Observer(Arc<Shared>, Arc<Approvals>);
 
 impl ConnectionObserver for Observer {
     fn opened(&self, connection: u64, client_id: String) {
@@ -368,6 +409,8 @@ impl ConnectionObserver for Observer {
     fn closed(&self, connection: u64) {
         let removed = self.0.model().connections.remove(&connection).is_some();
         if removed {
+            // A run the user started ends with the client it was for.
+            self.1.ask_again();
             self.0.changed();
         }
     }
@@ -386,6 +429,8 @@ pub struct Automation {
     running: Option<Running>,
     shared: Arc<Shared>,
     next_client: u64,
+    documents: Arc<LiveDocuments>,
+    approvals: Arc<Approvals>,
 }
 
 impl std::fmt::Debug for Automation {
@@ -449,10 +494,50 @@ impl Automation {
         rx
     }
 
+    /// Serves `document` as the active document of the window, or none.
+    pub fn publish(&self, document: Option<&Arc<Document>>) {
+        self.documents.publish(ACTIVE_DOCUMENT, document);
+    }
+
+    /// The changes of clients that wait for the user's answer.
+    #[must_use]
+    pub fn approvals(&self) -> &Approvals {
+        &self.approvals
+    }
+
+    /// Carries out `request` of the window on the settings of `store`, which are saved to `file`.
+    ///
+    /// # Errors
+    /// As [`grant`](Self::grant) and [`revoke`](Self::revoke).
+    pub fn carry_out(
+        &mut self,
+        store: &mut SettingsStore,
+        file: Option<&Path>,
+        request: &AutomationRequest,
+    ) -> Result<()> {
+        match request {
+            AutomationRequest::AllowAssistant => {
+                let permissions = [Permission::Read, Permission::Edit].into();
+                self.grant(store, file, ASSISTANT, permissions)?;
+                let on = SettingValue::Bool(true);
+                crate::settings_editor::set(store, Scope::User, ENABLED, on, file)
+            }
+            AutomationRequest::Revoke(client) => self.revoke(store, file, client).map(drop),
+            AutomationRequest::Answer(number, answer) => {
+                self.approvals.answer(*number, *answer);
+                Ok(())
+            }
+            AutomationRequest::AskAgain => {
+                self.approvals.ask_again();
+                Ok(())
+            }
+        }
+    }
+
     /// Binds the socket in `directory` and serves `product`'s commands on a thread, with one
-    /// client per grant with permissions. `renderer` answers `view.render`; `documents` are the
-    /// documents the socket serves (the application passes none yet). Does nothing when the
-    /// socket already listens.
+    /// client per grant with permissions. `renderer` answers `view.render`. The socket serves the
+    /// document of [`publish`](Self::publish), and every change waits for an answer in
+    /// [`approvals`](Self::approvals). Does nothing when the socket already listens.
     ///
     /// # Errors
     /// The errors of `arc_command`'s `LocalSocket::bind_clients` (`cmd.socket.*`, for example
@@ -464,7 +549,6 @@ impl Automation {
         directory: &Path,
         product: &headless::Product,
         renderer: Option<Arc<dyn ViewRenderer>>,
-        documents: BTreeMap<String, Document>,
         grants: &[Grant],
     ) -> Result<()> {
         if self.is_running() {
@@ -472,7 +556,7 @@ impl Automation {
         }
         self.reap();
         self.shared.model().failure = None;
-        let outcome = self.bind_and_serve(directory, product, renderer, documents, grants);
+        let outcome = self.bind_and_serve(directory, product, renderer, grants);
         if let Err(error) = &outcome {
             self.release();
             self.shared.model().failure = Some(error.code().to_owned());
@@ -485,7 +569,6 @@ impl Automation {
         directory: &Path,
         product: &headless::Product,
         renderer: Option<Arc<dyn ViewRenderer>>,
-        documents: BTreeMap<String, Document>,
         grants: &[Grant],
     ) -> Result<()> {
         let config = SocketConfig {
@@ -510,17 +593,20 @@ impl Automation {
         let (name, version) = (product.name.clone(), product.version.clone());
         let serving = Arc::clone(&socket);
         let shared = Arc::clone(&self.shared);
+        let documents = Arc::clone(&self.documents);
+        let approvals = Arc::clone(&self.approvals);
         let worker = thread::Builder::new()
             .name("arc-automation".into())
             .spawn(move || {
                 let mut config = ServerConfig::new(name, version, ALL_PERMISSIONS);
                 config.last = last;
-                let server = Server::new(&registry, &documents, config, &TraceLog);
+                let server = Server::live(&registry, &documents, config, &TraceLog)
+                    .with_approver(&*approvals);
                 let server = match renderer.as_deref() {
                     Some(renderer) => server.with_view_renderer(renderer),
                     None => server,
                 };
-                let observer = Observer(Arc::clone(&shared));
+                let observer = Observer(Arc::clone(&shared), Arc::clone(&approvals));
                 let result = serving.serve_observed(&server, &observer);
                 if let Err(e) = &result {
                     tracing::warn!(error = %e, "automation socket stopped with an error");
@@ -692,7 +778,7 @@ impl Automation {
             if self.is_running() {
                 self.reconcile(&effective)
             } else {
-                self.start(directory, product, renderer, BTreeMap::new(), &effective)
+                self.start(directory, product, renderer, &effective)
             }
         } else {
             self.stop();
@@ -748,11 +834,6 @@ mod tests {
             time_unix_ms: 0,
         };
         arc_shell_sample::product(Arc::new(arc_command::FixedClock(0)), owner).unwrap()
-    }
-
-    #[cfg(unix)]
-    fn no_documents() -> BTreeMap<String, Document> {
-        BTreeMap::new()
     }
 
     fn set(list: &[(&str, &[Permission])]) -> Vec<Grant> {
@@ -976,7 +1057,7 @@ mod tests {
             .unwrap();
         let changes = automation.subscribe();
         automation
-            .start(&run, &product(), None, no_documents(), &grants(&store))
+            .start(&run, &product(), None, &grants(&store))
             .unwrap();
         let socket = automation.socket_path().unwrap().to_owned();
         let clients = automation.clients();
@@ -1064,7 +1145,7 @@ mod tests {
             ));
             assert!(answer.is_some_and(|a| a.get("result").is_some()));
         };
-        let edit = r#"{"jsonrpc":"2.0","id":3,"method":"command.run","params":{"document":"main","command":"shell.layer.create","params":{"name":"walls"}}}"#;
+        let edit = r#"{"jsonrpc":"2.0","id":3,"method":"command.run","params":{"document":"active","command":"shell.layer.create","params":{"name":"walls"}}}"#;
         let ping = r#"{"jsonrpc":"2.0","id":4,"method":"arc.ping","params":{}}"#;
 
         let d = dir("au-rv");
@@ -1088,12 +1169,11 @@ mod tests {
             .unwrap();
         let changes = automation.subscribe();
         let product = product();
-        let documents = BTreeMap::from([(
-            "main".to_owned(),
-            Document::new(product.types.clone(), product.evaluators.clone()).unwrap(),
-        )]);
+        let document = Document::new(product.types.clone(), product.evaluators.clone()).unwrap();
+        automation.publish(Some(&Arc::new(document)));
+        automation.approvals().run_unasked();
         automation
-            .start(&d.join("run"), &product, None, documents, &grants(&store))
+            .start(&d.join("run"), &product, None, &grants(&store))
             .unwrap();
         let socket = automation.socket_path().unwrap().to_owned();
         let clients = automation.clients();
@@ -1167,13 +1247,7 @@ mod tests {
             .grant(&mut store, None, "tool", [Permission::Read].into())
             .unwrap();
         automation
-            .start(
-                &d.join("run"),
-                &product(),
-                None,
-                no_documents(),
-                &grants(&store),
-            )
+            .start(&d.join("run"), &product(), None, &grants(&store))
             .unwrap();
         let changes = automation.subscribe();
         let before = automation.clients()[0].clone();
@@ -1243,9 +1317,7 @@ mod tests {
         std::fs::create_dir_all(&run).unwrap();
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut automation = Automation::new();
-        let error = automation
-            .start(&run, &product(), None, no_documents(), &[])
-            .unwrap_err();
+        let error = automation.start(&run, &product(), None, &[]).unwrap_err();
         assert_eq!(error.code(), "cmd.socket.directory");
         assert!(!automation.is_running());
         assert_eq!(
@@ -1254,9 +1326,7 @@ mod tests {
         );
 
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
-        automation
-            .start(&run, &product(), None, no_documents(), &[])
-            .unwrap();
+        automation.start(&run, &product(), None, &[]).unwrap();
         assert!(automation.is_running());
         assert_eq!(automation.failure(), None);
         automation.stop();
@@ -1268,9 +1338,7 @@ mod tests {
         let d = dir("au-se");
         let run = d.join("run");
         let mut automation = Automation::new();
-        automation
-            .start(&run, &product(), None, no_documents(), &[])
-            .unwrap();
+        automation.start(&run, &product(), None, &[]).unwrap();
         let socket = automation.socket_path().unwrap().to_owned();
         assert!(socket.exists());
 
@@ -1285,9 +1353,7 @@ mod tests {
         assert!(!socket.exists(), "the socket file is removed");
 
         // The switch can be turned on again.
-        automation
-            .start(&run, &product(), None, no_documents(), &[])
-            .unwrap();
+        automation.start(&run, &product(), None, &[]).unwrap();
         assert!(automation.is_running());
         assert_eq!(automation.failure(), None);
         automation.stop();
@@ -1402,9 +1468,7 @@ mod tests {
         let run = d.join("run");
         let mut store = fresh();
         let mut automation = Automation::new();
-        automation
-            .start(&run, &product(), None, no_documents(), &[])
-            .unwrap();
+        automation.start(&run, &product(), None, &[]).unwrap();
         // The next client's token file already exists, so the socket refuses the add.
         let occupied = run.join(format!("{SOCKET_NAME}@client-1.token"));
         std::fs::write(&occupied, "occupied").unwrap();

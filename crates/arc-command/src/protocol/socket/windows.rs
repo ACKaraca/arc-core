@@ -371,6 +371,15 @@ impl Channel for Stream {
     }
 }
 
+/// Connects to the pipe at `endpoint` as a client.
+pub(super) fn connect(endpoint: &Path) -> io::Result<Stream> {
+    let path = endpoint
+        .to_str()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let pipe = Pipe::connect_by_path_with_wait_mode(path, ConnectWaitMode::Timeout(WAIT))?;
+    Stream::new(pipe, &Arc::new(AtomicUsize::new(0)))
+}
+
 /// Connects to the pipe of a socket so that its `accept` returns. The returned connection must be
 /// kept until `serve` has returned: a connection that is closed before the accept takes it can be
 /// lost.

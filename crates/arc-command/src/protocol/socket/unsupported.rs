@@ -59,6 +59,10 @@ pub(super) fn prepare_directory(_: &Path) -> Result<(), Error> {
     Err(unsupported())
 }
 
+pub(super) fn connect(_: &Path) -> io::Result<Stream> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
 pub(super) type Held = ();
 
 pub(super) fn wake(_: &Path) -> Held {}

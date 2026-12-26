@@ -71,6 +71,7 @@ cmd-macro-malformed = Makronun { $line }. satırı geçerli değil.
 cmd-macro-version-unsupported = { $version } makro biçimi sürümü desteklenmiyor.
 cmd-macro-limit-exceeded = Makro bir boyut veya sayı sınırını aşıyor.
 cmd-socket-disabled = Otomasyon etkinleştirilmemiş.
+cmd-change-declined = Uygulamadaki kişi değişikliği onaylamadı.
 cmd-socket-unauthorized = Bağlantı reddedildi.
 cmd-socket-unsupported = Yerel otomasyon bağlantıları bu platformda henüz kullanılamıyor.
 cmd-socket-directory = Otomasyon bağlantısının klasörü yalnızca size ait değil.

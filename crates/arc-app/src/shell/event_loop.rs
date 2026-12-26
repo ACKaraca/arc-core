@@ -26,8 +26,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 use super::platform::{self, Done, FileDialogs, NativeDialogs, NativeMenu};
 use super::prompts::UNTITLED;
 use super::{FrameInput, Request, Shell, ShellConfig, UserFiles, WindowModel, prefs};
-use crate::application::{Application, Closed, TabId};
-use crate::automation::{self, Automation};
+use crate::application::{Application, Closed, Tab, TabId};
+use crate::automation::{self, Automation, AutomationView};
 use crate::codes;
 use crate::locale::Localizer;
 use crate::settings::SettingValue;
@@ -35,6 +35,9 @@ use crate::single_instance::SingleInstance;
 
 /// How often a running instance looks for the files other starts forward.
 const FORWARD_POLL: Duration = Duration::from_millis(250);
+
+/// How often a window whose automation socket listens looks for changes and questions of clients.
+const AUTOMATION_POLL: Duration = Duration::from_millis(100);
 /// The longest wait for a redraw that no input asks for.
 const MAX_WAKE: Duration = Duration::from_secs(60);
 /// The shortest time between two attempts to replace a lost graphics device.
@@ -112,6 +115,7 @@ pub fn run(startup: Startup) -> Result<()> {
     }
     let mut localizer = startup.localizer;
     prefs::apply_language(&app, &mut localizer, &startup.os_locales);
+    let setup = mcp_setup(&app);
     let mut handler = Handler {
         app,
         shell,
@@ -132,11 +136,30 @@ pub fn run(startup: Startup) -> Result<()> {
         automation: Automation::new(),
         automation_dir: startup.automation_dir,
         automation_applied: None,
+        automation_revision: None,
+        automation_setup: setup,
         reopen: false,
         replaced: None,
     };
     event_loop.run_app(&mut handler).map_err(window_error)?;
     handler.failure.map_or(Ok(()), Err)
+}
+
+/// The connection settings of the product for a Model Context Protocol client, in the form most
+/// clients read; `None` when the product's command-line program is not beside the application.
+fn mcp_setup(app: &Application) -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    let stem = program.file_stem()?.to_str()?;
+    let extension = std::env::consts::EXE_SUFFIX;
+    let cli = program.with_file_name(format!("{stem}-cli{extension}"));
+    if !cli.is_file() {
+        return None;
+    }
+    let name = &app.product().headless().name;
+    let setup = serde_json::json!({
+        "mcpServers": { name: { "command": cli.to_str()?, "args": ["mcp", "--attach"] } }
+    });
+    serde_json::to_string_pretty(&setup).ok()
 }
 
 /// One viewport texture copied into the format the egui renderer samples.
@@ -189,6 +212,10 @@ struct Handler {
     automation_dir: Option<PathBuf>,
     /// The effective value of the automation switch the socket was last applied for.
     automation_applied: Option<bool>,
+    /// The active tab and its revision when the window last looked for changes of clients.
+    automation_revision: Option<(TabId, u64)>,
+    /// What [`AutomationView::setup`] shows.
+    automation_setup: Option<String>,
     /// The windows of a lost device are gone and the new ones are not open yet.
     reopen: bool,
     /// When a lost device was last replaced.
@@ -706,6 +733,18 @@ impl Handler {
             }
             return;
         }
+        if let Request::Automation(request) = request {
+            let file = self.shell.files.as_ref().map(|f| f.settings.clone());
+            let settings = self.app.settings_mut();
+            if let Err(e) = self
+                .automation
+                .carry_out(settings, file.as_deref(), request)
+            {
+                self.shell.report(&self.app, e);
+            }
+            self.request_redraw_all();
+            return;
+        }
         let mut dialogs = NativeDialogs {
             localize: Some(&self.localizer),
         };
@@ -842,13 +881,19 @@ impl ApplicationHandler for Handler {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.receive_forwarded();
         self.apply_automation();
+        self.show_automation();
         // The loss callback runs when the device is polled.
         let _ = self.gpu.device().poll(wgpu::PollType::Poll);
         if self.reopen || self.gpu.is_lost() {
             self.replace_device(event_loop);
         }
         let now = Instant::now();
-        let mut next = self.instance.as_ref().map(|_| now + FORWARD_POLL);
+        // The socket's threads change documents and ask questions without waking the window.
+        let mut next = if self.automation.is_running() {
+            Some(now + AUTOMATION_POLL)
+        } else {
+            self.instance.as_ref().map(|_| now + FORWARD_POLL)
+        };
         if self.reopen || self.gpu.is_lost() {
             let retry = now + DEVICE_RETRY;
             next = Some(next.map_or(retry, |n| n.min(retry)));
@@ -929,6 +974,31 @@ impl Handler {
             }
         }
         self.request_redraw_all();
+    }
+
+    /// Serves the active document to the clients and draws the window again when a client changed
+    /// it, connected, or asks about a change.
+    fn show_automation(&mut self) {
+        if self.automation_dir.is_none() {
+            return;
+        }
+        let tab = self.app.active().and_then(|t| self.app.tab(t).ok());
+        self.automation.publish(tab.map(Tab::shared_document));
+        let revision = tab.map(|t| (t.id(), t.document().snapshot().revision()));
+        let moved = self.automation_revision != revision;
+        self.automation_revision = revision;
+        let view = AutomationView {
+            enabled: self.automation_applied == Some(true),
+            failure: self.automation.failure(),
+            clients: self.automation.clients(),
+            connections: self.automation.connections(),
+            question: self.automation.approvals().question(),
+            unasked: self.automation.approvals().unasked(),
+            setup: self.automation_setup.clone(),
+        };
+        if self.shell.set_automation(Some(view)) || moved {
+            self.request_redraw_all();
+        }
     }
 
     /// Starts or stops the automation socket when the effective value of its switch changed since

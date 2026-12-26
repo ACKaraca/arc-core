@@ -12,10 +12,12 @@
 //! a further `command.run` waits its turn. The rules are specified in
 //! `docs/crates/arc-command.md`.
 
+mod approve;
 mod encode;
 pub mod errors;
 mod events;
 mod framing;
+mod live;
 mod mcp;
 mod query;
 mod run;
@@ -36,8 +38,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+pub use approve::{Approver, ProposedChange};
 pub use events::{EVENT_OBJECTS, EVENT_QUEUE, EVENTS};
 pub use framing::{PipeReader, PipeWriter, pipe};
+pub use live::{ACTIVE_DOCUMENT, LiveDocuments};
 pub use mcp::{MCP_FIXED_TOOLS, MCP_VERSIONS, McpConfig, tool_name};
 pub use query::MAX_PAGE;
 #[cfg(windows)]
@@ -46,7 +50,7 @@ pub use socket::random_token;
 pub use socket::{
     ConnectionObserver, HANDSHAKE_TIMEOUT, LocalSocket, MAX_CLIENT_NAME_BYTES, MAX_CLIENTS,
     MAX_CONNECTIONS, MAX_HANDSHAKE_BYTES, MAX_HANDSHAKING, NoObserver, SOCKET_PATH_LIMIT,
-    SocketConfig, SocketStop,
+    SocketClient, SocketConfig, SocketStop,
 };
 pub use view::{
     DEFAULT_DISPLAY_MODE, DEFAULT_SIZE, DEFAULT_VIEW, MAX_INLINE_BYTES, MAX_PIXELS, MAX_SECTIONS,
@@ -65,6 +69,7 @@ use crate::selection::LastHook;
 use crate::spec::{CommandSpec, Permission, Surface};
 use events::Hub;
 use framing::{Frame, next_frame};
+use live::{Held, Source};
 use run::{DocState, Target};
 
 /// The protocol's largest message, in bytes, newline excluded.
@@ -243,13 +248,12 @@ impl ServerConfig {
 /// identifier clients name them with.
 pub struct Server<'a> {
     registry: &'a Registry,
-    documents: &'a BTreeMap<String, Document>,
-    /// What every session shares about each document.
-    states: BTreeMap<String, Arc<DocState>>,
+    documents: Source<'a>,
     config: ServerConfig,
     log: &'a dyn Log,
     recorder: Option<&'a Recorder>,
     renderer: Option<&'a dyn ViewRenderer>,
+    approver: Option<&'a dyn Approver>,
 }
 
 impl std::fmt::Debug for Server<'_> {
@@ -292,7 +296,7 @@ struct Job<'a> {
     id: Value,
     key: String,
     doc_id: String,
-    document: &'a Document,
+    document: Held<'a>,
     state: Arc<DocState>,
     session: Session,
     work: Work,
@@ -521,18 +525,44 @@ impl<'a> Server<'a> {
         config: ServerConfig,
         log: &'a dyn Log,
     ) -> Self {
+        Self::over(registry, Source::fixed(documents), config, log)
+    }
+
+    /// A server of the documents a host publishes while it runs.
+    #[must_use]
+    pub fn live(
+        registry: &'a Registry,
+        documents: &'a LiveDocuments,
+        config: ServerConfig,
+        log: &'a dyn Log,
+    ) -> Self {
+        Self::over(registry, Source::Live(documents), config, log)
+    }
+
+    fn over(
+        registry: &'a Registry,
+        documents: Source<'a>,
+        config: ServerConfig,
+        log: &'a dyn Log,
+    ) -> Self {
         Self {
             registry,
             documents,
-            states: documents
-                .keys()
-                .map(|id| (id.clone(), Arc::default()))
-                .collect(),
             config,
             log,
             recorder: None,
             renderer: None,
+            approver: None,
         }
+    }
+
+    /// Asks `approver` before a client changes a document: a command that does more than read is
+    /// previewed first and runs only when it is approved, on the revision of the preview, and so
+    /// do the steps of the history.
+    #[must_use]
+    pub fn with_approver(mut self, approver: &'a dyn Approver) -> Self {
+        self.approver = Some(approver);
+        self
     }
 
     /// Attaches the renderer of `view.render` and the MCP `render_view` tool. Without one both
@@ -683,7 +713,7 @@ impl<'a> Server<'a> {
             } = job;
             let target = Target {
                 id: &doc_id,
-                document,
+                document: &document,
                 state: &state,
             };
             // A request queued before the revocation never starts: it is answered as cancelled.
@@ -726,8 +756,8 @@ impl<'a> Server<'a> {
         }
     }
 
-    /// Answers one command method (`command.list`, `command.describe`, `command.validate` or
-    /// `command.run`) with `params` as a request would, without framing or threads: in a
+    /// Answers one command, query or history method (`command.list`, `command.describe`,
+    /// `command.validate`, `command.run`, `history.undo`, `history.redo` or a query) with `params` as a request would, without framing or threads: in a
     /// session granted the whole `ceiling`, with `command.run` executed on the calling thread.
     /// The headless runner answers its one-shot subcommands with it.
     ///
@@ -750,7 +780,7 @@ impl<'a> Server<'a> {
                         None,
                         &Target {
                             id: &p.document,
-                            document,
+                            document: &document,
                             state: &state,
                         },
                         &session,
@@ -758,6 +788,28 @@ impl<'a> Server<'a> {
                         p.preview,
                     )
                 }),
+                "history.undo" | "history.redo" => decode::<DocumentParams>(method, params)
+                    .and_then(|p| {
+                        let (document, state) = self.document_state(&p.document)?;
+                        let direction = if method == "history.undo" {
+                            Direction::Undo
+                        } else {
+                            Direction::Redo
+                        };
+                        let target = Target {
+                            id: &p.document,
+                            document: &document,
+                            state: &state,
+                        };
+                        self.step_job(
+                            &target,
+                            &session,
+                            direction,
+                            &Cancel::new(),
+                            &Pending::default(),
+                            "",
+                        )
+                    }),
                 _ => self.query(&session, method, params, &AtomicBool::new(false)),
             }
         }))
@@ -787,7 +839,7 @@ impl<'a> Server<'a> {
             "command.list" => decode::<ListParams>(method, params).and_then(|p| {
                 let snapshot = p
                     .document
-                    .map(|d| self.document(&d).map(Document::snapshot))
+                    .map(|d| self.document(&d).map(|d| d.snapshot()))
                     .transpose()?;
                 let commands: Vec<Value> = self
                     .registry
@@ -801,7 +853,7 @@ impl<'a> Server<'a> {
                 let spec = self.command(&p.command)?;
                 let snapshot = p
                     .document
-                    .map(|d| self.document(&d).map(Document::snapshot))
+                    .map(|d| self.document(&d).map(|d| d.snapshot()))
                     .transpose()?;
                 Ok(self.entry(&spec, session, snapshot.as_ref()))
             }),
@@ -869,18 +921,16 @@ impl<'a> Server<'a> {
         Failure::from(error)
     }
 
-    fn document_state(&self, id: &str) -> Result<(&'a Document, Arc<DocState>), Failure> {
-        let document = self.document(id)?;
-        let state = self.states.get(id).map(Arc::clone).unwrap_or_default();
-        Ok((document, state))
-    }
-
-    fn document(&self, id: &str) -> Result<&'a Document, Failure> {
+    fn document_state(&self, id: &str) -> Result<(Held<'a>, Arc<DocState>), Failure> {
         self.documents.get(id).ok_or_else(|| {
             Error::new(codes::DOCUMENT_UNKNOWN)
                 .with_arg("document", id)
                 .into()
         })
+    }
+
+    fn document(&self, id: &str) -> Result<Held<'a>, Failure> {
+        self.document_state(id).map(|(document, _)| document)
     }
 
     /// The command named `name`, which must be exposed on the configured surface.

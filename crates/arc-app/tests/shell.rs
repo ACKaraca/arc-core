@@ -63,6 +63,9 @@ impl Localize for Names {
                 "app-close-save" => "Save",
                 "app-close-discard" => "Discard",
                 "app-close-cancel" => "Cancel",
+                "app-assistant-apply" => "Apply",
+                "app-assistant-decline" => "Decline",
+                "app-assistant-apply-run" => "Apply 50",
                 "app-menu-file" => "File",
                 "app-menu-edit" => "Edit",
                 "app-command-file-new" => "New",
@@ -2311,4 +2314,73 @@ fn a_contextual_tab_takes_over_unless_the_shell_only_offers_it() {
         let expected = if offer { "Home" } else { "Picked" };
         assert_eq!(current(&mut shell, &mut app).as_deref(), Some(expected));
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_change_of_a_client_is_shown_and_answered_in_the_window() {
+    use arc_app::automation::{Answer, Automation, AutomationRequest, AutomationView};
+    use arc_command::protocol::Approver;
+
+    let dir = TempDir::new("assistant");
+    let mut app = app(&dir.0, false);
+    app.new_document().unwrap();
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let automation = Automation::new();
+    let document = app.tab(app.active().unwrap()).unwrap().document();
+    let change = arc_command::protocol::ProposedChange {
+        document: "active".into(),
+        command: "test.file.export".into(),
+        params: serde_json::json!({"path": "wall"}),
+        summary: serde_json::json!({"created": ["a", "b"], "modified": [], "deleted": []}),
+    };
+    let question = std::thread::scope(|scope| {
+        let cancel = arc_base::Cancel::new();
+        let asked = scope.spawn({
+            let cancel = cancel.clone();
+            let desk = automation.approvals();
+            move || desk.approve(document, change, &cancel)
+        });
+        let question = loop {
+            if let Some(q) = automation.approvals().question() {
+                break q;
+            }
+            std::thread::yield_now();
+        };
+        cancel.cancel();
+        assert!(!asked.join().unwrap());
+        question
+    });
+    let number = question.number;
+    assert!(shell.set_automation(Some(AutomationView {
+        question: Some(question),
+        ..AutomationView::default()
+    })));
+    // The first frame measures the card, the second draws it in its place.
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert!(
+        run.nodes
+            .iter()
+            .any(|n| n.value() == Some("path: \"wall\""))
+    );
+    for (name, answer) in [
+        ("Apply", Answer::Apply),
+        ("Decline", Answer::Decline),
+        ("Apply 50", Answer::ApplyRun),
+    ] {
+        let events = click(button(&run.nodes, name));
+        let clicked = frame(&mut shell, &mut app, &ctx, events, Vec::new(), false);
+        assert_eq!(
+            clicked.requests,
+            [Request::Automation(AutomationRequest::Answer(
+                number, answer
+            ))]
+        );
+    }
+    shell.set_automation(Some(AutomationView::default()));
+    let run = frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert!(run.nodes.iter().all(|n| n.label() != Some("Apply")));
 }

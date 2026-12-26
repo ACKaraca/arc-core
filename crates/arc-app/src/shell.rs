@@ -19,6 +19,7 @@
 //! files after a change. Each floating dock tree is a secondary window: [`Shell::windows`]
 //! models them and [`Shell::frame_window`] composes one.
 
+mod assistant;
 pub mod chrome;
 pub mod event_loop;
 pub mod interaction;
@@ -29,6 +30,7 @@ pub mod prompts;
 mod start;
 pub mod workspaces;
 
+pub use assistant::AssistantPanel;
 pub use chrome::{
     ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
     InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice, StatusItem, StatusProbe,
@@ -70,6 +72,7 @@ use arc_ui::{
 use serde_json::{Map, Value as Json};
 
 use crate::application::{Application, TabId, session_for};
+use crate::automation::{AutomationRequest, AutomationView};
 use crate::codes;
 use crate::commands::{self, SelectMode, SelectParams};
 use crate::locale::Localizer;
@@ -312,6 +315,8 @@ pub struct PanelContext<'a> {
     pub overlays: &'a [arc_ui::ProductOverlay],
     /// The plane the active tab's point input lands on (see [`WorkPlaneProbe`]).
     pub work_plane: Option<arc_ui::WorkPlane>,
+    /// The automation switch, its clients and connections; `None` where it is not available.
+    pub automation: Option<&'a AutomationView>,
 }
 
 /// What a panel asks the shell to do after drawing.
@@ -347,6 +352,8 @@ pub enum Action {
         /// The new value, or `None` to reset.
         value: Option<SettingValue>,
     },
+    /// Change who may connect to the application, or answer a client's question.
+    Automation(AutomationRequest),
 }
 
 /// A panel of the dock. The factory of a registered panel returns it boxed (see [`panel`]).
@@ -425,6 +432,9 @@ pub enum Request {
         /// The command and its parameters; the chosen file is added as `path`.
         then: Intent,
     },
+    /// Something for the automation switch. It belongs to the event loop, so
+    /// [`platform::carry_out`] changes nothing for it.
+    Automation(AutomationRequest),
 }
 
 /// What one frame reads.
@@ -823,6 +833,8 @@ pub struct Shell {
     pending: Vec<Request>,
     /// Since when a drawing has been prepared without a pause.
     working_since: Option<f64>,
+    /// What the window shows of the automation switch.
+    automation: Option<AutomationView>,
     files: Option<UserFiles>,
     recent_written: Option<Vec<RecentEntry>>,
     log_ring: Option<LogRing>,
@@ -1080,6 +1092,7 @@ impl Shell {
             pending: Vec::new(),
             working_since: None,
             files: None,
+            automation: None,
             recent_written: None,
             log_ring: None,
             settings_changed: false,
@@ -1216,6 +1229,14 @@ impl Shell {
     #[must_use]
     pub fn notifications(&self) -> &Notifications {
         &self.notifications
+    }
+
+    /// What the window shows of the automation switch; `None` where it is not available. Returns
+    /// whether that changed, so the window draws again.
+    pub fn set_automation(&mut self, view: Option<AutomationView>) -> bool {
+        let changed = self.automation != view;
+        self.automation = view;
+        changed
     }
 
     /// The sessions the recovery prompt lists; the prompt shows while this is not empty.
@@ -2133,6 +2154,7 @@ impl Shell {
             let asking = &mut self.asking;
             let closing = self.closing;
             let log_ring = self.log_ring.as_ref();
+            let automation = self.automation.as_ref();
             let idle = &mut self.idle;
             let start_state = &mut self.start;
             let icons = self.icons.as_ref().map(|(_, icons)| icons);
@@ -2173,6 +2195,9 @@ impl Shell {
                 if main && notifications.active().next().is_some() {
                     show_notifications(ui, notifications, &colors, input.localize, &mut actions);
                 }
+                if main && let Some(automation) = automation {
+                    assistant::question(ui, app_ref, automation, input.localize, &mut actions);
+                }
                 let Some(layout) = layout.as_deref_mut() else {
                     return;
                 };
@@ -2196,6 +2221,7 @@ impl Shell {
                         icons,
                         overlays: &overlays,
                         work_plane,
+                        automation,
                     };
                     draw_panel(ui, p.as_mut(), &mut cx);
                 };
@@ -2756,6 +2782,10 @@ impl Shell {
             }
             Action::Shell(action) => self.shell_action(app, action, requests),
             Action::Setting { key, value } => self.set_setting(app, &key, value),
+            Action::Automation(request) => {
+                requests.push(Request::Automation(request));
+                Ok(())
+            }
             // A command of a menu or a key binding starts the way a toolbar button's does: through
             // the tab's controller when it has one, else on the shell's command line.
             Action::Start(intent) if self.controlled(app) => {
