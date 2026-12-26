@@ -1179,7 +1179,10 @@ pub(crate) fn session_for(read_only: bool, session: &Session) -> Cow<'_, Session
 /// The banner of a native document: it has no recovery journal, so its unsaved changes are lost
 /// if the application stops.
 fn unprotected_banner() -> Banner {
-    Banner::new("app-document-unprotected")
+    Banner {
+        message_id: "app-document-unprotected",
+        arguments: BTreeMap::new(),
+    }
 }
 
 /// The identity of `path` for comparisons: its canonical form. A file that does not exist yet
