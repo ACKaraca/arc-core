@@ -387,7 +387,7 @@ impl CommandLineView {
             action = keyword_buttons(ui, direction, prompt, context.localize).or(action);
         }
         // Space ends the input like Enter, except where the prompt takes free text or the
-        // typed text already holds a space.
+        // typed text already holds a space or is a command identifier, which takes parameters.
         let space_submits = self.space_submits
             && !prompt.is_some_and(|p| {
                 p.accepts
@@ -402,6 +402,11 @@ impl CommandLineView {
             if space_submits
                 && self.input.ends_with(' ')
                 && !typed.trim_start().contains(' ')
+                && (prompt.is_some()
+                    || !typed
+                        .trim_start()
+                        .trim_start_matches(['_', '-', '.'])
+                        .contains('.'))
                 && action.is_none()
             {
                 self.input = typed.trim_start().to_owned();

@@ -22,6 +22,7 @@ use arc_doc::graph::Evaluators;
 use arc_doc::package::LockOwner;
 use arc_doc::{Document, DocumentConfig, Snapshot, TypeRegistry};
 
+use crate::application::Banner;
 use crate::codes;
 use crate::settings::{Setting, SettingsRegistry};
 
@@ -138,9 +139,28 @@ pub struct PathDialog {
     pub default_name: Option<String>,
 }
 
+/// What the reader of a product's own format returns: the document, and messages to show above it,
+/// such as what the reader could not carry over. A [`Document`] alone converts into it.
+#[derive(Debug)]
+pub struct Opened {
+    /// The document.
+    pub document: Document,
+    /// Shown above the document until it is saved to another file.
+    pub banners: Vec<Banner>,
+}
+
+impl From<Document> for Opened {
+    fn from(document: Document) -> Self {
+        Self {
+            document,
+            banners: Vec::new(),
+        }
+    }
+}
+
 /// The reader of a product's own format: the document of a file, made with the configuration the
 /// application gives a document, and the session to run product commands with.
-type NativeOpen = dyn Fn(&Path, DocumentConfig, &Session) -> Result<Document> + Send + Sync;
+type NativeOpen = dyn Fn(&Path, DocumentConfig, &Session) -> Result<Opened> + Send + Sync;
 
 /// The writer of a product's own format: a document to a file, with the session to run product
 /// commands with. The session's write roots contain the file's directory.
@@ -173,12 +193,14 @@ impl NativeFormat {
     ///
     /// A command run with `arc_command::Invoker` and the session can access files only inside those
     /// subtrees, through the same checks as any other command.
-    pub fn new(
-        open: impl Fn(&Path, DocumentConfig, &Session) -> Result<Document> + Send + Sync + 'static,
+    pub fn new<D: Into<Opened>>(
+        open: impl Fn(&Path, DocumentConfig, &Session) -> Result<D> + Send + Sync + 'static,
         save: impl Fn(&Document, &Path, &Session) -> Result<()> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            open: Box::new(open),
+            open: Box::new(move |path, config, session| {
+                open(path, config, session).map(Into::into)
+            }),
             save: Arc::new(save),
         }
     }
@@ -189,7 +211,7 @@ impl NativeFormat {
         path: &Path,
         config: DocumentConfig,
         session: &Session,
-    ) -> Result<Document> {
+    ) -> Result<Opened> {
         (self.open)(path, config, session)
     }
 

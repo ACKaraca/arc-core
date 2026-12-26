@@ -785,3 +785,33 @@ fn text_typed_before_an_enter_in_the_same_frame_is_in_the_line_it_submits() {
     });
     assert_eq!(view.input, "205");
 }
+
+#[test]
+fn a_space_ends_a_command_name_but_not_an_identifier_that_takes_parameters() {
+    let ctx = egui::Context::default();
+    let commands = line_commands();
+    let context = LineContext {
+        localize: &English,
+        has_selection: false,
+        commands: &commands,
+    };
+    let completion = arc_command::line::Completion::default();
+    let status = arc_ui::LineStatus::default();
+    let submit = |text: &str| Some(LineAction::Submit(text.to_owned()));
+    for (typed, expected) in [
+        ("line ", submit("line")),
+        (".line ", submit(".line")),
+        ("app.file.save_as ", None),
+    ] {
+        let mut view = CommandLineView::default();
+        view.space_submits = true;
+        view.take_focus = true;
+        run(&ctx, Vec::new(), |ui| {
+            view.show_with(ui, status, None, false, &completion, &context)
+        });
+        let (_, action) = run(&ctx, vec![egui::Event::Text(typed.into())], |ui| {
+            view.show_with(ui, status, None, false, &completion, &context)
+        });
+        assert_eq!(action.flatten(), expected, "{typed}");
+    }
+}

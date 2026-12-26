@@ -686,7 +686,9 @@ passes the answers. Fallible functions return `arc_base::Error` with the codes i
 - `NativeFormat::new(open, save)`: `open(path, config, session)` reads the file and returns an
   `arc_doc::Document` (the application passes the document configuration: identifiers, session
   and limits). `save(document, path, session)` writes a document to a file. What the callbacks
-  receive is in [Native session](#native-session).
+  receive is in [Native session](#native-session). `open` may return an `Opened { document, banners }`
+  instead: its messages, such as what the reader could not carry over, stand above the document until it
+  is saved to another file.
 - A save creates an empty temporary file beside the target before `save` runs: exclusively, with
   `Roots::create_new`, inside the session's write roots, under a name
   `.<name>.<process id>.<number>.tmp`. A name taken by a stale file is tried with the next number,
@@ -989,7 +991,8 @@ it is registered. Without a registration the shell behaves as before.
 - `PointerKind::DoubleClick` reaches `pointer` after the second click of a double click (see
   [arc-ui](arc-ui.md)).
 - `InteractionOutput::inline_arguments` (default `false`): the command line ends the input at a
-  space like Enter (one-letter commands, keyword answers); `true` keeps the space as text so an idle
+  space like Enter (one-letter commands, keyword answers), except after a command identifier such as
+  `app.file.save_as`, which takes parameters; `true` keeps the space as text so an idle
   line takes inline arguments such as `app.file.open path=<file>`.
 - `InteractionContext::ask(intent)` queues an intent (at most 16 per call) from any method of the
   controller; after the call returns (after the viewport frame for `pointer` and `dynamic`) the
@@ -1261,6 +1264,10 @@ needs no window:
   request)` drives `Application::open`, `save_as` and `close` from them. Closing a dirty
   document never saved asks for a file after the answer to save; quitting closes every tab in
   order and stops at the first one the user keeps.
+- `Application::needs_target(tab)` tells whether saving needs a file to be chosen: for a document
+  never saved, and for one read from a file type that is not declared with `save`. Save, and the answer
+  to save when closing, then show the save dialog; the file that was read stays as it was. A document of a
+  native format is offered the native types only. The open dialog starts with a filter of all types.
 - A product command registered with `ProductBuilder::path_dialog(command, PathDialog)` (mode open
   or save, title message, filters of a label message and extensions, default name where
   `{document}` is the active document's name without extension) opens that file dialog when it

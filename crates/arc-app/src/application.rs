@@ -23,7 +23,7 @@ use arc_doc::package::{Access, Metadata, Mode, Package, ReadOnlyCause};
 use arc_doc::{Document, DocumentConfig, LoadOptions};
 
 use crate::codes;
-use crate::product::{NativeFormat, Product};
+use crate::product::{NativeFormat, Opened, Product};
 use crate::recent::RecentFiles;
 use crate::settings::SettingsStore;
 
@@ -37,8 +37,18 @@ pub struct Banner {
 }
 
 impl Banner {
+    /// A banner with the message `message_id`.
+    #[must_use]
+    pub fn new(message_id: &'static str) -> Self {
+        Self {
+            message_id,
+            arguments: BTreeMap::new(),
+        }
+    }
+
     /// Adds a named argument.
-    fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+    #[must_use]
+    pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.arguments.insert(name, value.into());
         self
     }
@@ -155,6 +165,12 @@ impl Tab {
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// Whether the document is saved in one of the product's own formats, not as a package.
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        self.format.is_some()
     }
 
     /// The title: the file name, or `None` for a document never saved, which the shell names
@@ -709,7 +725,10 @@ impl Application {
         let session = self.ids.generate();
         let config = self.document_config(session);
         let scoped = self.native_session(path, false)?;
-        let document = format.read(path, config, &scoped)?;
+        let Opened { document, banners } = format.read(path, config, &scoped)?;
+        let banners = std::iter::once(unprotected_banner())
+            .chain(banners)
+            .collect();
         let revision = document.snapshot().revision();
         let position = document.undo_position();
         self.recent.touch(path);
@@ -722,7 +741,7 @@ impl Application {
             journal: None,
             saved_revision: Some(revision),
             saved_position: Some(position),
-            banners: vec![unprotected_banner()],
+            banners,
             views: Vec::new(),
         }))
     }
@@ -771,6 +790,18 @@ impl Application {
         tab.banners = banners;
         self.tabs.insert(at, tab);
         Ok(())
+    }
+
+    /// Whether saving tab `id` needs a file to be chosen: a document never saved, or one from a
+    /// file of a type the product reads and does not write.
+    ///
+    /// # Errors
+    /// `app.document.unknown`.
+    pub fn needs_target(&self, id: TabId) -> Result<bool> {
+        Ok(self
+            .tab(id)?
+            .path()
+            .is_none_or(|p| self.product.file_type(p).is_some_and(|t| !t.save)))
     }
 
     /// Saves tab `id` in place. On success the tab is clean, the recovery journal holds nothing
@@ -1388,7 +1419,7 @@ mod tests {
     fn recording_format(seen: Arc<AtomicU32>, text: &'static str) -> NativeFormat {
         NativeFormat::new(
             |_: &Path, _: DocumentConfig, _: &Session| {
-                Err(Error::new(arc_command::error::codes::PATH_IO))
+                Err::<Document, _>(Error::new(arc_command::error::codes::PATH_IO))
             },
             move |_: &Document, path: &Path, _: &Session| {
                 let permissions = std::fs::metadata(path)
