@@ -92,6 +92,7 @@ app-command-macro-record-start-description = Çalıştırdığınız komutları 
 app-command-macro-record-stop = Makro Kaydını Durdur
 app-command-macro-record-stop-description = Kaydı durdurur ve makroyu bir dosyaya kaydeder.
 
+app-dialog-all-types = Desteklenen tüm dosyalar
 app-dialog-unsaved = Bu belgede kaydedilmemiş değişiklikler var. Kapatmadan önce kaydedilsin mi?
 app-history-command = Komut: { $text }
 app-history-ran = Tamamlandı: { $command }

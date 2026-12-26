@@ -157,6 +157,12 @@ impl Tab {
         self.path.as_deref()
     }
 
+    /// Whether the document is saved in one of the product's own formats, not as a package.
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        self.format.is_some()
+    }
+
     /// The title: the file name, or `None` for a document never saved, which the shell names
     /// itself.
     #[must_use]
@@ -771,6 +777,18 @@ impl Application {
         tab.banners = banners;
         self.tabs.insert(at, tab);
         Ok(())
+    }
+
+    /// Whether saving tab `id` needs a file to be chosen: a document never saved, or one from a
+    /// file of a type the product reads and does not write.
+    ///
+    /// # Errors
+    /// `app.document.unknown`.
+    pub fn needs_target(&self, id: TabId) -> Result<bool> {
+        Ok(self
+            .tab(id)?
+            .path()
+            .is_none_or(|p| self.product.file_type(p).is_some_and(|t| !t.save)))
     }
 
     /// Saves tab `id` in place. On success the tab is clean, the recovery journal holds nothing

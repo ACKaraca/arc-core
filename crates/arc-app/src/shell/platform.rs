@@ -10,7 +10,7 @@ use arc_base::{Error, Result};
 use arc_ui::{Entry, Intent, Localize};
 
 use super::{Request, Shell};
-use crate::application::{Application, CloseAnswer, Closed};
+use crate::application::{Application, CloseAnswer, Closed, Tab, TabId};
 use crate::error::codes;
 use crate::product::{FileType, PathDialog, PathMode};
 
@@ -139,6 +139,11 @@ const UNSAVED: Message = Message {
     message_id: "app-dialog-unsaved",
 };
 
+/// The filter that shows the files of every type the product opens.
+const ALL_TYPES: Message = Message {
+    message_id: "app-dialog-all-types",
+};
+
 fn filtered(
     mut dialog: rfd::FileDialog,
     types: &[FileType],
@@ -157,7 +162,17 @@ fn filtered(
 impl FileDialogs for NativeDialogs<'_> {
     fn pick_open(&mut self, types: &[FileType]) -> Option<PathBuf> {
         let open: Vec<FileType> = types.iter().filter(|t| t.open).cloned().collect();
-        filtered(rfd::FileDialog::new(), &open, self.localize).pick_file()
+        let mut dialog = rfd::FileDialog::new();
+        // First, because a system dialog starts with the first filter.
+        if open.len() > 1 {
+            let id = ALL_TYPES.message_id;
+            let name = self
+                .localize
+                .map_or_else(|| id.to_owned(), |l| arc_ui::resolve(l, id, &[]));
+            let all: Vec<&str> = open.iter().map(|t| t.extension.as_str()).collect();
+            dialog = dialog.add_filter(name, &all);
+        }
+        filtered(dialog, &open, self.localize).pick_file()
     }
 
     fn pick_save(&mut self, types: &[FileType], name: Option<&str>) -> Option<PathBuf> {
@@ -230,7 +245,7 @@ pub enum Done {
     /// The user cancelled a dialog; nothing changed.
     Cancelled,
     /// A file was opened in this tab.
-    Opened(crate::application::TabId),
+    Opened(TabId),
     /// The tab was saved.
     Saved,
     /// The tab was closed, or its close was cancelled.
@@ -243,11 +258,39 @@ pub enum Done {
     Asking,
 }
 
-fn untitled(app: &Application, tab: crate::application::TabId) -> String {
-    app.tab(tab)
-        .ok()
-        .and_then(crate::application::Tab::title)
-        .unwrap_or_default()
+fn untitled(app: &Application, tab: TabId) -> String {
+    app.tab(tab).ok().and_then(Tab::title).unwrap_or_default()
+}
+
+/// The file types tab `tab` can be saved as and the name its save dialog starts with. A document
+/// of one of the product's own formats cannot become a package, and a name whose type is not
+/// written gets the extension of the first type offered.
+fn save_choice(app: &Application, tab: TabId) -> (Vec<FileType>, Option<String>) {
+    let native = app.tab(tab).is_ok_and(Tab::is_native);
+    let product = app.product();
+    let types: Vec<FileType> = product
+        .file_types()
+        .iter()
+        .filter(|t| {
+            t.save
+                && (!native
+                    || product
+                        .opener(Path::new(&format!("a.{}", t.extension)))
+                        .is_some())
+        })
+        .cloned()
+        .collect();
+    let mut name = PathBuf::from(untitled(app, tab));
+    if name.as_os_str().is_empty() {
+        return (types, None);
+    }
+    if product.file_type(&name).is_some_and(|t| !t.save)
+        && let Some(first) = types.first()
+    {
+        name.set_extension(&first.extension);
+    }
+    let name = name.to_str().map(str::to_owned);
+    (types, name)
 }
 
 /// Carries out `request` with `dialogs`: open and save dialogs drive [`Application::open`] and
@@ -270,9 +313,8 @@ pub fn carry_out(
             None => Ok(Done::Cancelled),
         },
         Request::SaveDialog(tab) => {
-            let name = untitled(app, *tab);
-            let name = (!name.is_empty()).then_some(name.as_str());
-            match dialogs.pick_save(&types, name) {
+            let (types, name) = save_choice(app, *tab);
+            match dialogs.pick_save(&types, name.as_deref()) {
                 Some(path) => app.save_as(*tab, &path).map(|()| Done::Saved),
                 None => Ok(Done::Cancelled),
             }
@@ -306,7 +348,7 @@ pub fn carry_out(
         Request::AskClose(tab) => close(shell, app, dialogs, *tab).map(Done::Closed),
         Request::FullScreen | Request::Automation(_) => Ok(Done::Cancelled),
         Request::Quit => {
-            while let Some(tab) = app.tabs().first().map(crate::application::Tab::id) {
+            while let Some(tab) = app.tabs().first().map(Tab::id) {
                 if !dialogs.can_ask() && app.tab(tab)?.is_dirty() {
                     shell.ask_in_window(app, tab, true);
                     return Ok(Done::Asking);
@@ -324,15 +366,15 @@ fn close(
     shell: &mut Shell,
     app: &mut Application,
     dialogs: &mut dyn FileDialogs,
-    tab: crate::application::TabId,
+    tab: TabId,
 ) -> Result<Closed> {
     let title = untitled(app, tab);
-    let needs_path = app.tab(tab)?.path().is_none();
+    let needs_path = app.needs_target(tab)?;
     let mut answer = None;
     let closed = shell.close_tab(app, tab, |_| {
         let a = dialogs.ask_close(&title);
         answer = Some(a);
-        // A document never saved cannot be saved in place: ask for a file below instead.
+        // Such a document cannot be saved in place: ask for a file below instead.
         if a == CloseAnswer::Save && needs_path {
             CloseAnswer::Cancel
         } else {
@@ -340,8 +382,8 @@ fn close(
         }
     })?;
     if answer == Some(CloseAnswer::Save) && needs_path {
-        let types = app.product().file_types().to_vec();
-        return match dialogs.pick_save(&types, None) {
+        let (types, name) = save_choice(app, tab);
+        return match dialogs.pick_save(&types, name.as_deref()) {
             Some(path) => {
                 app.save_as(tab, &path)?;
                 shell.close_tab(app, tab, |_| CloseAnswer::Cancel)

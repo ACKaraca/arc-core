@@ -120,6 +120,7 @@ app-command-macro-record-start-description = Starts recording the commands you r
 app-command-macro-record-stop = Stop Recording Macro
 app-command-macro-record-stop-description = Stops recording and saves the macro to a file.
 
+app-dialog-all-types = All supported files
 app-dialog-unsaved = This document has unsaved changes. Save them before closing?
 app-history-command = Command: { $text }
 app-history-ran = Done: { $command }

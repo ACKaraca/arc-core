@@ -989,7 +989,8 @@ it is registered. Without a registration the shell behaves as before.
 - `PointerKind::DoubleClick` reaches `pointer` after the second click of a double click (see
   [arc-ui](arc-ui.md)).
 - `InteractionOutput::inline_arguments` (default `false`): the command line ends the input at a
-  space like Enter (one-letter commands, keyword answers); `true` keeps the space as text so an idle
+  space like Enter (one-letter commands, keyword answers), except after a command identifier such as
+  `app.file.save_as`, which takes parameters; `true` keeps the space as text so an idle
   line takes inline arguments such as `app.file.open path=<file>`.
 - `InteractionContext::ask(intent)` queues an intent (at most 16 per call) from any method of the
   controller; after the call returns (after the viewport frame for `pointer` and `dynamic`) the
@@ -1261,6 +1262,10 @@ needs no window:
   request)` drives `Application::open`, `save_as` and `close` from them. Closing a dirty
   document never saved asks for a file after the answer to save; quitting closes every tab in
   order and stops at the first one the user keeps.
+- `Application::needs_target(tab)` tells whether saving needs a file to be chosen: for a document
+  never saved, and for one read from a file type that is not declared with `save`. Save, and the answer
+  to save when closing, then show the save dialog; the file that was read stays as it was. A document of a
+  native format is offered the native types only. The open dialog starts with a filter of all types.
 - A product command registered with `ProductBuilder::path_dialog(command, PathDialog)` (mode open
   or save, title message, filters of a label message and extensions, default name where
   `{document}` is the active document's name without extension) opens that file dialog when it

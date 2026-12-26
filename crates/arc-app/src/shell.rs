@@ -2612,8 +2612,8 @@ impl Shell {
         }
     }
 
-    /// Carries out the answer to the question of [`Shell::ask_in_window`]. A document never
-    /// saved asks for a file first and is asked about again when it is still unsaved.
+    /// Carries out the answer to the question of [`Shell::ask_in_window`]. A document that needs
+    /// a target asks for a file first and is asked about again when it is still unsaved.
     fn answer_close(
         &mut self,
         app: &mut Application,
@@ -2627,7 +2627,7 @@ impl Shell {
         let title = app.tab(tab)?.title();
         match answer {
             CloseAnswer::Cancel => self.announce_kept(app),
-            CloseAnswer::Save if app.tab(tab)?.path().is_none() => {
+            CloseAnswer::Save if app.needs_target(tab)? => {
                 requests.push(Request::SaveDialog(tab));
                 requests.push(if quit {
                     Request::Quit
@@ -3220,14 +3220,13 @@ impl Shell {
             },
             commands::FILE_SAVE => {
                 let tab = need()?;
-                if app.tab(tab)?.path().is_some() {
+                if app.needs_target(tab)? {
+                    requests.push(Request::SaveDialog(tab));
+                } else {
                     app.save(tab)?;
                     self.announced_file(app, tab, FILE_SAVED.message_id);
-                    Ok(())
-                } else {
-                    requests.push(Request::SaveDialog(tab));
-                    Ok(())
                 }
+                Ok(())
             }
             commands::FILE_SAVE_AS => {
                 let tab = need()?;

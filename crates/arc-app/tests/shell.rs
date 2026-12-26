@@ -165,6 +165,10 @@ fn app_with(data: &Path, extra_panel: bool, seen: Option<Arc<Mutex<Seen>>>) -> A
     if let Some(seen) = seen {
         b.interaction(move || Box::new(FakeController { seen: seen.clone() }));
     }
+    application(b, data)
+}
+
+fn application(b: ProductBuilder, data: &Path) -> Application {
     let owner = LockOwner {
         user: "tester".into(),
         host: "test-host".into(),
@@ -227,6 +231,8 @@ struct FakeDialogs {
     save: Option<PathBuf>,
     close: Vec<CloseAnswer>,
     asked: Vec<String>,
+    /// The extensions and the name of the last save dialog.
+    offered: (Vec<String>, Option<String>),
     path: Option<PathBuf>,
     /// The platform has no native question dialog.
     no_question: bool,
@@ -238,8 +244,10 @@ impl FileDialogs for FakeDialogs {
         self.open.clone()
     }
 
-    fn pick_save(&mut self, _: &[FileType], _: Option<&str>) -> Option<PathBuf> {
+    fn pick_save(&mut self, types: &[FileType], name: Option<&str>) -> Option<PathBuf> {
         self.asked.push("save".into());
+        let types = types.iter().map(|t| t.extension.clone()).collect();
+        self.offered = (types, name.map(str::to_owned));
         self.save.clone()
     }
 
@@ -488,6 +496,79 @@ fn open_save_and_close_go_through_the_dialogs_into_the_application() {
     );
     assert!(app.tabs().is_empty());
     assert!(shell.errors().is_empty(), "{:?}", shell.errors());
+}
+
+#[test]
+fn a_file_of_a_type_that_is_only_read_is_saved_as_another_type() {
+    let dir = TempDir::new("read-only-type");
+    let mut b = ProductBuilder::new("arc-shell", "0.1.0")
+        .with_types(arc_shell_sample::types().unwrap())
+        .with_commands(arc_shell_sample::registry().unwrap());
+    commands::register(b.commands_mut()).unwrap();
+    b.package_extension("arc");
+    for (extension, save) in [("arc", true), ("old", false), ("own", true)] {
+        b.file_type(FileType {
+            extension: extension.into(),
+            message_id: "shell-file-arc".into(),
+            open: true,
+            save,
+        })
+        .unwrap();
+    }
+    for extension in ["old", "own"] {
+        let format = arc_app::product::NativeFormat::new(
+            |_, config, _| {
+                arc_doc::Document::open(
+                    arc_doc::Snapshot::empty(Arc::new(arc_shell_sample::types()?)),
+                    Arc::new(arc_doc::graph::Evaluators::new()),
+                    config,
+                )
+            },
+            |_, path, _| {
+                std::fs::write(path, "own")
+                    .map_err(|_| arc_base::Error::new(arc_app::codes::FILE_UNSUPPORTED_TYPE))
+            },
+        );
+        b.opener(extension, format).unwrap();
+    }
+    let mut app = application(b, &dir.0.join("data"));
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    let old = dir.0.join("plan.old");
+    std::fs::write(&old, "old").unwrap();
+    let own = dir.0.join("plan.own");
+    let mut dialogs = FakeDialogs {
+        save: Some(own.clone()),
+        close: vec![CloseAnswer::Save],
+        ..FakeDialogs::default()
+    };
+
+    // Save asks for a file, with the types this document can become and a name of the first.
+    let tab = app.open(&old).unwrap();
+    let save = vec![Intent::new(commands::FILE_SAVE)];
+    let requests = frame(&mut shell, &mut app, &ctx, Vec::new(), save, false).requests;
+    assert_eq!(requests, [Request::SaveDialog(tab)]);
+    let done = platform::carry_out(&mut shell, &mut app, &mut dialogs, &requests[0]).unwrap();
+    assert_eq!(done, Done::Saved);
+    let offered = (vec!["own".to_owned()], Some("plan.own".to_owned()));
+    assert_eq!(dialogs.offered, offered);
+    assert_eq!(app.tab(tab).unwrap().path(), Some(own.as_path()));
+    assert!(!app.needs_target(tab).unwrap());
+    platform::carry_out(&mut shell, &mut app, &mut dialogs, &Request::AskClose(tab)).unwrap();
+
+    // Closing with changes asks for a file as well, and the file that was read stays as it was.
+    let tab = app.open(&old).unwrap();
+    let session = Session::new(Surface::Ui, [Permission::Edit]);
+    let layer = serde_json::json!({"name": "a"});
+    let layer = arc_command::Invocation::new("shell.layer.create", layer);
+    app.invoke(tab, &session, layer).unwrap();
+    dialogs.offered = Default::default();
+    dialogs.close = vec![CloseAnswer::Save];
+    let close = Request::AskClose(tab);
+    let done = platform::carry_out(&mut shell, &mut app, &mut dialogs, &close).unwrap();
+    assert_eq!(done, Done::Closed(Closed::Closed));
+    assert_eq!(dialogs.offered, offered);
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "old");
 }
 
 #[test]
