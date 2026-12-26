@@ -168,6 +168,15 @@ pub struct UndoPosition {
     outside: u64,
 }
 
+impl UndoPosition {
+    /// True when the two positions differ at most by changes made outside the undo stack, such as the
+    /// bookkeeping a writer of a file commits.
+    #[must_use]
+    pub fn same_step(&self, other: &Self) -> bool {
+        (self.step, self.open, self.trimmed) == (other.step, other.open, other.trimmed)
+    }
+}
+
 /// A position in the undo stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {

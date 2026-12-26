@@ -17,7 +17,7 @@ use arc_command::{
 };
 use arc_doc::graph::Evaluators;
 use arc_doc::package::LockOwner;
-use arc_doc::{Document, DocumentConfig, Snapshot};
+use arc_doc::{Document, DocumentConfig, Snapshot, StoredForeign, TxnKind};
 use serde_json::json;
 
 const MARKER: &str = "fake-native-v1\n";
@@ -212,6 +212,35 @@ fn a_native_file_opens_edits_saves_and_saves_as_through_its_product_functions() 
         1,
         "the package extension never reaches the native reader"
     );
+}
+
+#[test]
+fn what_a_writer_records_in_the_document_leaves_the_tab_clean_and_an_edit_meanwhile_does_not() {
+    for (kind, dirty) in [(TxnKind::Merge, false), (TxnKind::Normal, true)] {
+        let dir = TempDir::new("records");
+        let format = format_with(Arc::new(Calls::default()), move |document, path| {
+            document
+                .submit(move |txn| {
+                    txn.meta_mut().kind = kind;
+                    txn.add_foreign(StoredForeign {
+                        source_format: "sample".to_owned(),
+                        record_kind: "handle".to_owned(),
+                        ..StoredForeign::default()
+                    })
+                })
+                .wait()?;
+            std::fs::write(path, MARKER).map_err(|_| failure())
+        });
+        let mut app = app(product(format), &dir.join("data"));
+        let file = dir.join("drawing.sample");
+        std::fs::write(&file, MARKER).unwrap();
+        let tab = app.open(&file).unwrap();
+        edit(&app, tab);
+        app.save(tab).unwrap();
+        assert_eq!(app.tab(tab).unwrap().is_dirty(), dirty);
+        app.save_as(tab, &dir.join("copy.sample")).unwrap();
+        assert_eq!(app.tab(tab).unwrap().is_dirty(), dirty);
+    }
 }
 
 #[test]

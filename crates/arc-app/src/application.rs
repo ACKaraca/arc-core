@@ -789,9 +789,7 @@ impl Application {
             self.require_type(&path, true)?;
             let scoped = self.native_session(&path, true)?;
             let tab = self.tabs.get_mut(at).ok_or_else(no_path)?;
-            let revision = tab.document.snapshot().revision();
-            let position = tab.document.undo_position();
-            write_native(&format, &scoped, &tab.document, &path)?;
+            let (revision, position) = write_native(&format, &scoped, &tab.document, &path)?;
             tab.saved_revision = Some(revision);
             tab.saved_position = Some(position);
             self.recent.touch(&path);
@@ -931,10 +929,8 @@ impl Application {
         if tab.format.is_none() && tab.package.is_some() {
             return Err(unsupported_path(target));
         }
-        let revision = tab.document.snapshot().revision();
-        let position = tab.document.undo_position();
         let scoped = self.native_session(target, true)?;
-        write_native(format, &scoped, &tab.document, target)?;
+        let (revision, position) = write_native(format, &scoped, &tab.document, target)?;
         let tab = self.tabs.get_mut(at).ok_or_else(no_path)?;
         if let Some(journal) = tab.journal.take() {
             journal.discard();
@@ -1181,13 +1177,17 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// exclusively inside the write roots of `session` before the writer runs, so no existing file is
 /// written. On success the file is renamed over the target with the roots' `replace_file`; on
 /// failure it is removed and the target is left as it was.
+///
+/// Returns the state the file holds. What the writer itself records in the document outside the undo
+/// stack belongs to it; an edit made meanwhile does not, so the document is then dirty.
 fn write_native(
     format: &NativeFormat,
     session: &Session,
     document: &Document,
     target: &Path,
-) -> Result<()> {
+) -> Result<(u64, arc_doc::UndoPosition)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let before = (document.snapshot().revision(), document.undo_position());
     let target = absolute(target)?;
     let permissions = existing_permissions(session, &target)?;
     let (temp, file) =
@@ -1206,7 +1206,13 @@ fn write_native(
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    result
+    result?;
+    let after = (document.snapshot().revision(), document.undo_position());
+    Ok(if after.1.same_step(&before.1) {
+        after
+    } else {
+        before
+    })
 }
 
 /// The permissions of the regular file at `target`, or `None` when nothing exists there. The

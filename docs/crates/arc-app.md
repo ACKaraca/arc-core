@@ -697,8 +697,9 @@ passes the answers. Fallible functions return `arc_base::Error` with the codes i
   `app-document-unprotected` on it and on any document converted to the native format. A native
   file is not locked against another process; the product owns the file's integrity.
 - `save(tab)` of a native tab requires that the file type allows saving (`app.file.unsupported_type`
-  otherwise), then calls the product's writer, and the tab is clean. A failed save keeps the tab
-  dirty and leaves the file as it was.
+  otherwise), then calls the product's writer, and the tab is clean. What the writer records in the
+  document outside the undo stack belongs to the saved state; an edit made while it writes leaves the
+  tab dirty. A failed save keeps the tab dirty and leaves the file as it was.
 - `save_as(tab, target)` with a target that has a registered opener: a native tab is written by
   the product's writer and moves to the target; a new document that was never saved is written
   the same way and becomes a native tab, its recovery journal discarded (the file holds its
