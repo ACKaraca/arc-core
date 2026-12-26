@@ -863,7 +863,9 @@ it is registered. Without a registration the shell behaves as before.
   ends the prompt (the prompt is gone or another one asks afterwards; claimed commands and
   selection changes excepted); `true` when the controller writes those lines itself), `overlays` (`ProductOverlay`s), `dynamic` (a `DynamicOutput`: a prompt message
   and `DynamicField`s, shown beside the pointer) and `selection` (`Option<Vec<ObjectId>>`: the
-  objects of the controller's own that the viewport highlights and counts; `None`, the default,
+  objects of the controller's own that the viewport highlights and counts, and that become the
+  tab's selection at the end of the viewport's frame, so the panels show them; a selection made
+  elsewhere reaches the controller as `cx.selection()` in `frame` first; `None`, the default,
   shows the tab's selection, which follows a click, Escape or a command at once, and the shell then
   also sets `status.has_selection` from it, so Escape on a selection clears it) and `pointer_icon`
   (`Option<egui::CursorIcon>`, default `None`: the viewport keeps the crosshair; a value hides the

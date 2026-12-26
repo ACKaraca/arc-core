@@ -3965,6 +3965,14 @@ impl Panel for ViewportPanel {
         cx.actions.extend(out.errors.into_iter().map(Action::Error));
         cx.actions.extend(out.intent.map(Action::Intent));
         cx.actions.extend(out.answer.map(Action::Answer));
+        // The tab's selection follows the controller's own, so the panels beside the viewport
+        // show what it highlights.
+        if let Some(own) = interaction.as_deref().and_then(|c| c.output().selection)
+            && own != *selection
+        {
+            *selection = own;
+            ui.ctx().request_repaint();
+        }
     }
 }
 
