@@ -177,7 +177,7 @@ impl Tab {
     }
 
     /// The document, to share with a thread that serves it to other programs.
-    #[must_use]
+    #[cfg(feature = "window")]
     pub(crate) fn shared_document(&self) -> &Arc<Document> {
         &self.document
     }

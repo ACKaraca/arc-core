@@ -188,7 +188,6 @@ app-start-modified-days = { $count ->
 app-secrets-invalid = The address or the key is empty.
 app-secrets-store = The system's credential store could not be used.
 
-app-panel-assistant = Assistant
 app-assistant-unavailable = This window cannot be connected to an assistant.
 app-assistant-none = No assistant is allowed
 app-assistant-none-hint = An allowed assistant on this computer can read the open document. You are asked before each change it makes.

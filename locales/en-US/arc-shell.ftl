@@ -9,6 +9,7 @@ shell-panel-command-line = Command line
 shell-panel-diagnostics = Diagnostics
 shell-panel-settings = Settings
 shell-panel-log = Log
+shell-panel-assistant = Assistant
 shell-title = Arc Shell
 shell-tab-home = Home
 shell-group-file = File

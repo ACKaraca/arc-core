@@ -14,41 +14,91 @@ use crate::automation::{
     ASSISTANT, Answer, AutomationRequest, AutomationView, ClientInfo, Question, UNASKED_RUN,
 };
 
-const fn message(message_id: &'static str) -> Message {
-    Message { message_id }
-}
-
-const UNAVAILABLE: Message = message("app-assistant-unavailable");
-const NONE: Message = message("app-assistant-none");
-const NONE_HINT: Message = message("app-assistant-none-hint");
-const ALLOW: Message = message("app-assistant-allow");
-const CONNECTED: Message = message("app-assistant-connected");
-const WAITING: Message = message("app-assistant-waiting");
-const COPY: Message = message("app-assistant-copy");
-const COPY_HINT: Message = message("app-assistant-copy-hint");
-const NO_CLI: Message = message("app-assistant-no-cli");
-const REVOKE: Message = message("app-assistant-revoke");
-const FAILED: Message = message("app-assistant-failed");
-const ASK: Message = message("app-assistant-ask");
-const ASK_UNDO: Message = message("app-assistant-ask-undo");
-const ASK_REDO: Message = message("app-assistant-ask-redo");
-const EFFECT: Message = message("app-assistant-effect");
-const APPLY: Message = message("app-assistant-apply");
-const DECLINE: Message = message("app-assistant-decline");
-const APPLY_RUN: Message = message("app-assistant-apply-run");
-const UNASKED: Message = message("app-assistant-unasked");
-const ASK_AGAIN: Message = message("app-assistant-ask-again");
+const UNAVAILABLE: Message = Message {
+    message_id: "app-assistant-unavailable",
+};
+const NONE: Message = Message {
+    message_id: "app-assistant-none",
+};
+const NONE_HINT: Message = Message {
+    message_id: "app-assistant-none-hint",
+};
+const ALLOW: Message = Message {
+    message_id: "app-assistant-allow",
+};
+const CONNECTED: Message = Message {
+    message_id: "app-assistant-connected",
+};
+const WAITING: Message = Message {
+    message_id: "app-assistant-waiting",
+};
+const COPY: Message = Message {
+    message_id: "app-assistant-copy",
+};
+const COPY_HINT: Message = Message {
+    message_id: "app-assistant-copy-hint",
+};
+const NO_CLI: Message = Message {
+    message_id: "app-assistant-no-cli",
+};
+const REVOKE: Message = Message {
+    message_id: "app-assistant-revoke",
+};
+const FAILED: Message = Message {
+    message_id: "app-assistant-failed",
+};
+const ASK: Message = Message {
+    message_id: "app-assistant-ask",
+};
+const ASK_UNDO: Message = Message {
+    message_id: "app-assistant-ask-undo",
+};
+const ASK_REDO: Message = Message {
+    message_id: "app-assistant-ask-redo",
+};
+const EFFECT: Message = Message {
+    message_id: "app-assistant-effect",
+};
+const APPLY: Message = Message {
+    message_id: "app-assistant-apply",
+};
+const DECLINE: Message = Message {
+    message_id: "app-assistant-decline",
+};
+const APPLY_RUN: Message = Message {
+    message_id: "app-assistant-apply-run",
+};
+const UNASKED: Message = Message {
+    message_id: "app-assistant-unasked",
+};
+const ASK_AGAIN: Message = Message {
+    message_id: "app-assistant-ask-again",
+};
 
 fn permission(permission: Permission) -> Message {
-    message(match permission {
-        Permission::Read => "app-permission-read",
-        Permission::Edit => "app-permission-edit",
-        Permission::FileRead => "app-permission-file-read",
-        Permission::FileWrite => "app-permission-file-write",
-        Permission::Network => "app-permission-network",
-        Permission::Process => "app-permission-process",
-        Permission::Settings => "app-permission-settings",
-    })
+    match permission {
+        Permission::Read => Message {
+            message_id: "app-permission-read",
+        },
+        Permission::Edit => Message {
+            message_id: "app-permission-edit",
+        },
+        Permission::FileRead => Message {
+            message_id: "app-permission-file-read",
+        },
+        Permission::FileWrite => Message {
+            message_id: "app-permission-file-write",
+        },
+        Permission::Network => Message {
+            message_id: "app-permission-network",
+        },
+        Permission::Process => Message {
+            message_id: "app-permission-process",
+        },
+        Permission::Settings => Message {
+            message_id: "app-permission-settings",
+        },
+    }
 }
 
 /// The panel of the programs that may work on the open document (CORE-APP-020): allows an

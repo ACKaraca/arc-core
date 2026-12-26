@@ -189,7 +189,7 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
         entry(
             ASSISTANT,
             Message {
-                message_id: "app-panel-assistant",
+                message_id: "shell-panel-assistant",
             },
             || shell::panel(AssistantPanel),
         ),

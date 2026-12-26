@@ -184,7 +184,6 @@ app-start-modified-days = { $count ->
 app-secrets-invalid = Adres veya anahtar boş.
 app-secrets-store = Sistemin kimlik bilgisi deposu kullanılamadı.
 
-app-panel-assistant = Asistan
 app-assistant-unavailable = Bu pencereye asistan bağlanamaz.
 app-assistant-none = İzin verilmiş asistan yok
 app-assistant-none-hint = İzin verilen bir asistan bu bilgisayarda açık belgeyi okuyabilir. Yaptığı her değişiklikten önce size sorulur.
