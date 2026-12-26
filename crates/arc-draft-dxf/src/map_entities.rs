@@ -130,6 +130,7 @@ impl Mapper<'_> {
             EntityKind::Dimension(d) => self.dimension(e, d, f),
             EntityKind::Hatch(h) => self.hatch(e, h, f),
             EntityKind::Wipeout(w) => self.wipeout(e, w, f),
+            EntityKind::Image(i) => self.image(e, i, f),
             EntityKind::Insert(_) => None,
             _ => {
                 self.note(reasons::ENTITY_UNMAPPED, e.kind.type_name(), handle);

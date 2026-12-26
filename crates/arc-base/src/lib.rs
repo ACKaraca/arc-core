@@ -8,6 +8,7 @@
 //!
 //! No function in this crate panics.
 
+pub mod bitmap;
 pub mod cancel;
 pub mod color;
 pub mod crs;

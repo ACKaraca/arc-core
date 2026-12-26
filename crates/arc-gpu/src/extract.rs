@@ -42,6 +42,7 @@ use arc_mesh::TriMesh;
 use arc_mesh::lod::LodChain;
 
 use crate::error::codes;
+use crate::image::ImageItem;
 use crate::scene::{GeometryId, RenderItem, Scene};
 use crate::tile::TiledGeometry;
 
@@ -341,6 +342,10 @@ fn local_to_scene(item: RenderItem, added: &[GeometryId]) -> Result<RenderItem> 
                 .ok_or_else(|| Error::new(codes::GEOMETRY_NOT_FOUND))?;
             Ok(RenderItem::Mesh(mesh))
         }
+        RenderItem::Image(image) => match local_to_scene(RenderItem::Mesh(image.mesh), added)? {
+            RenderItem::Mesh(mesh) => Ok(RenderItem::Image(ImageItem { mesh, ..image })),
+            other => Ok(other),
+        },
         other => Ok(other),
     }
 }

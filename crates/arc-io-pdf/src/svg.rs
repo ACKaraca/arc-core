@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 
 use arc_base::math::Point2;
 use arc_base::{Color, Result};
+use arc_draft::image::Placed;
 use arc_draft::plot::{Item, ItemKind, PlotStream};
 use arc_draft::plot_style::{EndStyle, JoinStyle, Pen};
 
@@ -18,6 +19,7 @@ use crate::path::{
     ArcSeg, Counts, Cx, FillRule, Seg, SubPath, polyline_path, range, region_loops, stroke_paths,
     stroke_width,
 };
+use crate::png;
 
 /// The largest page edge of an SVG document in millimeters.
 const MAX_PAGE_MM: f64 = 1e6;
@@ -27,6 +29,8 @@ struct Svg {
     bad: bool,
     /// The page height, for the flip of the y axis.
     height: f64,
+    /// The images written so far, which number their clip paths.
+    images: usize,
 }
 
 impl Svg {
@@ -116,6 +120,36 @@ impl Svg {
         });
     }
 
+    /// An embedded image: the unit square with row 0 at its top, mapped to the page and cut to
+    /// `boundary`.
+    fn image(&mut self, image: &Placed, boundary: &SubPath, png: &[u8]) {
+        let id = self.images;
+        self.images += 1;
+        self.s(&format!("<clipPath id=\"i{id}\"><path d=\""));
+        self.path(boundary);
+        self.s(&format!(
+            "\"/></clipPath>\n<g clip-path=\"url(#i{id})\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" transform=\"matrix("
+        ));
+        let corner = image.at([0.0, 1.0]);
+        let parts = [
+            image.width.x,
+            -image.width.y,
+            -image.height.x,
+            image.height.y,
+            corner.x,
+            self.height - corner.y,
+        ];
+        for (i, v) in parts.into_iter().enumerate() {
+            if i > 0 {
+                self.s(" ");
+            }
+            self.n(v);
+        }
+        self.s(")\" href=\"data:image/png;base64,");
+        self.s(&png::base64(png));
+        self.s("\"/></g>\n");
+    }
+
     fn dot(&mut self, at: Point2, pen: &Pen) {
         self.s("<circle cx=\"");
         self.n(at.x);
@@ -172,6 +206,7 @@ pub(crate) fn kind(item: &Item) -> &'static str {
         ItemKind::Fill { .. } => "fill",
         ItemKind::RegionFill { .. } => "region_fill",
         ItemKind::Mask { .. } => "mask",
+        ItemKind::Image { .. } => "image",
         ItemKind::Glyphs { .. } => "glyphs",
     }
 }
@@ -199,6 +234,7 @@ pub fn write_svg(stream: &PlotStream, options: &mut WriteOptions<'_>) -> Result<
         out: Vec::new(),
         bad: false,
         height: stream.height,
+        images: 0,
     };
     svg.s("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"");
     svg.n(stream.width);
@@ -282,6 +318,10 @@ pub fn write_svg(stream: &PlotStream, options: &mut WriteOptions<'_>) -> Result<
 }
 
 /// Writes one item and records what happened to it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match over the item kinds, as the other writers"
+)]
 fn item_out(svg: &mut Svg, item: &Item, paper: Color, cx: &Cx, loss: &mut LossLog) -> Result<()> {
     let source = || item.source.to_string();
     let mut counts = Counts::default();
@@ -322,6 +362,23 @@ fn item_out(svg: &mut Svg, item: &Item, paper: Color, cx: &Cx, loss: &mut LossLo
             let path = polyline_path(region, cx)?;
             svg.fill_loops(&[path], paper, FillRule::NonZero);
             true
+        }
+        ItemKind::Image {
+            image,
+            opacity,
+            pixels,
+        } => {
+            let png = pixels
+                .as_ref()
+                .and_then(|p| png::encode(&image.adjust.apply(p, *opacity)));
+            match png {
+                Some(png) => {
+                    let path = polyline_path(&image.boundary, cx)?;
+                    svg.image(image, &path, &png);
+                    true
+                }
+                None => false,
+            }
         }
         ItemKind::Glyphs { .. } => {
             loss.add(

@@ -15,6 +15,7 @@ use arc_doc::{
 };
 use arc_draft::attribute::{Attribute, AttributeFormat};
 use arc_draft::dimension::DefinitionPoint;
+use arc_draft::image::IMAGE;
 use arc_draft::layout::{LAYOUT, VIEWPORT};
 use arc_draft::text::paragraphs_value;
 use arc_draft::types::{
@@ -857,6 +858,27 @@ impl Applier<'_, '_> {
                 b.set("geometry", geometry(&Curve2::Polyline(p.clone())))?
                     .set("frame", Value::Bool(false))?;
                 (WIPEOUT, b)
+            }
+            Shape::Image(i) => {
+                let mut b = Builder::new(reg, IMAGE);
+                let (image, adjust) = (&i.image, &i.image.adjust);
+                let percent = |v: u8| Value::I64(i64::from(v));
+                b.set(
+                    "geometry",
+                    geometry(&Curve2::Polyline(image.boundary.clone())),
+                )?
+                .set("path", Value::String(image.path.clone()))?
+                .set("position", Value::Point2(image.position))?
+                .set("width_vector", Value::Point2(Point2::from(image.width)))?
+                .set("height_vector", Value::Point2(Point2::from(image.height)))?
+                .set("pixel_width", Value::I64(i64::from(i.pixels[0])))?
+                .set("pixel_height", Value::I64(i64::from(i.pixels[1])))?
+                .set("frame", Value::Bool(i.frame))?
+                .set("transparent", Value::Bool(adjust.transparent))?
+                .set("brightness", percent(adjust.brightness))?
+                .set("contrast", percent(adjust.contrast))?
+                .set("fade", percent(adjust.fade))?;
+                (IMAGE, b)
             }
             Shape::Insert(i) => self.insert(i)?,
         })

@@ -376,6 +376,7 @@ enum Kind {
     OverlayLine,
     OverlayFill,
     Outline,
+    Image,
 }
 
 #[derive(Debug)]
@@ -384,6 +385,7 @@ struct Shared {
     outline_layout: wgpu::BindGroupLayout,
     view_pipeline: wgpu::PipelineLayout,
     outline_pipeline: wgpu::PipelineLayout,
+    image_pipeline: wgpu::PipelineLayout,
     mesh: wgpu::ShaderModule,
     line: wgpu::ShaderModule,
     overlay: wgpu::ShaderModule,
@@ -592,8 +594,13 @@ impl Renderer {
         edges: bool,
     ) -> Result<()> {
         let split = cull && culls_mesh(kind);
+        let painted = matches!(
+            kind,
+            Kind::Mesh | Kind::MeshDepth | Kind::MeshFade | Kind::MeshXray
+        );
         let (mut plain, mut mirrored) = (Vec::new(), Vec::new());
-        for item in items {
+        // The faces of images are drawn by `draw_images`.
+        for item in items.filter(|i| !(painted && i.image.is_some())) {
             if split && item.mirrored {
                 mirrored.push(item);
             } else {
@@ -606,6 +613,23 @@ impl Renderer {
             }
             pass.set_pipeline(self.pipeline(kind, fragment)?);
             draw_meshes(pass, scene, group.into_iter(), edges)?;
+        }
+        Ok(())
+    }
+
+    /// Draws the image items in `items` in order, over the faces that are there.
+    fn draw_images(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        scene: &Scene,
+        items: &[&ItemEntry],
+    ) -> Result<()> {
+        for item in items {
+            if let Some(image) = &item.image {
+                pass.set_pipeline(self.pipeline(Kind::Image, false)?);
+                pass.set_bind_group(1, &image.group, &[]);
+                draw_meshes(pass, scene, std::iter::once(*item), false)?;
+            }
         }
         Ok(())
     }
@@ -864,6 +888,9 @@ impl Renderer {
             let faces = settings.mode.faces();
             let mut kinds = vec![Kind::Line];
             kinds.extend(faces);
+            if faces.is_some() && !scene.textures.is_empty() {
+                kinds.push(Kind::Image);
+            }
             if plan.base.over[0] > 0.5 {
                 kinds.push(Kind::MeshFade);
             }
@@ -1065,6 +1092,9 @@ impl Renderer {
                                     },
                                 )?;
                             }
+                            draw_styled(&mut pass, &styled, &style_binds, &base, |p, items| {
+                                self.draw_images(p, scene, items)
+                            })?;
                         }
                     }
                     Pass::Edges => {
@@ -1750,6 +1780,11 @@ fn build_shared(device: &wgpu::Device) -> Shared {
             immediate_size: 0,
         })
     };
+    let image_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("arc-gpu image"),
+        bind_group_layouts: &[Some(&view_layout), Some(&crate::image::layout(device))],
+        immediate_size: 0,
+    });
     let module = |label, source: &'static str| {
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
@@ -1758,6 +1793,7 @@ fn build_shared(device: &wgpu::Device) -> Shared {
     };
     Shared {
         view_pipeline: pipeline_layout("arc-gpu view", &view_layout),
+        image_pipeline,
         outline_pipeline: pipeline_layout("arc-gpu outline", &outline_layout),
         view_layout,
         outline_layout,
@@ -1872,6 +1908,17 @@ fn build_pipeline(
             TriangleList,
             true,
             Some((false, GreaterEqual)),
+            alpha,
+        ),
+        // Behind the fills of a drawing, which lie at the same depth and are drawn first.
+        Kind::Image => (
+            &shared.mesh,
+            "vs_main",
+            "fs_image",
+            Input::Mesh,
+            TriangleList,
+            false,
+            Some((false, Greater)),
             alpha,
         ),
         Kind::MeshMask => (
@@ -2052,10 +2099,10 @@ fn build_pipeline(
         Target::Color(blend, mask) => (COLOR_FORMAT, blend, mask, samples),
         Target::Integer(format) => (format, None, wgpu::ColorWrites::ALL, 1),
     };
-    let layout = if kind == Kind::Outline {
-        &shared.outline_pipeline
-    } else {
-        &shared.view_pipeline
+    let layout = match kind {
+        Kind::Outline => &shared.outline_pipeline,
+        Kind::Image => &shared.image_pipeline,
+        _ => &shared.view_pipeline,
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("arc-gpu pipeline"),

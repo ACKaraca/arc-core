@@ -47,6 +47,7 @@ pub mod error;
 pub mod extract;
 #[cfg(feature = "draft")]
 pub mod glyph;
+pub mod image;
 pub mod manipulator;
 pub mod navigation;
 pub mod overlay;
@@ -67,6 +68,7 @@ pub use extract::{
     ApplyReport, Extraction, ExtractionDriver, ExtractionResult, Extractor, ExtractorRegistry,
     Outcome, SHUTDOWN_WAIT,
 };
+pub use image::ImageItem;
 pub use manipulator::{Axis, Manipulator, ManipulatorKind};
 pub use overlay::{Anchor, Grid, MarkerShape, Overlay, OverlayPrimitive};
 pub use pool::PoolUsage;

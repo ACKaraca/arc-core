@@ -13,13 +13,13 @@ use arc_draft::display::DisplayOptions;
 use arc_draft::layout::{LAYOUT, VIEWPORT};
 use arc_draft::order::sorted;
 use arc_draft::text::{Paragraph, Stack, paragraphs_of};
-use arc_draft::types::{self, BLOCK_REF, ENTITIES, POINT, SPLINE, WIPEOUT};
+use arc_draft::types::{self, BLOCK_REF, ENTITIES, POINT, SPLINE};
 use arc_geom::encoding::GeomCodec;
 use arc_geom::{Curve2, Nurbs2, Polyline2};
 use arc_io_dxf::model::{
     Arc, AttDef, Attrib, Circle, Dimension, Ellipse, EntityProps, Hatch, HatchBoundary, HatchEdge,
-    HatchLoop, HatchVertex, Image, Insert, Line, LwPolyline, LwVertex, MText, PatternLine, Point,
-    Ray, Spline, Text,
+    HatchLoop, HatchVertex, Insert, Line, LwPolyline, LwVertex, MText, PatternLine, Point, Ray,
+    Spline, Text,
 };
 use arc_io_dxf::{Entity, EntityKind, Handle, PreservedRecord};
 
@@ -262,6 +262,7 @@ impl Exporter<'_> {
             }),
             SPLINE => Some(EntityKind::Spline(self.spline(r, z)?)),
             types::WIPEOUT => Some(self.wipeout(r, z)?),
+            arc_draft::image::IMAGE => Some(self.image(r, z, handle)?),
             BLOCK_REF => self.insert(r, z, handle)?,
             types::EXTERNAL_REF => {
                 if r.get("clip").is_some() {
@@ -378,7 +379,7 @@ impl Exporter<'_> {
         p
     }
 
-    fn geometry<T: GeomCodec>(&self, r: &Reader<'_>) -> Result<T> {
+    pub(crate) fn geometry<T: GeomCodec>(&self, r: &Reader<'_>) -> Result<T> {
         match r.get("geometry") {
             Some(Value::Geometry(b)) => {
                 T::decode(&b.0, &Limits::DEFAULT).map_err(|e| invalid("geometry").with_source(e))
@@ -561,38 +562,6 @@ impl Exporter<'_> {
             text,
             ..MText::default()
         })
-    }
-
-    fn wipeout(&mut self, r: &Reader<'_>, z: f64) -> Result<EntityKind> {
-        let polyline: Polyline2 = self.geometry(r)?;
-        if r.bool_or("frame", false) {
-            note_what(
-                &mut self.rep,
-                reasons::EXPORT_APPROXIMATED,
-                WIPEOUT,
-                "wipeout_frame",
-            );
-        }
-        let shift = |p: Point2| [p.x - 0.5, p.y - 0.5];
-        let mut clip: Vec<[f64; 2]> = polyline.vertices().iter().map(|v| shift(v.point)).collect();
-        if let Some(first) = clip.first().copied() {
-            clip.push(first);
-        }
-        Ok(EntityKind::Wipeout(Image {
-            class_version: Some(0),
-            insert: [0.0, 0.0, z],
-            u_vector: [1.0, 0.0, 0.0],
-            v_vector: [0.0, 1.0, 0.0],
-            size: [1.0, 1.0],
-            display: Some(7),
-            clipping: Some(1),
-            brightness: Some(50),
-            contrast: Some(50),
-            fade: Some(0),
-            clip_type: Some(2),
-            clip_vertices: clip,
-            ..Image::default()
-        }))
     }
 
     fn dimension(&mut self, r: &Reader<'_>, z: f64) -> Option<EntityKind> {

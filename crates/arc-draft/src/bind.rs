@@ -485,7 +485,9 @@ fn anchor(key: &str, values: &[Option<Value>]) -> Result<Option<Point2>> {
                 _ => None,
             }),
         },
-        types::WIPEOUT => lower_corner(decode_curve(values.get(entity::KIND)).ok()),
+        types::WIPEOUT | crate::image::IMAGE => {
+            lower_corner(decode_curve(values.get(entity::KIND)).ok())
+        }
         _ => None,
     })
 }

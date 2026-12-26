@@ -42,6 +42,7 @@ mod font;
 pub mod loss;
 mod path;
 mod pdf;
+mod png;
 mod svg;
 
 pub use command::{

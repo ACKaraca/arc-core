@@ -22,6 +22,7 @@ mod export_layouts;
 pub mod fields;
 mod geo;
 mod header;
+mod images;
 mod map_entities;
 mod map_hatch;
 mod map_layouts;

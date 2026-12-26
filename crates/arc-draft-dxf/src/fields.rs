@@ -79,6 +79,12 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The values in field order.
+    #[must_use]
+    pub fn values(&self) -> &'a [Option<Value>] {
+        self.values
+    }
+
     /// The value of the field `name`, absent when the field has none.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&'a Value> {
@@ -99,6 +105,15 @@ impl<'a> Reader<'a> {
     #[must_use]
     pub fn f64_or(&self, name: &str, default: f64) -> f64 {
         self.f64(name).unwrap_or(default)
+    }
+
+    /// A whole number field with a default.
+    #[must_use]
+    pub fn i64_or(&self, name: &str, default: i64) -> i64 {
+        match self.get(name) {
+            Some(Value::I64(v)) => *v,
+            _ => default,
+        }
     }
 
     /// A boolean field with a default.

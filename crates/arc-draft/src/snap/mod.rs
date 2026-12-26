@@ -31,6 +31,7 @@ use arc_geom::{Aabb2, Curve2, PolylineSegment, SpatialIndex2};
 
 use crate::display::{self, DisplayOptions, Primitive, Shape};
 use crate::error::codes;
+use crate::image::IMAGE;
 use crate::text::{RICH_TEXT, TEXT};
 use crate::types::{
     ARC, BLOCK_REF, CIRCLE, CONSTRUCTION_LINE, ELLIPSE, ELLIPTICAL_ARC, EXTERNAL_REF, LINE, POINT,
@@ -600,7 +601,9 @@ impl Scene {
         };
         match primitive.shape {
             Shape::Point(point) if key == POINT => self.nodes.push((source, point)),
-            Shape::Stroke { curve, .. } if is_curve(&key) => self.push_curve(source, curve),
+            Shape::Stroke { curve, .. } if is_curve(&key) || key == IMAGE => {
+                self.push_curve(source, curve)
+            }
             _ => {}
         }
     }

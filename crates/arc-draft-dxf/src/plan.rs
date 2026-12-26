@@ -10,6 +10,7 @@ use arc_base::math::Point2;
 use arc_base::{Limits, Tolerance};
 use arc_doc::ColorValue;
 use arc_draft::dimension::Kind as DimensionKind;
+use arc_draft::image::Placed;
 use arc_draft::text::Paragraph;
 use arc_draft::types::{ElementKind, SpaceUnit};
 use arc_geom::{Curve2, Nurbs2, Polyline2};
@@ -184,6 +185,17 @@ pub struct InsertSpec {
     pub attributes: Vec<(String, String)>,
 }
 
+/// A raster image.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageSpec {
+    /// The file, the place and what is shown.
+    pub image: Placed,
+    /// The width and height of the file in pixels.
+    pub pixels: [u32; 2],
+    /// Whether the boundary is drawn.
+    pub frame: bool,
+}
+
 /// The kind data of an entity.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -208,6 +220,8 @@ pub enum Shape {
     Hatch(HatchSpec),
     /// A wipeout.
     Wipeout(Polyline2),
+    /// A raster image.
+    Image(ImageSpec),
     /// A block reference.
     Insert(InsertSpec),
 }

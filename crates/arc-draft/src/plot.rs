@@ -11,7 +11,9 @@
 //! identical bytes.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use arc_base::bitmap::Bitmap;
 use arc_base::id::Identifier;
 use arc_base::math::{Matrix3, Point2, Transform2};
 use arc_base::{Color, Error, Limits, ObjectId, Result};
@@ -30,6 +32,7 @@ use crate::display::{
 use crate::error::codes;
 use crate::external::{Memo, ReferenceProblem, Scope, WorkBudget, WorkUse};
 use crate::fonts::OutlineFont;
+use crate::image::{ImageSource, Placed};
 use crate::layout::{LAYOUT, VIEWPORT, settings, sheet_size, view};
 use crate::linetype::{DashOptions, Dashes, Pattern, dashes};
 use crate::plot_style::{
@@ -208,6 +211,16 @@ pub enum ItemKind {
         /// The closed boundary.
         region: Polyline2,
     },
+    /// A raster image, cut to its boundary.
+    Image {
+        /// Where the image lies on the page.
+        image: Placed,
+        /// The opacity of the object, 0 to 1.
+        opacity: f64,
+        /// The pixels, once [`PlotStream::load_images`] found them; an item without them is not
+        /// drawn.
+        pixels: Option<Arc<Bitmap>>,
+    },
     /// Outline glyphs: positions in text space, mapped to the page by `placement`.
     Glyphs {
         /// The font: family, bytes and face index.
@@ -368,6 +381,7 @@ fn extent(p: &Primitive) -> Option<Aabb2> {
             }),
         },
         Shape::Fill(region) => Some(region.bounding_box()),
+        Shape::Image(image) => Some(image.boundary.bounding_box()),
         Shape::Mask(_) => None,
         Shape::Region(region) => crate::display::region_box(region),
         Shape::Glyphs {
@@ -741,6 +755,11 @@ fn build(
                 Shape::Fill(region) => ItemKind::Fill { region, pen },
                 Shape::Region(region) => ItemKind::RegionFill { region, pen },
                 Shape::Mask(region) => ItemKind::Mask { region },
+                Shape::Image(image) => ItemKind::Image {
+                    image,
+                    opacity: f64::from(pen.color.a),
+                    pixels: None,
+                },
                 Shape::Glyphs {
                     font,
                     size,
@@ -1063,9 +1082,20 @@ fn digest(bytes: &[u8]) -> u64 {
 }
 
 impl PlotStream {
+    /// Gets the pixels of every image from `source`; an image it does not have stays without. The
+    /// writers draw only images with pixels.
+    pub fn load_images(&mut self, source: &dyn ImageSource) {
+        for item in &mut self.items {
+            if let ItemKind::Image { image, pixels, .. } = &mut item.kind {
+                *pixels = source.image(&image.path);
+            }
+        }
+    }
+
     /// The canonical bytes of the stream: a header, then every number as its bit pattern and
     /// every curve in the `arc.geom` encoding. Equal streams give equal bytes.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one match over the item kinds")]
     pub fn encode(&self) -> Vec<u8> {
         let mut o = Out(b"ARCP".to_vec());
         // Version 2: glyph items carry the font's length and digest, computed once per font.
@@ -1131,6 +1161,33 @@ impl PlotStream {
                     o.u8(3);
                     o.bytes(&region.encode());
                 }
+                ItemKind::Image {
+                    image,
+                    opacity,
+                    pixels,
+                } => {
+                    o.u8(6);
+                    o.bytes(image.path.as_bytes());
+                    o.bytes(&image.boundary.encode());
+                    o.point(image.position);
+                    o.point(Point2::from(image.width));
+                    o.point(Point2::from(image.height));
+                    let adjust = image.adjust;
+                    o.u8(adjust.brightness);
+                    o.u8(adjust.contrast);
+                    o.u8(adjust.fade);
+                    o.u8(u8::from(adjust.transparent));
+                    o.f64(*opacity);
+                    match pixels {
+                        Some(pixels) => {
+                            o.u8(1);
+                            o.u64(u64::from(pixels.width()));
+                            o.u64(u64::from(pixels.height()));
+                            o.u64(digest(pixels.rgba()));
+                        }
+                        None => o.u8(0),
+                    }
+                }
                 ItemKind::Glyphs {
                     font,
                     size,
@@ -1143,7 +1200,7 @@ impl PlotStream {
                     o.u64(u64::from(font.index));
                     o.len(font.data.len());
                     let key = (
-                        std::sync::Arc::as_ptr(&font.data).cast::<u8>() as usize,
+                        Arc::as_ptr(&font.data).cast::<u8>() as usize,
                         font.data.len(),
                     );
                     o.u64(*digests.entry(key).or_insert_with(|| digest(&font.data)));
