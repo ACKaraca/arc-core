@@ -366,6 +366,12 @@ pub trait Panel: Send {
         true
     }
 
+    /// Whether the panel is the command line, which the shell brings forward when something is
+    /// typed for it.
+    fn is_command_line(&self) -> bool {
+        false
+    }
+
     /// Whether the panel draws up to its edges, as a viewport does; the shell gives every other
     /// panel a margin.
     fn flush(&self) -> bool {
@@ -606,6 +612,8 @@ pub struct View {
     hover: Option<ObjectId>,
     line: CommandLine,
     line_view: CommandLineView,
+    /// The main window's frame has drawn the command line, which then handled the frame's keys.
+    line_drawn: bool,
     /// The product's interaction controller, when the product registered a factory.
     interaction: Option<Box<dyn Interaction>>,
     option_bar: OptionBar,
@@ -1693,6 +1701,7 @@ impl Shell {
             hover: None,
             line: CommandLine::new(),
             line_view: CommandLineView::default(),
+            line_drawn: false,
             interaction: None,
             option_bar: {
                 let mut bar = OptionBar::default();
@@ -2031,6 +2040,7 @@ impl Shell {
             }
         }
         // Typing outside a text field starts the command line.
+        let mut line_keys = Vec::new();
         if main && let Some(view) = active.and_then(|t| self.views.get_mut(&t)) {
             view.line_view.defer_keys = ctx.text_edit_focused();
             let focused = ctx.memory(|m| m.focused());
@@ -2055,6 +2065,11 @@ impl Shell {
                 .collect();
             if chrome::wants_command_line(&events, ctx.text_edit_focused(), other) {
                 view.line_view.take_focus = true;
+            }
+            view.line_drawn = false;
+            if !ctx.text_edit_focused() {
+                line_keys = events;
+                line_keys.retain(|e| !other || !plain_key(e));
             }
         }
         // With no document the idle command line takes the typing the same way.
@@ -2212,9 +2227,11 @@ impl Shell {
             .into_iter()
             .filter(|w| !floating.contains(&w.rect));
         self.floated.extend(new.map(|w| w.id));
+        self.hidden_line_keys(app, ctx, &line_keys, &mut actions);
         // A focus request nobody took (no command line is shown) does not wait for later frames.
         if let Some(view) = active.and_then(|t| self.views.get_mut(&t)) {
-            view.line_view.take_focus = false;
+            // Text typed for a hidden command line comes with its panel in the next frame.
+            view.line_view.take_focus = !view.line_drawn && !view.line_view.input.is_empty();
         }
         self.idle.line_view.take_focus = false;
         actions.extend(answered.map(|a| Action::Shell(ShellAction::Workspace(a))));
@@ -2324,6 +2341,75 @@ impl Shell {
             actions.push(Action::Line(action));
         }
         actions.extend(cx.take_asked().into_iter().map(Action::Dispatch));
+    }
+
+    /// Does with the keys of the frame what the command line does, when its panel is behind another
+    /// tab or closed: Escape, Enter, undo and redo work all the same, and typed text brings the
+    /// panel forward with the text in it.
+    fn hidden_line_keys(
+        &mut self,
+        app: &Application,
+        ctx: &egui::Context,
+        events: &[egui::Event],
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(view) = app.active().and_then(|t| self.views.get_mut(&t)) else {
+            return;
+        };
+        if view.line_drawn || events.is_empty() {
+            return;
+        }
+        let status = match view.interaction.as_deref() {
+            Some(controller) => controller_output(controller, &view.selection).status,
+            None => LineStatus::of(&view.line, !view.selection.is_empty()),
+        };
+        let commands = line_commands();
+        let input = &mut view.line_view.input;
+        let mut typed = false;
+        let mut action = None;
+        for event in events {
+            match event {
+                egui::Event::Text(text)
+                    if !text.trim().is_empty() && !text.chars().any(char::is_control) =>
+                {
+                    input.push_str(text);
+                    typed = true;
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if action.is_none() => {
+                    let command = modifiers.command && !modifiers.alt;
+                    action = match key {
+                        egui::Key::Escape if modifiers.is_none() => {
+                            arc_ui::command_line::escape(status, input, &commands)
+                        }
+                        egui::Key::Enter if modifiers.is_none() => {
+                            arc_ui::command_line::enter(status, input)
+                        }
+                        egui::Key::Z if command && !modifiers.shift => {
+                            Some(arc_ui::command_line::undo(status, &commands))
+                        }
+                        egui::Key::Z | egui::Key::Y if command => {
+                            Some(arc_ui::command_line::redo(status, &commands))
+                        }
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        if matches!(action, Some(LineAction::ClearInput | LineAction::Submit(_))) {
+            input.clear();
+            typed = false;
+        }
+        if typed && let Some((id, ..)) = self.panels.iter().find(|p| p.2.is_command_line()) {
+            actions.push(Action::Shell(ShellAction::ShowPanel(id.clone())));
+            ctx.request_repaint();
+        }
+        actions.extend(action.map(Action::Line));
     }
 
     /// Offers the Tab presses and typed text of the frame to the active tab's controller while
@@ -3290,6 +3376,26 @@ fn cancel_drag(ctx: &egui::Context, events: &mut Vec<egui::Event>) {
     if egui::DragAndDrop::has_any_payload(ctx) && events.iter().any(escape_press) {
         events.retain(|e| !escape_press(e));
         egui::DragAndDrop::clear_payload(ctx);
+    }
+}
+
+/// Escape or Enter, which a focused widget keeps.
+fn plain_key(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: egui::Key::Escape | egui::Key::Enter,
+            ..
+        }
+    )
+}
+
+/// The commands the keys of the command line run.
+fn line_commands() -> LineCommands {
+    LineCommands {
+        undo: commands::EDIT_UNDO.into(),
+        redo: commands::EDIT_REDO.into(),
+        clear_selection: commands::SELECT_CLEAR.into(),
     }
 }
 
@@ -4441,17 +4547,17 @@ impl Panel for CommandLinePanel {
         false
     }
 
+    fn is_command_line(&self) -> bool {
+        true
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the controlled line, then the shell's own"
     )]
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let registry = &cx.app.product().headless().registry;
-        let commands = LineCommands {
-            undo: commands::EDIT_UNDO.into(),
-            redo: commands::EDIT_REDO.into(),
-            clear_selection: commands::SELECT_CLEAR.into(),
-        };
+        let commands = line_commands();
         let (Some(view), Some(tab_id)) = (cx.view.as_deref_mut(), cx.tab) else {
             let lines: Vec<ConsoleLine> = cx
                 .idle
@@ -4477,15 +4583,11 @@ impl Panel for CommandLinePanel {
             });
             return;
         };
+        view.line_drawn = true;
         let Ok(tab) = cx.app.tab(tab_id) else {
             return;
         };
         let session = session(cx.app, Surface::CommandLine);
-        let commands = LineCommands {
-            undo: commands::EDIT_UNDO.into(),
-            redo: commands::EDIT_REDO.into(),
-            clear_selection: commands::SELECT_CLEAR.into(),
-        };
         if let Some(controller) = view.interaction.as_deref() {
             // The controller keeps the line: its prompt, history and options are what shows.
             let out = controller_output(controller, &view.selection);

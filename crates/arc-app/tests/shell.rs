@@ -1251,6 +1251,58 @@ fn a_key_the_product_binds_runs_once_and_the_command_line_does_not_run_it_again(
     );
 }
 
+#[test]
+fn the_keys_of_the_command_line_work_while_its_panel_is_hidden() {
+    let dir = TempDir::new("hidden-line");
+    let seen = Arc::new(Mutex::new(Seen {
+        idle: true,
+        leaves_edit_to_shell: true,
+        ..Seen::default()
+    }));
+    let mut app = app_with(&dir.0, false, Some(seen.clone()));
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tab = app.new_document().unwrap();
+    let session = Session::new(Surface::Ui, [Permission::Edit]);
+    let create = arc_command::Invocation::new(
+        "shell.point.create",
+        serde_json::json!({"position": [0.0, 0.0, 0.0]}),
+    );
+    let created = app.invoke(tab, &session, create).unwrap();
+    let point: arc_base::ObjectId = created.value["id"].as_str().unwrap().parse().unwrap();
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    shell.layout_mut().close("test.line").unwrap();
+    let select = Intent::new(commands::SELECT_SET)
+        .with("objects", arc_ui::object_list(&[point]))
+        .with("mode", "replace");
+    shell.dispatch(&mut app, select, &mut Vec::new()).unwrap();
+    let press = |shell: &mut Shell, app: &mut Application, event: egui::Event| {
+        frame(shell, app, &ctx, vec![event], Vec::new(), false)
+    };
+
+    // Escape clears the selection and Ctrl+Z undoes, and the panel stays away.
+    let none = egui::Modifiers::NONE;
+    press(&mut shell, &mut app, key(egui::Key::Escape, none));
+    assert!(shell.view(tab).unwrap().selection().is_empty());
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..none
+    };
+    press(&mut shell, &mut app, key(egui::Key::Z, ctrl));
+    let steps = app.tab(tab).unwrap().document().undo_step_list(10).len();
+    assert_eq!(steps, 0);
+    assert!(!shell.layout().contains("test.line"));
+
+    // Typed text brings the panel back with the text in it, and Enter submits it.
+    press(&mut shell, &mut app, egui::Event::Text("h".into()));
+    assert!(shell.layout().contains("test.line"));
+    press(&mut shell, &mut app, egui::Event::Text("i".into()));
+    press(&mut shell, &mut app, key(egui::Key::Enter, none));
+    assert_eq!(seen.lock().unwrap().lines, ["hi"]);
+}
+
 /// After a typed line the empty command field still has the keyboard: a bound Delete is for the
 /// selection then, and for the text while there is some.
 #[test]

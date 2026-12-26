@@ -1019,6 +1019,8 @@ needs no window:
   strokes without Ctrl, Alt or Command are the field's and no binding takes them (a product can
   bind Delete without a rename deleting objects). The command line handles Ctrl+Z, Ctrl+Y and
   Ctrl+Shift+Z whenever no text field has the focus, so a product needs no binding for them.
+  While the command line's panel is behind another tab or closed, the shell does this and the
+  Escape and Enter of the line itself, and typed text brings the panel forward with the text in it.
 - The title row holds the menu bar (unless a native one shows it), the quick access buttons and the
   document tabs, one per open document with its name, a mark while it has unsaved changes and a
   close control; the tabs scroll sideways when they do not fit, and a middle click closes one.
