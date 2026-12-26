@@ -23,7 +23,8 @@ pub const SPACE: &str = "core.draft.space";
 pub const LAYER: &str = "core.draft.layer";
 /// A linetype definition: `name`, `description`, `elements`.
 pub const LINETYPE: &str = "core.draft.linetype";
-/// A block definition: `name`, `base_point`, `unit`, `description`, `attributes`.
+/// A block definition: `name`, `base_point`, `unit`, `description`, `attributes`,
+/// `attribute_formats`.
 pub const BLOCK: &str = "core.draft.block";
 /// A point entity: common fields, then `position`.
 pub const POINT: &str = "core.draft.point";
@@ -191,6 +192,8 @@ pub mod table {
     pub const BLOCK_UNIT: usize = 2;
     /// `attributes` of a block.
     pub const BLOCK_ATTRIBUTES: usize = 4;
+    /// `attribute_formats` of a block: the text format of each attribute ([`crate::attribute`]).
+    pub const BLOCK_ATTRIBUTE_FORMATS: usize = 5;
 }
 
 /// Where an appearance value comes from; the code of a `*_by` field.
@@ -606,6 +609,7 @@ fn block_fields() -> Vec<FieldDecl> {
                 max: MAX_ATTRIBUTES,
             },
         ),
+        crate::attribute::formats_field(),
     ]
 }
 
@@ -790,6 +794,10 @@ mod tests {
         assert_eq!(name(BLOCK_REF, entity::REF_ATTRIBUTES), "attributes");
         assert_eq!(name(LAYER, layer::DESCRIPTION), "description");
         assert_eq!(name(BLOCK, table::BLOCK_ATTRIBUTES), "attributes");
+        assert_eq!(
+            name(BLOCK, table::BLOCK_ATTRIBUTE_FORMATS),
+            "attribute_formats"
+        );
         assert_eq!(name(LINETYPE, table::LINETYPE_ELEMENTS), "elements");
         assert_eq!(
             name(crate::hatch::HATCH, crate::hatch::field::OBJECTS),

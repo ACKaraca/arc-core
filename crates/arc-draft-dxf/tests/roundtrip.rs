@@ -285,10 +285,11 @@ fn content(
         let r = Reader::new(snapshot.registry(), arc_draft::types::BLOCK, &o.values);
         let name = r.text("name").unwrap().to_owned();
         defs.push(format!(
-            "block {name} {:?} {:?} {:?}",
+            "block {name} {:?} {:?} {:?} {:?}",
             r.get("base_point"),
             r.enum_code("unit"),
-            r.get("attributes")
+            r.get("attributes"),
+            r.get("attribute_formats")
         ));
         blocks.insert(name, entities_of(snapshot, o.id));
     }
@@ -476,7 +477,8 @@ fn build(env: &mut Env, space: ObjectId, specs: &[Spec]) {
     let block = env.create(
         "core.draft.block.define",
         json!({"name": "Door", "base_point": [1.0, 2.0], "unit": "millimeter",
-               "attributes": [{"tag": "ID", "prompt": "Id", "default": "x"}]}),
+               "attributes": [{"tag": "ID", "prompt": "Id", "default": "x", "height": 4.0, "rotation": 0.5,
+                                "width_factor": 0.75, "oblique": 0.25, "halign": "center", "valign": "top"}]}),
     );
     env.create("core.draft.entity.create", json!({"owner": block.to_string(), "geometry": curve_json(&Curve2::Segment(Segment2::new(p(0.0, 0.0), p(900.0, 0.0)).unwrap()))}));
     let owner = space.to_string();

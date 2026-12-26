@@ -139,7 +139,7 @@ The first part of the crate implements CORE-DRAFT-001, 002, 005, 009, 016, 017, 
 | `core.draft.space` | `name`; `kind` (`model`, `layout`); `unit` |
 | `core.draft.layer` | `name`; `color` (default opaque white); `linetype` (absent: continuous); `lineweight` in millimeters (absent: the default lineweight); `transparency` (0 to 1); `plot_style`; `on`; `frozen`; `locked`; `plottable`; `description` |
 | `core.draft.linetype` | `name`; `description`; `elements`: up to 256 records of `kind` (`dash`, `gap`, `dot`, `text`, `shape`), `length`, `content`, `style`, `scale`, `rotation`, `offset` |
-| `core.draft.block` | `name`; `base_point`; `unit`; `description`; `attributes`: up to 1024 records of `tag`, `prompt`, `default`, `constant`, `invisible`, `preset`, `multiline`, `position` |
+| `core.draft.block` | `name`; `base_point`; `unit`; `description`; `attributes`: up to 1024 records of `tag`, `prompt`, `default`, `constant`, `invisible`, `preset`, `multiline`, `position`; `attribute_formats` (version 1.1): the text format of the attributes, records of `tag`, `height` (0: that of the style), `rotation`, `width_factor` and `oblique` (absent: those of the style), `halign`, `valign`, `style` |
 | `core.draft.point` | common fields; `position` |
 | `core.draft.line`, `core.draft.ray`, `core.draft.construction_line`, `core.draft.circle`, `core.draft.arc`, `core.draft.ellipse`, `core.draft.elliptical_arc` | common fields; `geometry`: a segment, ray, line, circle, arc, ellipse or elliptical arc in the `arc.geom` encoding, version 1 |
 | `core.draft.polyline` | common fields; `geometry`: a polyline with bulges and per-vertex widths; `continuous_pattern` |
@@ -470,6 +470,13 @@ and the dash bound.
   the default bound of 64 levels, of block references, of placed references, or alternating both,
   lists within a 512 KB thread stack in a debug build (the deepest case, a chain of placed
   references, measured about 250 KB on Linux). `tests/nesting_stack.rs` checks this bound.
+- **Attribute values.** A block reference draws the value of each attribute of its definition over
+  the members, at the position and in the text format of the definition, mapped like the members. A
+  constant attribute shows its default in every reference, also in arrays, tables and multileaders,
+  which hold no values. An invisible attribute, an empty value and a tag the reference has no value
+  for draw nothing. The appearance is that of the reference; the primitives have an empty `path`.
+  An attribute without a record in `attribute_formats` has the default text height and font.
+  `attribute::of_block` and `attribute::to_values` read and write the two fields of a definition.
 - **Regeneration.** Editing an entity regenerates its list and, through the nodes that read it,
   the lists of the references inserting its definition. Editing a layer or linetype regenerates
   the lists that read it; a list whose result does not change leaves its readers clean. Editing a

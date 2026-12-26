@@ -463,3 +463,89 @@ fn two_imports_into_one_space_share_definitions_and_stack_in_draw_order() {
     assert_eq!(second["layers"], 0, "layers with the same name are reused");
     assert_eq!(keys(&env, space), ["LINE", "LINE"]);
 }
+
+#[test]
+fn attributes_keep_their_text_format_through_a_file() {
+    use arc_io_dxf::model::{AttDef, Attrib};
+    let mut env = Env::new();
+    let space = env.space("model", "millimeter");
+    let mut d = drawing(vec![], Some(4));
+    let definition = AttDef {
+        tag: "ID".to_owned(),
+        prompt: "Id".to_owned(),
+        value: "none".to_owned(),
+        insert: [4.0, 5.0, 0.0],
+        align: Some([10.0, 5.0, 0.0]),
+        height: 3.5,
+        rotation: Some(30.0),
+        width_factor: Some(0.8),
+        oblique: Some(15.0),
+        style: Some("Notes".to_owned()),
+        horizontal: Some(2),
+        vertical: Some(1),
+        flags: 8,
+        ..AttDef::default()
+    };
+    d.blocks.push(support::block(
+        "TITLE",
+        vec![Entity::new(EntityKind::AttDef(definition.clone()))],
+    ));
+    // A reference that is mirrored about the y axis, with its attribute where the definition puts it.
+    let at = [100.0 - 2.0 * 10.0, 50.0 + 2.0 * 5.0, 0.0];
+    let attrib = |at: [f64; 3]| Attrib {
+        tag: "id".to_owned(),
+        value: "%%c10".to_owned(),
+        insert: at,
+        align: Some(at),
+        horizontal: Some(2),
+        vertical: Some(1),
+        height: 7.0,
+        ..Attrib::default()
+    };
+    let reference = |attrib: Attrib| {
+        Entity::new(EntityKind::Insert(Insert {
+            block: "TITLE".to_owned(),
+            insert: [100.0, 50.0, 0.0],
+            x_scale: Some(-2.0),
+            y_scale: Some(2.0),
+            attribs: vec![Entity::new(EntityKind::Attrib(attrib))],
+            ..Insert::default()
+        }))
+    };
+    d.entities = vec![reference(attrib(at)), reference(attrib([0.0, 0.0, 0.0]))];
+    let path = env.write("attributes.dxf", &bytes(&d));
+    let result = env.import(&path, space).unwrap().value;
+    let adjusted = report_reasons(&result)
+        .into_iter()
+        .filter(|r| r.0 == "draft.dxf.value_adjusted")
+        .count();
+    assert_eq!(adjusted, 1, "only the moved attribute is reported");
+
+    let out = env.exported(space);
+    let block = out
+        .blocks
+        .iter()
+        .find(|b| matches!(&b.begin.kind, EntityKind::Block(b) if b.name == "TITLE"))
+        .unwrap();
+    let EntityKind::AttDef(a) = &block.entities[0].kind else {
+        panic!()
+    };
+    let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-9);
+    assert_eq!((a.height, a.align), (3.5, Some([10.0, 5.0, 0.0])));
+    assert!(close(a.rotation, 30.0) && close(a.width_factor, 0.8) && close(a.oblique, 15.0));
+    assert_eq!(a.style.as_deref(), Some("Notes"));
+    assert_eq!((a.horizontal, a.vertical, a.flags), (Some(2), Some(1), 8));
+
+    let EntityKind::Insert(i) = &out.entities[0].kind else {
+        panic!()
+    };
+    let EntityKind::Attrib(a) = &i.attribs[0].kind else {
+        panic!()
+    };
+    assert_eq!((a.tag.as_str(), a.value.as_str()), ("ID", "\u{2300}10"));
+    assert!(close(Some(a.height), 7.0) && close(a.width_factor, 0.8));
+    // The mirrored text runs backwards and turns the other way.
+    assert_eq!(a.generation, Some(2));
+    assert!(close(a.rotation, -30.0));
+    assert!(close(a.align.map(|p| p[0]), at[0]) && close(a.align.map(|p| p[1]), at[1]));
+}
