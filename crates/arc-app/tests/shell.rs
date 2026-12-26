@@ -558,6 +558,10 @@ struct Seen {
     menu: Vec<String>,
     /// The camera change the controller asks for next.
     view: Option<shell::ViewRequest>,
+    /// The selection the controller reports as its own.
+    selection: Option<Vec<arc_base::ObjectId>>,
+    /// The tab's selection at the last `frame` call.
+    tab_selection: Vec<arc_base::ObjectId>,
 }
 
 /// A controller that keeps a prompt, one option and one history line, consumes viewport clicks
@@ -583,7 +587,9 @@ impl shell::Interaction for FakeController {
 
     fn frame(&mut self, cx: &shell::InteractionContext<'_>) {
         if cx.document().is_ok() {
-            self.seen.lock().unwrap().frames += 1;
+            let mut seen = self.seen.lock().unwrap();
+            seen.frames += 1;
+            seen.tab_selection = cx.selection().to_vec();
         }
     }
 
@@ -670,12 +676,15 @@ impl shell::Interaction for FakeController {
     }
 
     fn output(&self) -> shell::InteractionOutput {
-        let (idle, history) = {
+        let (idle, history, selection) = {
             let seen = self.seen.lock().unwrap();
-            (seen.idle, seen.history.clone())
+            (seen.idle, seen.history.clone(), seen.selection.clone())
         };
         if idle {
-            return shell::InteractionOutput::default();
+            return shell::InteractionOutput {
+                selection,
+                ..shell::InteractionOutput::default()
+            };
         }
         shell::InteractionOutput {
             status: LineStatus {
@@ -999,6 +1008,41 @@ fn escape_clears_the_selection_of_a_controlled_tab_at_once() {
     let escape = key(egui::Key::Escape, egui::Modifiers::NONE);
     frame(&mut shell, &mut app, &ctx, vec![escape], Vec::new(), false);
     assert!(shell.view(tab).unwrap().selection().is_empty());
+}
+
+#[test]
+fn the_tab_selection_follows_the_controllers_own_and_a_selection_made_elsewhere_reaches_it() {
+    let dir = TempDir::new("own-selection");
+    let seen = Arc::new(Mutex::new(Seen {
+        idle: true,
+        ..Seen::default()
+    }));
+    let mut app = app_with(&dir.0, false, Some(seen.clone()));
+    let mut shell = Shell::new(&app, config(), None);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    open_new_document(&mut shell, &mut app, &ctx);
+    let tab = app.active().unwrap();
+    let session = Session::new(Surface::Ui, [Permission::Edit]);
+    let point = || -> arc_base::ObjectId {
+        let create = arc_command::Invocation::new(
+            "shell.point.create",
+            serde_json::json!({"position": [0.0, 0.0, 0.0]}),
+        );
+        let created = app.invoke(tab, &session, create).unwrap();
+        created.value["id"].as_str().unwrap().parse().unwrap()
+    };
+    let (picked, listed) = (point(), point());
+    seen.lock().unwrap().selection = Some(vec![picked]);
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert_eq!(shell.view(tab).unwrap().selection(), [picked]);
+
+    let select = Intent::new(commands::SELECT_SET)
+        .with("objects", arc_ui::object_list(&[listed]))
+        .with("mode", "replace");
+    shell.dispatch(&mut app, select, &mut Vec::new()).unwrap();
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert_eq!(seen.lock().unwrap().tab_selection, [listed]);
 }
 
 fn owner(user: &str) -> LockOwner {

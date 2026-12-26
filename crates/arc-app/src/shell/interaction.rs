@@ -302,8 +302,10 @@ pub struct InteractionOutput {
     pub cursor: Option<[f64; 2]>,
     /// The digits after the decimal point of the status bar coordinates; `None` for the default.
     pub precision: Option<usize>,
-    /// The objects the controller has selected of its own; the viewport highlights them and its
-    /// selected count is their number. `None` (the default) shows the tab's selection, which
+    /// The objects the controller has selected of its own; the viewport highlights them, its
+    /// selected count is their number, and at the end of the viewport's frame they become the tab's
+    /// selection, which the panels show. A selection made elsewhere (the outliner) reaches the
+    /// controller as [`InteractionContext::selection`] in [`Interaction::frame`] first. `None` (the default) shows the tab's selection, which
     /// follows a click, Escape and a command at once.
     pub selection: Option<Vec<ObjectId>>,
     /// The command line keeps a space as text instead of ending the answer at it, so an idle line
