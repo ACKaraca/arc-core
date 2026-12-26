@@ -30,9 +30,9 @@ fn run(document: &Document, commands: &Registry, command: &str, params: Value) -
         .value
 }
 
-/// A model space with one dark arc: a three-quarter turn of radius 5 about the origin, from the
+/// A model space with one arc of the color, or of the default one: a three-quarter turn of radius 5 about the origin, from the
 /// positive x axis counterclockwise to the negative y axis, so its ends are (5, 0) and (0, −5).
-fn drawing() -> (Snapshot, arc_base::ObjectId) {
+fn drawing(color: Option<[f64; 4]>) -> (Snapshot, arc_base::ObjectId) {
     let mut types = TypeRegistry::new();
     arc_draft::register_types(&mut types).unwrap();
     let config = DocumentConfig {
@@ -63,25 +63,30 @@ fn drawing() -> (Snapshot, arc_base::ObjectId) {
         json!({"owner": space.to_string(), "geometry": serde_json::to_value(&arc).unwrap()}),
     );
     let entity: arc_base::ObjectId = entity["id"].as_str().unwrap().parse().unwrap();
-    run(
-        &document,
-        &commands,
-        "core.draft.entity.modify",
-        json!({"objects": [entity.to_string()], "field": "color_by", "value": "object"}),
-    );
-    run(
-        &document,
-        &commands,
-        "core.draft.entity.modify",
-        json!({"objects": [entity.to_string()], "field": "color", "value": [0.0, 0.0, 0.0, 1.0]}),
-    );
+    if let Some(color) = color {
+        for (field, value) in [("color_by", json!("object")), ("color", json!(color))] {
+            run(
+                &document,
+                &commands,
+                "core.draft.entity.modify",
+                json!({"objects": [entity.to_string()], "field": field, "value": value}),
+            );
+        }
+    }
     let snapshot = document.snapshot();
     (snapshot, space)
 }
 
 #[test]
 fn an_arc_of_a_drafting_space_is_framed_by_its_bulge_and_drawn_inside_the_image() {
-    let (snapshot, space) = drawing();
+    // The default color is white, which is drawn in black on the white background.
+    for color in [Some([0.0, 0.0, 0.0, 1.0]), None] {
+        check(color);
+    }
+}
+
+fn check(color: Option<[f64; 4]>) {
+    let (snapshot, space) = drawing(color);
     let drawing = move |snapshot: &Snapshot| {
         let objects = space_extractions(snapshot, space, &DraftOptions::default())?;
         Ok(objects

@@ -51,6 +51,12 @@ pub const CATEGORIES: usize = 16;
 pub const CATEGORY_SHIFT: u32 = 24;
 /// The instance flag of a closed solid that sections cap.
 pub const FLAG_SOLID: u32 = 1 << 4;
+/// Mesh instance flag: a fill of a drawing. Its depth is moved back by half the allowance of
+/// masks, so strokes drawn over it win and masks stay behind it.
+pub const DRAFT_FILL: u32 = 4;
+/// Mesh instance flag: a glyph of outline text. Its depth is moved toward the eye by the edge
+/// allowance, so it wins over the fills it is drawn on.
+pub const DRAFT_TEXT: u32 = 8;
 /// The largest number of section planes of a view.
 pub const MAX_SECTION_PLANES: usize = 6;
 
