@@ -1000,9 +1000,15 @@ impl Handler {
         let Some(tab) = tab else {
             return Ok(());
         };
-        let (settings, product) = (self.app.settings(), self.app.product());
+        let product = self.app.product().headless();
+        let specs = product.registry.iter();
+        let texts = specs
+            .flat_map(|spec| [spec.label(), spec.description()])
+            .map(|id| (id.to_owned(), self.localizer.format(id, &[]).text))
+            .collect();
+        let (settings, document) = (self.app.settings(), tab.shared_document());
         self.automation
-            .send(text, settings, tab.shared_document(), product.headless())
+            .send(text, settings, document, product, texts)
     }
 
     /// Serves the active document to the clients and draws the window again when a client changed

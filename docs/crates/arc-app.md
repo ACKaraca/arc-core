@@ -430,7 +430,8 @@ standard error. Windows uses the data directory.
   model asks for until it answers without one. The tools are those of the
   [Model Context Protocol endpoint](arc-command.md) of a `Server`, so permissions, limits and the
   user's approval of every change are those of any other client. `render_view` is not offered:
-  pictures need an approval of their own.
+  pictures need an approval of their own. Previews are not offered either, because the application
+  previews every change itself. A command that does not exist is answered with those its name finds.
 - A request is the body of a chat completion (`messages`, `tools`); the `Model` adds the model's
   name and carries it to the address.
 - Limits: 24 requests for one message, 16 tool calls of one answer, 32 KiB of one tool result and
