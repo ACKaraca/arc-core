@@ -240,8 +240,9 @@ the unit of the space as `$INSUNITS` and the unit of each block in its block rec
 | DIMENSION | `core.draft.dimension` | Rotated, aligned, two-line angular, three-point angular, radial, diameter and ordinate dimensions with their definition points, as non-associative dimensions (`draft.dxf.dimension_nonassociative`); the text `<>` stands for the measurement; the anonymous block of the file is not used |
 | HATCH | `core.draft.hatch` | Boundary loops of polylines with bulges, chains of line and arc edges (closed within a relative tolerance of 1e-6, reversed edges are turned) and single full circle or ellipse edges; solid fill or pattern lines stored inline in the final frame of the hatch (offset converted to shift and spacing); island style normal, outer and ignore; a loop with ellipse or spline edges drops the hatch (`draft.dxf.hatch_dropped`); gradient fills and pattern names without lines become solid fills (`draft.dxf.hatch_approximated`) |
 | WIPEOUT | `core.draft.wipeout` | The clip boundary (rectangle or polygon) in world coordinates; the frame flag is not kept |
+| IMAGE with IMAGEDEF, IMAGEDEF_REACTOR and RASTERVARIABLES | `core.draft.image` | See [Images](#images) |
 | VIEWPORT on a sheet | `core.draft.viewport` | See [Layouts](#layouts) |
-| LEADER, SOLID, TRACE, 3DFACE, IMAGE, ATTRIB and ATTDEF outside their block | none | Reported with their kind and handle (`draft.dxf.entity_unmapped`) |
+| LEADER, SOLID, TRACE, 3DFACE, ATTRIB and ATTDEF outside their block | none | Reported with their kind and handle (`draft.dxf.entity_unmapped`) |
 | Preserved records (types the neutral model does not type) | foreign data rows | Kept and reported (`draft.dxf.record_preserved`), see below |
 | Entities of a paper space that no layout object names | none | Reported (`draft.dxf.paper_space_skipped`) |
 
@@ -256,7 +257,7 @@ import's transaction, so one undo removes them with the rest of the import. At m
 are kept per import (and no more than `record_count` of the limits, nor rows larger than
 `input_bytes`); further records are counted under `draft.dxf.foreign_overflow`. Kept records are
 reported under `draft.dxf.record_preserved`. Entities of a type the neutral model types but the
-drafting model has no object for (leaders, solids, images and the like) and the typed objects of
+drafting model has no object for (leaders, solids and the like) and the typed objects of
 the OBJECTS section, other than dictionaries, are listed in the loss report only. Dictionaries are kept
 (see below), and so are the extended data, the class records and the registered applications.
 
@@ -379,7 +380,8 @@ record has a handle and an owner assigned by the export; a stored record keeps i
 | annotative text or rich text | TEXT, MTEXT | Position and sizes as its first representation shows them in the model; the other representations are not written (`draft.dxf.export_approximated`, `annotation_scales`) |
 | dimension | DIMENSION | Linear, aligned, radial, diameter, angular (points and lines) and ordinate; definition points are written (an associative dimension is written with the points its geometry gives at the export, and its lost association is reported); angular-arc and arc-length dimensions are not written; the file has no anonymous dimension block, so a reader draws the dimension from its definition |
 | hatch | HATCH | Loops (polyline, circle and ellipse edges; an associative hatch is written with the boundary its objects give at the export, the stored one when they enclose nothing, and its lost association is reported), solid or the lines of the inline families or of the referenced pattern in the final frame (scale and angle applied); a gradient is written solid (reported) |
-| wipeout | WIPEOUT | The boundary as the clip polygon of a unit image; the frame is not written (reported) |
+| wipeout | WIPEOUT | The boundary as the clip polygon of an image over its bounding box; the frame is not written (reported) |
+| image | IMAGE with IMAGEDEF, IMAGEDEF_REACTOR and RASTERVARIABLES | See [Images](#images) |
 | block reference | INSERT with ATTRIB | Attribute values for the tags of the definition, at the definition's attribute positions transformed by the reference and in the text format of the definition: the height and width factor follow the scales, and a negative scale writes the text backwards or upside down. `ATTDEF` carries the format of the definition; what the format leaves to the text style is written out |
 | external reference | INSERT, and a BLOCK with flag 4 (and 8 for an overlay) and the path | The block has no entities. A clip boundary is not written and is reported (`draft.dxf.export_approximated`, `clip`) |
 | array | INSERT, one per item | The block reference of each item at the placement the display list draws, with the array's scale and layer; the definition is not written and is reported (`draft.dxf.array_approximated`). See [Arrays](#arrays) |
@@ -388,6 +390,25 @@ record has a handle and an owner assigned by the export; a stored record keeps i
 | foreign data rows of format `dxf` | the preserved records | Rows of kind `entity` attached to the exported space or a block are written after its drawn entities, rows of kind `object` attached to the exported space after the standard objects, each with its groups as stored except the owner group of an entity, which names the container it is written to, and the handle references rewritten as [References](#references-of-kept-records) describes. The handles the export assigns start above the handles of the rows. A row that does not decode is reported (`draft.dxf.export_unmapped`) |
 | foreign data rows of kind `xdata` | the extended data of the object the row is attached to | Written with the object, see [Extended data](#extended-data-registered-applications-classes-and-dictionaries) |
 | layer, linetype, text style, dimension style, block | LAYER, LTYPE, STYLE, DIMSTYLE, BLOCK_RECORD and BLOCK | Same fields as the import; linetype text style names are written as handles of the style entries |
+
+### Images
+
+An IMAGE gives the place of its lower left corner, the vectors of one pixel, the size in pixels and
+the handle of an IMAGEDEF with the path of the file. The import keeps the path as it is written and
+does not read the file. Brightness, contrast, fade and transparency become fields. The frame of
+every image follows the drawing's setting in RASTERVARIABLES. The objects a mapped image refers to
+are not kept as foreign data, because the export writes its own.
+
+Clip vertices, of images and of wipeouts, count pixels from the upper left corner of the image with
+x to the right and y down, 0 at the center of the first pixel. A hidden image is imported as shown
+and an inverted clip as an ordinary one, both reported (`draft.dxf.value_adjusted`). An image whose
+definition is missing is reported (`draft.dxf.reference_unresolved`) and not imported.
+
+The export writes one IMAGEDEF for each path and size in pixels, listed in the dictionary
+`ACAD_IMAGE_DICT`, and one reactor for each image. An arc in a clip boundary is written as its
+chord, and when only some images have a frame every image gets one; both are reported
+(`draft.dxf.export_approximated`). The class records that images and wipeouts need are written when
+the file had none.
 
 ### Header variables of the export
 

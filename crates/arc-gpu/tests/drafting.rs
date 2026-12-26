@@ -20,11 +20,13 @@ mod support;
 
 use std::sync::Arc;
 
+use arc_base::bitmap::Bitmap;
 use arc_base::math::{Point2, Point3};
 use arc_base::{Color, ObjectId};
 use arc_command::{Invocation, Invoker, Permission, Registry, Session, Surface};
 use arc_doc::graph::Evaluators;
 use arc_doc::{Document, DocumentConfig, Snapshot, TypeRegistry};
+use arc_draft::image::{ImageSource, Images};
 use arc_draft::linetype::{DashOptions, Dashes, Pattern, dashes};
 use arc_geom::{Arc2, Curve2, Polyline2, PolylineVertex, Segment2};
 use arc_gpu::draft::{self, DraftOptions, SubObject};
@@ -282,6 +284,97 @@ fn model_space_draws_lines_arcs_widths_blocks_and_wipeouts_and_picks_block_membe
         vec![line]
     );
     assert_ne!(r1, r2);
+}
+
+/// Red and green above, blue and a transparent pixel below; the same allocation each time.
+struct Files(Arc<Bitmap>);
+
+impl ImageSource for Files {
+    fn image(&self, path: &str) -> Option<Arc<Bitmap>> {
+        (path == "plan.png").then(|| Arc::clone(&self.0))
+    }
+}
+
+#[test]
+fn an_image_is_drawn_in_its_place_under_lines_and_only_its_frame_without_pixels() {
+    let mut f = Fixture::new();
+    let model = f.space("millimeter");
+    // Turned a quarter to the left, 40 x 40 with its corners at 30 and 70.
+    let create = |f: &mut Fixture, path: &str| {
+        f.create(
+            "core.draft.image.create",
+            json!({"owner": model.to_string(), "path": path, "position": [70.0, 30.0],
+                   "width": [0.0, 40.0], "height": [-40.0, 0.0], "pixels": [2, 2]}),
+        )
+    };
+    let image_id = create(&mut f, "plan.png");
+    f.modify(&[image_id], "transparent", json!(true));
+    f.entity(model, &segment(5.0, 40.25, 95.0, 40.25));
+    let rgba = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [0, 0, 0, 0],
+    ];
+    let pixels = Arc::new(Bitmap::new(2, 2, rgba.concat()).unwrap());
+    let options = DraftOptions {
+        images: Some(Images(Arc::new(Files(pixels)))),
+        ..DraftOptions::default()
+    };
+    let (_gpu, mut scene, mut renderer) = setup();
+    let snapshot = f.document.snapshot();
+    let objects = draft::space_extractions(&snapshot, model, &options).unwrap();
+    let report = draft::apply(&mut scene, snapshot.revision(), objects);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let (center, scale, size) = ((50.0, 50.0), 2.0, (200, 200));
+    let settings = RenderSettings::default();
+    let drawn = render(&mut renderer, &mut scene, center, scale, size, &settings);
+    let at = |image: &Image, p: (f64, f64)| {
+        let (x, y) = pixel(p, center, scale, size);
+        let [r, g, b, _] = image.pixel(x, y).unwrap();
+        [r, g, b]
+    };
+    let near = |p: (f64, f64), color: [u8; 3]| {
+        let found = at(&drawn, p);
+        let near = found.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 6);
+        assert!(near, "{p:?}: {found:?} is not {color:?}");
+    };
+    let paper = at(&drawn, (10.0, 10.0));
+    near((35.0, 35.0), [255, 0, 0]);
+    near((35.0, 60.0), [0, 255, 0]);
+    near((60.0, 35.0), [0, 0, 255]);
+    near((60.0, 60.0), paper);
+    // The line goes over the image, and the frame around it.
+    let line = at(&drawn, (10.0, 40.25));
+    assert_ne!(line, paper);
+    near((35.0, 40.25), line);
+    // The image is picked by its face.
+    let (x, y) = pixel((35.0, 35.0), center, scale, size);
+    let frame = top_view(Point3::new(50.0, 50.0, 0.0), 100.0);
+    let hits = renderer
+        .pick(
+            &mut scene,
+            &frame,
+            size.0,
+            size.1,
+            &settings,
+            &PickRegion::pixel(x, y, 1.0),
+        )
+        .unwrap();
+    assert_eq!(hits[0].key.object, image_id);
+
+    // A new extraction finds the adjusted pixels again.
+    let first = |options: &DraftOptions| {
+        let all = draft::space_extractions(&snapshot, model, options).unwrap();
+        let items = all.into_iter().flat_map(|(_, d)| d.extraction.items);
+        items.into_iter().find_map(|i| match i {
+            RenderItem::Image(i) => Some(i.pixels),
+            _ => None,
+        })
+    };
+    let held = first(&options).unwrap();
+    assert!(Arc::ptr_eq(&held, &first(&options).unwrap()));
+    assert!(first(&DraftOptions::default()).is_none());
 }
 
 /// The dashes along row `y` between columns `x0..x1`: (center, length) in pixels from the
