@@ -439,7 +439,11 @@ impl Exporter<'_> {
             }
         }
         self.cell_entities(t, texts, &options.tolerance, &mut entities)?;
-        let name = self.drawn_block('T', record, entities, &EntityProps::default());
+        let props = EntityProps {
+            layer: "0".to_owned(),
+            ..EntityProps::default()
+        };
+        let name = self.drawn_block('T', record, entities, &props);
         Ok((name, record))
     }
 
