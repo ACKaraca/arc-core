@@ -26,6 +26,8 @@ pub(super) struct DisplayState {
     applied: bool,
     /// The shading mode the controller asks for.
     pub(super) shading: arc_gpu::ShadingMode,
+    /// The look the controller asks for on top of it.
+    pub(super) look: arc_gpu::Look,
 }
 
 impl DisplayState {

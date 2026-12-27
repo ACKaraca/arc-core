@@ -124,6 +124,43 @@ impl ShadingMode {
     }
 }
 
+/// The largest width of a contour, in pixels.
+pub const MAX_CONTOUR_PX: f32 = 16.0;
+
+/// The look of a view on top of its shading mode. The default changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// Whether [`ShadingMode::Shaded`] and [`ShadingMode::ConsistentColors`] draw feature edges in
+    /// [`RenderSettings::edge_color`] too. The other modes draw their edges either way.
+    pub edges: bool,
+    /// Whether lines and edges are smoothed; when off, a frame has one sample and
+    /// [`RenderSettings::line_smoothing`] is off.
+    pub smooth: bool,
+    /// The opacity of faces, in [0, 1], in the modes with colored opaque faces (shaded, shaded with
+    /// edges, consistent colors). Below 1 what lies behind a face shows through it.
+    pub face_opacity: f32,
+    /// The width in pixels of the contours, the lines where what is seen ends in front of something
+    /// farther away or of nothing; at most [`MAX_CONTOUR_PX`], 0 draws none. Drawn in every mode
+    /// that has faces.
+    pub contour_px: f32,
+}
+
+impl Look {
+    /// The look that changes nothing.
+    pub const DEFAULT: Self = Self {
+        edges: false,
+        smooth: true,
+        face_opacity: 1.0,
+        contour_px: 0.0,
+    };
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// How lit faces are lit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Lighting {
@@ -173,6 +210,8 @@ pub struct RenderSettings {
     pub plot_scale: f64,
     /// The shading mode.
     pub mode: ShadingMode,
+    /// The look on top of the shading mode.
+    pub look: Look,
     /// The edge color of [`ShadingMode::ShadedWithEdges`].
     pub edge_color: Color,
     /// The face opacity of [`ShadingMode::XRay`], in [0, 1].
@@ -223,6 +262,7 @@ impl RenderSettings {
         ambient: 0.25,
         plot_scale: 1.0,
         mode: ShadingMode::Shaded,
+        look: Look::DEFAULT,
         edge_color: Color::BLACK,
         xray_opacity: 0.3,
         selection_color: Color::new(0.0, 0.45, 1.0, 1.0),
@@ -249,6 +289,8 @@ impl RenderSettings {
         let valid = matches!(self.sample_count, 1 | 4)
             && unit(self.ambient)
             && unit(self.xray_opacity)
+            && unit(self.look.face_opacity)
+            && (0.0..=MAX_CONTOUR_PX).contains(&self.look.contour_px)
             && unit(self.tint)
             && self.outline_px <= MAX_OUTLINE_PX
             && self.plot_scale > 0.0
@@ -263,6 +305,65 @@ impl RenderSettings {
             Ok(())
         } else {
             Err(Error::new(codes::SETTINGS_INVALID))
+        }
+    }
+
+    /// Whether the look adds edges to a mode that draws none.
+    fn added_edges(&self) -> bool {
+        self.look.edges
+            && matches!(
+                self.mode,
+                ShadingMode::Shaded | ShadingMode::ConsistentColors
+            )
+    }
+
+    /// The passes of a frame, in order: the mode's, with the edges the look adds.
+    fn passes(&self) -> &'static [Pass] {
+        if self.added_edges() {
+            ShadingMode::ShadedWithEdges.passes()
+        } else {
+            self.mode.passes()
+        }
+    }
+
+    /// The opacity of faces in this mode.
+    fn face_opacity(&self) -> f32 {
+        match self.mode {
+            ShadingMode::XRay => self.xray_opacity,
+            ShadingMode::Wireframe | ShadingMode::HiddenLine => 1.0,
+            ShadingMode::Shaded | ShadingMode::ShadedWithEdges | ShadingMode::ConsistentColors => {
+                self.look.face_opacity
+            }
+        }
+    }
+
+    fn faces(&self) -> Option<Kind> {
+        match self.mode.faces() {
+            Some(Kind::Mesh) if self.look.face_opacity < 1.0 => Some(Kind::MeshXray),
+            faces => faces,
+        }
+    }
+
+    /// Whether a highlight tints faces, else edges: there are none in a wireframe, and through
+    /// faces that a look lets shine through, the tints of all that lie behind each other would add
+    /// up to a solid color.
+    fn tints_faces(&self) -> bool {
+        self.mode.faces().is_some()
+            && (self.mode == ShadingMode::XRay || self.face_opacity() >= 1.0)
+    }
+
+    /// Whether contours are drawn.
+    fn contours(&self) -> bool {
+        self.look.contour_px > 0.0 && self.mode.faces().is_some()
+    }
+
+    /// The color of the contours: the edge color, or a light one where faces show the dark
+    /// background.
+    fn contour_color(&self) -> Color {
+        if self.mode == ShadingMode::HiddenLine && self.ink == Ink::OnDark {
+            Color::new(0.8, 0.8, 0.8, 1.0)
+        } else {
+            self.edge_color
         }
     }
 }
@@ -377,19 +478,24 @@ enum Kind {
     OverlayFill,
     Outline,
     Image,
+    ContourMask,
+    Contour,
 }
 
 #[derive(Debug)]
 struct Shared {
     view_layout: wgpu::BindGroupLayout,
     outline_layout: wgpu::BindGroupLayout,
+    contour_layout: wgpu::BindGroupLayout,
     view_pipeline: wgpu::PipelineLayout,
     outline_pipeline: wgpu::PipelineLayout,
+    contour_pipeline: wgpu::PipelineLayout,
     image_pipeline: wgpu::PipelineLayout,
     mesh: wgpu::ShaderModule,
     line: wgpu::ShaderModule,
     overlay: wgpu::ShaderModule,
     outline: wgpu::ShaderModule,
+    contour: wgpu::ShaderModule,
 }
 
 /// Pipelines and per-frame resources on one device.
@@ -542,6 +648,45 @@ struct ColorFrame<'a> {
     resolved: ResolvedOverrides,
 }
 
+impl ColorFrame<'_> {
+    /// The pipelines the frame needs; `images` when the scene has images.
+    fn kinds(&self, images: bool) -> Vec<Kind> {
+        let faces = self.settings.faces();
+        let mut kinds = vec![Kind::Line];
+        kinds.extend(faces);
+        if faces.is_some() && images {
+            kinds.push(Kind::Image);
+        }
+        if self.base.over[0] > 0.5 {
+            kinds.push(Kind::MeshFade);
+        }
+        if self.settings.passes().contains(&Pass::Edges) {
+            kinds.push(Kind::Edge);
+            if self.settings.silhouette_edges && faces.is_some() {
+                kinds.push(Kind::Silhouette);
+            }
+        }
+        if self.settings.contours() {
+            kinds.extend([Kind::MeshPick, Kind::ContourMask, Kind::Contour]);
+        }
+        if !self.selected.is_empty() || self.hovered.is_some() {
+            let tint = if self.settings.tints_faces() {
+                Kind::MeshTint
+            } else {
+                Kind::EdgeTint
+            };
+            kinds.extend([tint, Kind::LineTint, Kind::MeshMask, Kind::LineMask]);
+            if self.settings.outline_px > 0 {
+                kinds.push(Kind::Outline);
+            }
+        }
+        if self.overlay.is_some() {
+            kinds.extend([Kind::OverlayLine, Kind::OverlayFill]);
+        }
+        kinds
+    }
+}
+
 impl Renderer {
     /// Creates a renderer on `gpu`. Pipelines are built on first use.
     #[must_use]
@@ -674,6 +819,9 @@ impl Renderer {
         if width == 0 || height == 0 || width > max_side || height > max_side {
             return Err(Error::new(codes::LIMIT_EXCEEDED).with_detail("limit", "max_image_side"));
         }
+        if !settings.look.smooth {
+            return Ok(1);
+        }
         Ok(settings.sample_count.min(self.gpu.report().max_samples))
     }
 
@@ -704,7 +852,11 @@ impl Renderer {
         };
         let unit_px = camera.y_scale * f64::from(height) * 0.5;
         let paper = narrow(settings.plot_scale * unit_px);
-        let smoothing = if settings.line_smoothing { 1.0 } else { 0.0 };
+        let smoothing = if settings.line_smoothing && settings.look.smooth {
+            1.0
+        } else {
+            0.0
+        };
         let mode = settings.mode;
         #[allow(clippy::cast_precision_loss)] // Sides are at most the texture limit.
         let uniform = ViewUniform {
@@ -722,12 +874,8 @@ impl Renderer {
                     (_, Lighting::Headlight) => 1.0,
                     (_, Lighting::Soft) => 2.0,
                 },
-                if mode == ShadingMode::XRay {
-                    settings.xray_opacity
-                } else {
-                    1.0
-                },
-                if mode == ShadingMode::ShadedWithEdges {
+                settings.face_opacity(),
+                if mode == ShadingMode::ShadedWithEdges || settings.added_edges() {
                     1.0
                 } else {
                     0.0
@@ -885,35 +1033,7 @@ impl Renderer {
             refresh_levels(scene, frame, unit_px, settings);
             scene.cull(settings.cull_items.then_some(&cull));
             scene.prepare_frame(&eye)?;
-            let faces = settings.mode.faces();
-            let mut kinds = vec![Kind::Line];
-            kinds.extend(faces);
-            if faces.is_some() && !scene.textures.is_empty() {
-                kinds.push(Kind::Image);
-            }
-            if plan.base.over[0] > 0.5 {
-                kinds.push(Kind::MeshFade);
-            }
-            if settings.mode.passes().contains(&Pass::Edges) {
-                kinds.push(Kind::Edge);
-                if settings.silhouette_edges && faces.is_some() {
-                    kinds.push(Kind::Silhouette);
-                }
-            }
-            if !plan.selected.is_empty() || plan.hovered.is_some() {
-                let tint = if faces.is_some() {
-                    Kind::MeshTint
-                } else {
-                    Kind::EdgeTint
-                };
-                kinds.extend([tint, Kind::LineTint, Kind::MeshMask, Kind::LineMask]);
-                if settings.outline_px > 0 {
-                    kinds.push(Kind::Outline);
-                }
-            }
-            if plan.overlay.is_some() {
-                kinds.extend([Kind::OverlayLine, Kind::OverlayFill]);
-            }
+            let kinds = plan.kinds(!scene.textures.is_empty());
             self.ensure(samples, plan.cull, &kinds);
             let (texture, encoder) = self.encode_color(scene, &plan, &clips)?;
             if readback {
@@ -1028,7 +1148,17 @@ impl Renderer {
                     draw_lines(&mut pass, scene, items(), clips)?;
                 }
             }
-            Some(self.outline_bind_group(&mask, settings)?)
+            Some(self.outline_bind_group(
+                &mask,
+                [settings.selection_color, settings.hover_color],
+                [i32::try_from(settings.outline_px).unwrap_or(0), 0, 0, 0],
+            )?)
+        } else {
+            None
+        };
+
+        let contours = if settings.contours() {
+            Some(self.encode_contours(scene, plan, &mut encoder)?)
         } else {
             None
         };
@@ -1058,8 +1188,8 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &base, &[]);
-            let faces = settings.mode.faces();
-            for step in settings.mode.passes() {
+            let faces = settings.faces();
+            for step in settings.passes() {
                 match step {
                     Pass::Meshes => {
                         if let Some(kind) = faces {
@@ -1101,7 +1231,10 @@ impl Renderer {
                         pass.set_pipeline(self.pipeline(Kind::Edge, false)?);
                         draw_styled(&mut pass, &styled, &style_binds, &base, |p, items| {
                             // Faces without shading are told apart by their edges alone.
-                            let lit = settings.mode == ShadingMode::ShadedWithEdges;
+                            let lit = matches!(
+                                settings.mode,
+                                ShadingMode::ShadedWithEdges | ShadingMode::Shaded
+                            );
                             let items = items.iter().copied().filter(|i| !(lit && i.crowded));
                             draw_meshes(p, scene, items, true)
                         })?;
@@ -1113,6 +1246,13 @@ impl Renderer {
                         }
                     }
                     Pass::Lines => {
+                        // The contours lie over faces and edges, under the lines of drawings.
+                        if let Some(group) = &contours {
+                            pass.set_pipeline(self.pipeline(Kind::Contour, false)?);
+                            pass.set_bind_group(0, group, &[]);
+                            pass.draw(0..3, 0..1);
+                            pass.set_bind_group(0, &base, &[]);
+                        }
                         pass.set_pipeline(self.pipeline(Kind::Line, false)?);
                         draw_lines(&mut pass, scene, visible.iter().copied(), clips)?;
                     }
@@ -1123,8 +1263,7 @@ impl Renderer {
                         for (objects, group) in groups {
                             pass.set_bind_group(0, group, &[]);
                             let items = || objects.iter().flat_map(|id| scene.object_items(id));
-                            // Without faces, the edges carry the tint.
-                            let (kind, edges) = if faces.is_some() {
+                            let (kind, edges) = if settings.tints_faces() {
                                 (Kind::MeshTint, false)
                             } else {
                                 (Kind::EdgeTint, true)
@@ -1173,10 +1312,96 @@ impl Renderer {
         Ok((resolved_texture, encoder))
     }
 
+    /// Marks the pixels of the contours: the depth of what is seen, one sample per pixel, and the
+    /// places where it ends. Returns the bind group that draws them.
+    fn encode_contours(
+        &self,
+        scene: &Scene,
+        plan: &ColorFrame<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<wgpu::BindGroup> {
+        let device = self.gpu.device();
+        let shared = self
+            .shared
+            .as_ref()
+            .ok_or_else(|| Error::new(codes::VALIDATION))?;
+        let size = (plan.width, plan.height);
+        let target = |label, format, usage| {
+            texture(device, label, size, 1, format, usage)
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
+        let ids = target(
+            "arc-gpu contour faces",
+            PICK_FORMAT,
+            wgpu::TextureUsages::empty(),
+        );
+        let depth = target("arc-gpu contour depth", DEPTH_FORMAT, sampled);
+        let mask = target("arc-gpu contour mask", MASK_FORMAT, sampled);
+        // As in the identifier pass, ghosts are left out.
+        let mut uniform = plan.base;
+        uniform.over[1] = 1.0;
+        let group = self.view_bind_group(&uniform)?;
+        {
+            let mut keep = depth_attachment(&depth);
+            if let Some(ops) = &mut keep.depth_ops {
+                ops.store = wgpu::StoreOp::Store;
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("arc-gpu contour depth"),
+                color_attachments: &[Some(attachment(&ids, None, wgpu::Color::TRANSPARENT))],
+                depth_stencil_attachment: Some(keep),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &group, &[]);
+            let solid = plan.resolved.groups(scene, true);
+            let items = solid.iter().flat_map(|(_, i)| i.iter().copied());
+            self.draw_mesh_items(&mut pass, scene, Kind::MeshPick, items, plan.cull, false)?;
+        }
+        let depths = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("arc-gpu contour depth"),
+            layout: &shared.contour_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&depth),
+            }],
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("arc-gpu contour mask"),
+                color_attachments: &[Some(attachment(&mask, None, wgpu::Color::TRANSPARENT))],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(self.pipeline(Kind::ContourMask, false)?);
+            pass.set_bind_group(0, &depths, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let look = &plan.settings.look;
+        // At most MAX_CONTOUR_PX, checked with the settings.
+        #[allow(clippy::cast_possible_truncation)]
+        let (reach, half_width) = (
+            (look.contour_px * 0.5 + 0.5).ceil() as i32,
+            (look.contour_px * 128.0) as i32,
+        );
+        self.outline_bind_group(
+            &mask,
+            [plan.settings.contour_color(); 2],
+            [reach, half_width, i32::from(look.smooth), 0],
+        )
+    }
+
+    /// The bind group of a full-image pass over `mask` with two colors and the values of the
+    /// shader's `radius`.
     fn outline_bind_group(
         &self,
         mask: &wgpu::TextureView,
-        settings: &RenderSettings,
+        colors: [Color; 2],
+        radius: [i32; 4],
     ) -> Result<wgpu::BindGroup> {
         let shared = self
             .shared
@@ -1184,14 +1409,10 @@ impl Renderer {
             .ok_or_else(|| Error::new(codes::VALIDATION))?;
         let device = self.gpu.device();
         let mut bytes = Vec::with_capacity(48);
-        for v in color4(settings.selection_color)
-            .iter()
-            .chain(&color4(settings.hover_color))
-        {
+        for v in colors.map(color4).as_flattened() {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
-        let radius = i32::try_from(settings.outline_px).unwrap_or(0);
-        for v in [radius, 0, 0, 0] {
+        for v in radius {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1773,6 +1994,19 @@ fn build_shared(device: &wgpu::Device) -> Shared {
             },
         ],
     });
+    let contour_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("arc-gpu contour"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
     let pipeline_layout = |label, layout: &wgpu::BindGroupLayout| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
@@ -1795,12 +2029,15 @@ fn build_shared(device: &wgpu::Device) -> Shared {
         view_pipeline: pipeline_layout("arc-gpu view", &view_layout),
         image_pipeline,
         outline_pipeline: pipeline_layout("arc-gpu outline", &outline_layout),
+        contour_pipeline: pipeline_layout("arc-gpu contour", &contour_layout),
         view_layout,
         outline_layout,
+        contour_layout,
         mesh: module("arc-gpu meshes", include_str!("shaders/mesh.wgsl")),
         line: module("arc-gpu lines", include_str!("shaders/line.wgsl")),
         overlay: module("arc-gpu overlay", include_str!("shaders/overlay.wgsl")),
         outline: module("arc-gpu outline", include_str!("shaders/outline.wgsl")),
+        contour: module("arc-gpu contour", include_str!("shaders/contour.wgsl")),
     }
 }
 
@@ -2041,6 +2278,26 @@ fn build_pipeline(
             Some((false, Always)),
             opaque,
         ),
+        Kind::ContourMask => (
+            &shared.contour,
+            "vs_main",
+            "fs_main",
+            Input::None,
+            TriangleList,
+            false,
+            None,
+            mask,
+        ),
+        Kind::Contour => (
+            &shared.outline,
+            "vs_main",
+            "fs_contour",
+            Input::None,
+            TriangleList,
+            false,
+            Some((false, Always)),
+            alpha,
+        ),
     };
     use wgpu::VertexFormat::{Float32x2, Float32x3, Float32x4, Uint32x2, Uint32x4};
     let translation = attributes(7, &[Float32x3]);
@@ -2100,7 +2357,8 @@ fn build_pipeline(
         Target::Integer(format) => (format, None, wgpu::ColorWrites::ALL, 1),
     };
     let layout = match kind {
-        Kind::Outline => &shared.outline_pipeline,
+        Kind::Outline | Kind::Contour => &shared.outline_pipeline,
+        Kind::ContourMask => &shared.contour_pipeline,
         Kind::Image => &shared.image_pipeline,
         _ => &shared.view_pipeline,
     };

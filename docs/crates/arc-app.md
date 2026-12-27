@@ -1005,8 +1005,9 @@ it is registered. Without a registration the shell behaves as before.
   document) frames only the objects the display state shows.
 - Visual style and section. `InteractionOutput::shading` (default `None`, which is `Shaded`) is the
   `arc-gpu` shading mode the viewport draws with (wireframe, hidden line, shaded, shaded with
-  edges, consistent colors, X-ray); `section` (default `None`) is the `arc-gpu` section (planes and
-  an axis-aligned box) that clips the viewport's meshes. Both are read every frame, so a product
+  edges, consistent colors, X-ray); `look` (an `arc-gpu` `Look`, whose default changes nothing) adds
+  edges, smooth lines, the opacity of faces and contours to it; `section` (default `None`) is the `arc-gpu` section (planes and
+  an axis-aligned box) that clips the viewport's meshes. All are read every frame, so a product
   shows a saved view's visual style and section box by returning them while that view is open.
 - Camera requests. `Interaction::take_view` (default `None`) returns a `ViewRequest`, taken once
   per frame: `Extents`, `Previous` (the camera before the last request), `Window { a, b }`,
