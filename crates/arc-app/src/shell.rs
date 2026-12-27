@@ -4792,7 +4792,7 @@ const SETTINGS_SECTIONS: [(Message, &[&str]); 3] = [
         Message {
             message_id: "app-settings-section-files",
         },
-        &["log", "recent"],
+        &["backup", "log", "recent"],
     ),
     (
         Message {

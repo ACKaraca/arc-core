@@ -93,7 +93,7 @@ reports, Hub) are added in later parts behind settings that default to off.
   internal key (below) is refused by both with `app.settings.type_mismatch`: its owning module
   changes it.
 - The registry `SettingsRegistry::builtin` holds `ui.language`, `log.level`, `log.max_file_bytes`,
-  `log.max_files` and `recent.max_entries`, all user-scoped.
+  `log.max_files`, `recent.max_entries` and `backup.count`, all user-scoped.
 
 ### Settings files (CORE-APP-012)
 
@@ -713,6 +713,12 @@ passes the answers. Fallible functions return `arc_base::Error` with the codes i
   `app.document.no_path`, a read-only package with `app.document.read_only`. A
   `doc.recovery.unavailable` error after the file was written counts as saved and becomes a
   banner. Any other failure keeps the document open and dirty and returns the error.
+- Before a save in place replaces the file of a changed document, that file is copied beside it as
+  `<stem>.backup-<n>.<extension>` with the next number. `backup.count` (0 to 100, default 3) backups
+  are kept; the oldest are removed after the save succeeded, and one that is open stays. A failed
+  save removes its copy. 0 makes none and leaves existing ones. A copy that fails is the banner
+  `app-banner-backup-failed` and does not stop the save. A backup is a file of its own: it opens like
+  any other and gets no backups itself.
 - `save_as(tab, target)` requires a file type that saves. A missing target is created with the
   current package's metadata (or a new document identifier) and the document is written to it by
   the full rewrite; an existing target is opened for editing and overwritten (asking for the
@@ -802,6 +808,7 @@ A `Banner` is a message identifier and named arguments. A package that opens rea
 | Live lock that cannot be read | `app-banner-locked-unknown` | none |
 | Stale lock of this host | `app-banner-stale-lock` | `user`, `host`, `application` |
 | Either lock whose holder has no user name | `app-banner-locked-anonymous`, `app-banner-stale-lock-anonymous` | `host`, `application` |
+| No backup could be made at the last save | `app-banner-backup-failed` | none |
 | Newer format minor version | `app-banner-newer-format` | `version` (`major.minor`) |
 
 `arc_app::user::system_user_name()` gives the user name for a `LockOwner`: `USER`, `LOGNAME` or

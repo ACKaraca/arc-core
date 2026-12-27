@@ -167,7 +167,7 @@ fn product_is_built_from_registrations_only() {
     assert_eq!(product.extractors().len(), 1);
     assert!(product.file_type(Path::new("/x/a.ARC")).is_some());
     assert!(product.file_type(Path::new("/x/a.txt")).is_none());
-    assert_eq!(product.settings().iter().count(), 6);
+    assert_eq!(product.settings().iter().count(), 7);
 
     let mut b = ProductBuilder::new("p", "1");
     let entry = |id: &str| Entry {
@@ -319,6 +319,60 @@ fn open_save_save_as_and_reopen_equal_the_document() {
     assert_eq!(objects(&again, reopened), expected);
     let old = again.open(&first).unwrap();
     assert_eq!(objects(&again, old).len(), 1);
+}
+
+#[test]
+fn a_save_keeps_the_previous_files_as_numbered_backups_up_to_the_count() {
+    let dir = TempDir::new("backups");
+    let path = dir.join("villa.arc");
+    new_package(&path);
+    let backups = || -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir.join(""))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains(".backup-") && !n.starts_with('~'))
+            .collect();
+        names.sort();
+        names
+    };
+    let mut app = app_in(&dir.join("data"), "a", 2);
+    let tab = app.open(&path).unwrap();
+    for x in 1..=4 {
+        add_point(&app, tab, f64::from(x)).unwrap();
+        app.save(tab).unwrap();
+        app.save(tab).unwrap(); // Unchanged: no further backup.
+    }
+    let last = [
+        "villa.backup-2.arc",
+        "villa.backup-3.arc",
+        "villa.backup-4.arc",
+    ];
+    assert_eq!(backups(), last);
+
+    // The newest holds the state before the last save, and is a file of its own.
+    let newest = dir.join("villa.backup-4.arc");
+    let copy = app.open(&newest).unwrap();
+    assert_eq!(objects(&app, copy).len(), 3);
+    add_point(&app, copy, 9.0).unwrap();
+    app.save(copy).unwrap();
+    assert_eq!(objects(&app, tab).len(), 4);
+    assert_eq!(backups(), last);
+
+    let set = |app: &mut Application, n| {
+        let store = app.settings_mut();
+        store
+            .set(Scope::User, "backup.count", SettingValue::Int(n))
+            .unwrap();
+    };
+    set(&mut app, 0);
+    add_point(&app, tab, 5.0).unwrap();
+    app.save(tab).unwrap();
+    assert_eq!(backups(), last);
+    set(&mut app, 1);
+    add_point(&app, tab, 6.0).unwrap();
+    app.save(tab).unwrap();
+    // The open one stays.
+    assert_eq!(backups(), ["villa.backup-4.arc", "villa.backup-5.arc"]);
 }
 
 #[test]
@@ -547,7 +601,7 @@ fn settings_editor_lists_searches_sets_and_resets() {
     let localizer = Localizer::new(catalogs, &[]).unwrap();
 
     let rows = settings_editor::rows(app.settings());
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     assert!(rows.iter().all(|r| r.source == Scope::Default));
 
     let keys = |q: &str| -> Vec<&str> {
@@ -558,7 +612,7 @@ fn settings_editor_lists_searches_sets_and_resets() {
     };
     assert_eq!(keys("LOG.MAX"), vec!["log.max_file_bytes", "log.max_files"]);
     assert_eq!(keys("drawing GRID"), vec!["shell.grid.visible"]);
-    assert_eq!(keys("  ").len(), 6);
+    assert_eq!(keys("  ").len(), 7);
     assert!(keys("no such words").is_empty());
 
     let store = app.settings_mut();
