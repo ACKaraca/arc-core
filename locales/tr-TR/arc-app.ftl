@@ -234,6 +234,7 @@ app-assistant-failed = Programlar bağlanamıyor ({ $code }).
 app-assistant-ask = “{ $command }” uygulansın mı? ({ $document })
 app-assistant-ask-undo = Son değişiklik geri alınsın mı? ({ $document })
 app-assistant-ask-redo = Geri alınan son değişiklik yinelensin mi? ({ $document })
+app-assistant-highlighted = Değişen ve silinen nesneler görünümde vurgulanır.
 app-assistant-effect = Nesneler: { $created } yeni, { $modified } değişen, { $deleted } silinen.
 app-assistant-apply = Uygula
 app-assistant-decline = Reddet

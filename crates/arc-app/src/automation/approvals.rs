@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use arc_base::Cancel;
+use arc_base::{Cancel, ObjectId};
 use arc_command::protocol::{Approver, ProposedChange};
 use arc_doc::Document;
 
@@ -32,6 +32,18 @@ impl Question {
     #[must_use]
     pub fn is_for(&self, document: &Document) -> bool {
         self.document == address(document)
+    }
+
+    /// The objects of the document that the change modifies or deletes, as far as its summary
+    /// lists them.
+    #[must_use]
+    pub fn touched(&self) -> Vec<ObjectId> {
+        ["modified", "deleted"]
+            .iter()
+            .filter_map(|what| self.change.summary.get(what)?.as_array())
+            .flatten()
+            .filter_map(|id| id.as_str()?.parse().ok())
+            .collect()
     }
 }
 

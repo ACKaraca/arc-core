@@ -60,6 +60,9 @@ const ASK_UNDO: Message = Message {
 const ASK_REDO: Message = Message {
     message_id: "app-assistant-ask-redo",
 };
+const HIGHLIGHTED: Message = Message {
+    message_id: "app-assistant-highlighted",
+};
 const EFFECT: Message = Message {
     message_id: "app-assistant-effect",
 };
@@ -546,11 +549,11 @@ fn describe(app: &Application, question: &Question, l: &dyn Localize) -> (String
                 &[("command", label.as_str().into()), document],
             );
             let count = |what: &str| {
-                let list = change
+                let count = change
                     .summary
-                    .get(what)
-                    .and_then(serde_json::Value::as_array);
-                Value::from(list.map_or(0, |l| i64::try_from(l.len()).unwrap_or(i64::MAX)))
+                    .get("counts")
+                    .and_then(|c| c.get(what)?.as_i64());
+                Value::from(count.unwrap_or(0))
             };
             let counts = ["created", "modified", "deleted"].map(|what| (what, count(what)));
             (text, Some(resolve(l, EFFECT.message_id, &counts)))
@@ -595,6 +598,9 @@ pub(super) fn question(
                 ui.label(fonts::title(text));
                 if let Some(effect) = effect {
                     ui.label(effect);
+                }
+                if !question.touched().is_empty() {
+                    ui.weak(HIGHLIGHTED.text(l));
                 }
                 if let Some(params) = question.change.params.as_object() {
                     egui::ScrollArea::vertical()
