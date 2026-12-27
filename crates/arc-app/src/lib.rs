@@ -10,6 +10,7 @@
 
 pub mod application;
 pub mod automation;
+mod backup;
 pub mod commands;
 pub mod error;
 pub mod locale;

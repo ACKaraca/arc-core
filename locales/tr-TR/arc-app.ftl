@@ -67,12 +67,14 @@ app-banner-stale-lock = Bu dosya, artık çalışmayan { $application } ile { $h
 app-banner-stale-lock-anonymous = Bu dosya, artık çalışmayan { $application } ile { $host } üzerinde kilitli bırakılmış. Kilidi devralana kadar salt okunur açık.
 app-banner-newer-format = Bu dosya, bu uygulamanın desteklediğinden daha yeni olan { $version } biçiminde kaydedilmiş. Dosya salt okunur açıldı.
 app-banner-recovered-copy = Bu değişiklikler yapıldıktan sonra dosya değişti. Değişiklikler, önceki sürüm üzerine yeni bir belge olarak kurtarıldı.
+app-banner-backup-failed = Son kaydetmede önceki sürümün yedeği alınamadı. Belgenin kendisi kaydedildi.
 
 app-setting-ui-language = Kullanıcı arayüzünün dili veya işletim sistemini izlemek için "system".
 app-setting-log-level = Günlük dosyalarına yazılan en ayrıntılı düzey.
 app-setting-log-max-file-bytes = Bir günlük dosyasının yenisiyle değiştirileceği boyut, bayt cinsinden.
 app-setting-log-max-files = Tutulan günlük dosyası sayısı.
 app-setting-recent-max-entries = Son kullanılanlar listesinde tutulan sabitlenmemiş dosya sayısı.
+app-setting-backup-count = Bir dosya kaydedilirken yanında tutulan önceki sürümlerin sayısı. 0 hiç tutmaz.
 
 app-command-file-new = Yeni
 app-command-file-new-description = Yeni, boş bir belge açar.
