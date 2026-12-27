@@ -65,6 +65,9 @@ impl Localize for Names {
                 "app-close-cancel" => "Cancel",
                 "app-assistant-send" => "Send",
                 "app-assistant-stop" => "Stop",
+                "app-assistant-settings" => "Model settings",
+                "app-assistant-allow-document" => "Allow for This Document",
+                "app-assistant-talk" => "Go to the Conversation",
                 "app-assistant-message" => "Message",
                 "app-assistant-address" => "Address",
                 "app-assistant-model" => "Model",
@@ -2606,4 +2609,37 @@ fn the_assistant_panel_sets_the_model_sends_a_message_and_stops_it() {
     assert!(nodes.iter().any(|n| n.value() == Some("hi")));
     let (asked, _) = run(&mut shell, click(button(&nodes, "Stop")));
     assert_eq!(asked, [Request::Automation(AutomationRequest::StopModel)]);
+
+    // A provider gets nothing before the user allows it for the document.
+    chat.busy = false;
+    chat.address = "https://example.com/v1".into();
+    chat.hosted = true;
+    show(&mut shell, &chat);
+    let (_, nodes) = run(&mut shell, Vec::new());
+    run(&mut shell, field(&nodes, message, 0));
+    run(&mut shell, text("hi"));
+    let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
+    let (asked, nodes) = run(&mut shell, vec![enter]);
+    assert_eq!(asked, []);
+    assert!(button(&nodes, "Send").is_disabled());
+    let allow = button(&nodes, "Allow for This Document");
+    let (asked, _) = run(&mut shell, click(allow));
+    let expected = AutomationRequest::AllowDocument;
+    assert_eq!(asked, [Request::Automation(expected)]);
+    chat.allowed = true;
+    show(&mut shell, &chat);
+    let (_, nodes) = run(&mut shell, Vec::new());
+    assert!(!button(&nodes, "Send").is_disabled());
+
+    // Its key is entered in the settings, which stay open until the user goes on.
+    run(&mut shell, click(button(&nodes, "Model settings")));
+    let (_, nodes) = run(&mut shell, Vec::new());
+    run(&mut shell, field(&nodes, accesskit::Role::PasswordInput, 0));
+    run(&mut shell, text("s3cr3t"));
+    let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
+    let (asked, nodes) = run(&mut shell, vec![enter]);
+    let expected = AutomationRequest::SetKey(arc_app::secrets::Secret::new("s3cr3t"));
+    assert_eq!(asked, [Request::Automation(expected)]);
+    let (_, nodes) = run(&mut shell, click(button(&nodes, "Go to the Conversation")));
+    button(&nodes, "Send");
 }

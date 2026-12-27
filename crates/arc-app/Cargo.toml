@@ -20,6 +20,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 unic-langid = { workspace = true }
+keyring-core = { workspace = true }
 arc-geom = { workspace = true, optional = true }
 arc-gpu = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
@@ -27,13 +28,17 @@ arc-ui = { workspace = true, optional = true, features = ["viewport"] }
 egui-wgpu = { workspace = true, optional = true }
 egui-winit = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
-keyring-core = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
+
+# The browser has its own requests, and `ureq` would bring certificates of its own there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 arc-winsec = { workspace = true }
 interprocess = { workspace = true }
-windows-native-keyring-store = { workspace = true, optional = true }
+windows-native-keyring-store = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { workspace = true, optional = true }
@@ -54,10 +59,10 @@ window = [
   "dep:arc-ui",
   "dep:egui-wgpu",
   "dep:egui-winit",
-  "dep:keyring-core",
-  "dep:windows-native-keyring-store",
   "dep:muda",
   "dep:rfd",
+  "dep:rustls",
+  "dep:ureq",
   "dep:winit",
 ]
 

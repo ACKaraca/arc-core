@@ -14,6 +14,7 @@ use arc_command::Server;
 use arc_command::protocol::McpConfig;
 use serde_json::{Value, json};
 
+use super::redact::redacted;
 use crate::codes;
 
 /// The most requests to the model for one message of the user.
@@ -52,6 +53,11 @@ pub trait Model: Send + Sync {
     /// # Errors
     /// What keeps the request from being answered, `base.cancelled` when `cancel` ends it.
     fn complete(&self, body: &Value, cancel: &Cancel) -> Result<Value>;
+
+    /// Whether what is sent leaves this computer, so that contact data is taken out of it.
+    fn is_hosted(&self) -> bool {
+        false
+    }
 }
 
 /// Something that happened in a conversation, to show.
@@ -137,7 +143,11 @@ impl Conversation {
                     (called(call), Err("not run".to_owned()))
                 };
                 let failed = result.is_err();
-                let content = shortened(result.unwrap_or_else(|e| e));
+                let mut content = result.unwrap_or_else(|e| e);
+                if model.is_hosted() {
+                    content = redacted(&content);
+                }
+                let content = shortened(content);
                 self.messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call.get("id").cloned().unwrap_or_default(),

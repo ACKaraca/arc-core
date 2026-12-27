@@ -1,7 +1,5 @@
-//! The connection to a chat completions endpoint on this computer.
-//!
-//! shortcut: HTTP without encryption to loopback addresses only; a hosted provider needs a TLS
-//! library, which replaces this file.
+//! The connection to a chat completions endpoint: without encryption to an address of this
+//! computer, and encrypted, with the user's key, to a provider anywhere else.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -12,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::assist::Model;
 use crate::codes;
+use crate::secrets::Secret;
 
 /// The most bytes of an answer that are read.
 const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
@@ -20,10 +19,12 @@ const MAX_REASON_CHARS: usize = 300;
 /// How long a model may work on one answer.
 const ANSWER_TIME: Duration = Duration::from_mins(10);
 const CONNECT_TIME: Duration = Duration::from_secs(5);
+#[cfg(feature = "window")]
+const HOSTED_CONNECT_TIME: Duration = Duration::from_secs(20);
 /// How often a waiting request looks whether it was cancelled.
 const CANCEL_POLL: Duration = Duration::from_millis(200);
 
-/// A model behind an address of this computer.
+/// A model behind an address of this computer or of a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     /// Host and port, as in the address.
@@ -32,17 +33,24 @@ pub struct Endpoint {
     port: u16,
     path: String,
     model: String,
+    /// The address is a provider's, reached encrypted, and not one of this computer.
+    hosted: bool,
+    key: Option<Secret>,
 }
 
 impl Endpoint {
     /// The model `model` behind `address`, such as `http://localhost:8080/v1`.
     ///
     /// # Errors
-    /// `app.assistant.address_refused` when the address is not an `http` address of this computer,
-    /// and `app.assistant.model_missing` for an empty model name.
+    /// `app.assistant.address_refused` when the address is neither an `https` address nor an
+    /// `http` address of this computer, and `app.assistant.model_missing` for an empty model name.
     pub fn new(address: &str, model: &str) -> Result<Self> {
         let refused = || Error::new(codes::ASSISTANT_ADDRESS_REFUSED);
-        let rest = address.trim().strip_prefix("http://").ok_or_else(refused)?;
+        let address = address.trim();
+        let (hosted, rest) = match address.strip_prefix("https://") {
+            Some(rest) => (true, rest),
+            None => (false, address.strip_prefix("http://").ok_or_else(refused)?),
+        };
         // The address goes into the head of the request, so nothing may end a line there.
         if !rest.bytes().all(|b| b.is_ascii_graphic()) || rest.contains(['@', '?', '#']) {
             return Err(refused());
@@ -59,7 +67,7 @@ impl Endpoint {
             None => (authority, 80),
         };
         let host = host.trim_start_matches('[').trim_end_matches(']');
-        if !["localhost", "127.0.0.1", "::1"].contains(&host) {
+        if host.is_empty() || !hosted && !["localhost", "127.0.0.1", "::1"].contains(&host) {
             return Err(refused());
         }
         let model = model.trim();
@@ -74,7 +82,22 @@ impl Endpoint {
             port,
             path: format!("{slash}{path}/chat/completions"),
             model: model.to_owned(),
+            hosted,
+            key: None,
         })
+    }
+
+    /// The same model, asked with `key`. An address of this computer never gets it.
+    #[must_use]
+    pub fn with_key(mut self, key: Option<Secret>) -> Self {
+        self.key = key.filter(|_| self.hosted);
+        self
+    }
+
+    /// Whether the address is a provider's, so that what is sent leaves this computer.
+    #[must_use]
+    pub fn is_hosted(&self) -> bool {
+        self.hosted
     }
 
     fn connect(&self) -> std::io::Result<TcpStream> {
@@ -92,7 +115,81 @@ impl Endpoint {
         Err(last)
     }
 
-    /// Sends `body` and reads the whole answer.
+    /// Sends `body` to the provider: the status and the body of its answer.
+    ///
+    /// shortcut: a cancelled request is left to end on its thread and its answer is dropped, since
+    /// `ureq` cannot be interrupted; it holds one connection for at most [`ANSWER_TIME`].
+    #[cfg(feature = "window")]
+    fn exchange_hosted(&self, body: String, cancel: &Cancel) -> Result<(i64, Vec<u8>)> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let (sent, answered) = channel();
+        let endpoint = self.clone();
+        std::thread::Builder::new()
+            .name("arc-assistant-request".into())
+            .spawn(move || sent.send(endpoint.request(&body)))
+            .map_err(|e| Error::new(codes::AUTOMATION_FAILED).with_source(e))?;
+        loop {
+            cancel.check()?;
+            match answered.recv_timeout(CANCEL_POLL) {
+                Ok(answer) => return answer,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::new(codes::ASSISTANT_UNREACHABLE));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "window"))]
+    fn exchange_hosted(&self, _: String, _: &Cancel) -> Result<(i64, Vec<u8>)> {
+        Err(Error::new(codes::ASSISTANT_ADDRESS_REFUSED))
+    }
+
+    /// One encrypted request. A redirection is an answer like any other: neither the key nor the
+    /// drawing follows it to another address.
+    #[cfg(feature = "window")]
+    fn request(&self, body: &str) -> Result<(i64, Vec<u8>)> {
+        use ureq::tls::{RootCerts, TlsConfig};
+
+        let lost = |e: ureq::Error| match e {
+            ureq::Error::BodyExceedsLimit(_) => Error::new(codes::ASSISTANT_ANSWER_INVALID),
+            e => Error::new(codes::ASSISTANT_UNREACHABLE).with_source(e),
+        };
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_connect(Some(HOSTED_CONNECT_TIME))
+            .timeout_global(Some(ANSWER_TIME))
+            .tls_config(tls)
+            .build()
+            .new_agent();
+        let mut request = agent
+            .post(format!("https://{}{}", self.authority, self.path))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json");
+        if let Some(key) = &self.key {
+            let key = key.expose();
+            if !key.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Error::new(codes::SECRET_INVALID));
+            }
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+        let mut answer = request.send(body).map_err(lost)?;
+        let status = i64::from(answer.status().as_u16());
+        let limit = MAX_ANSWER_BYTES as u64;
+        let body = answer.body_mut().with_config().limit(limit).read_to_vec();
+        Ok((status, body.map_err(lost)?))
+    }
+
+    /// Sends `body` to an address of this computer and reads the whole answer.
     fn exchange(&self, body: &str, cancel: &Cancel) -> Result<Vec<u8>> {
         let lost = |e: std::io::Error| Error::new(codes::ASSISTANT_UNREACHABLE).with_source(e);
         let mut stream = self.connect().map_err(lost)?;
@@ -156,25 +253,35 @@ fn is_whole(answer: &[u8]) -> bool {
 }
 
 impl Model for Endpoint {
+    fn is_hosted(&self) -> bool {
+        self.hosted
+    }
+
     fn complete(&self, body: &Value, cancel: &Cancel) -> Result<Value> {
         let invalid = || Error::new(codes::ASSISTANT_ANSWER_INVALID);
         let mut body = body.clone();
         body["model"] = json!(self.model);
         body["stream"] = json!(false);
-        let answer = self.exchange(&body.to_string(), cancel)?;
-        let (head, body) = parts(&answer).ok_or_else(invalid)?;
-        let status: i64 = head
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(invalid)?;
-        let body = serde_json::from_slice::<Value>(body);
+        let (status, body) = if self.hosted {
+            self.exchange_hosted(body.to_string(), cancel)?
+        } else {
+            let answer = self.exchange(&body.to_string(), cancel)?;
+            let (head, body) = parts(&answer).ok_or_else(invalid)?;
+            let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok());
+            (status.ok_or_else(invalid)?, body.to_vec())
+        };
+        let body = serde_json::from_slice::<Value>(&body);
         if status == 200 {
             return body.map_err(|e| invalid().with_source(e));
         }
         let body = body.unwrap_or_default();
         let reason = body.pointer("/error/message").or_else(|| body.get("error"));
         let reason = reason.and_then(Value::as_str).unwrap_or_default();
+        let reason = match &self.key {
+            // A provider may repeat the key it refuses, and reasons are shown and logged.
+            Some(key) => reason.replace(key.expose(), "\u{2026}"),
+            None => reason.to_owned(),
+        };
         let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
         Err(Error::new(codes::ASSISTANT_REFUSED)
             .with_arg("status", status)
@@ -211,18 +318,30 @@ mod tests {
     }
 
     #[test]
-    fn only_addresses_of_this_computer_are_taken() {
+    fn only_this_computer_is_reached_without_encryption() {
         for address in [
             "http://localhost:8080/v1",
             "http://127.0.0.1",
             " http://[::1]:9/v1/ ",
         ] {
-            Endpoint::new(address, "m").unwrap();
+            let endpoint = Endpoint::new(address, "m").unwrap();
+            assert!(!endpoint.is_hosted());
+            // A key is for the provider it was given for.
+            let key = Some(Secret::new("k"));
+            assert_eq!(endpoint.clone().with_key(key), endpoint);
         }
+        let hosted = Endpoint::new("https://example.com/v1", "m").unwrap();
+        assert!(hosted.is_hosted());
+        let keyed = hosted.with_key(Some(Secret::new("s3cr3t-value")));
+        assert!(!format!("{keyed:?}").contains("s3cr3t"));
         for address in [
             "",
             "localhost:8080",
-            "https://localhost",
+            "https://",
+            "https:///v1",
+            "https://user@example.com/v1",
+            "https://example.com/v1?key=1",
+            "ftp://example.com",
             "http://example.com/v1",
             "http://localhost.example.com",
             "http://localhost@example.com",
@@ -268,5 +387,42 @@ mod tests {
         let error = endpoint.complete(&json!({}), &cancel).unwrap_err();
         assert_eq!(error.code(), "base.cancelled");
         served.join().unwrap();
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn a_provider_without_a_trusted_certificate_gets_neither_the_key_nor_the_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = [0; 4096];
+            let read = stream.read(&mut hello).unwrap();
+            hello[..read].to_vec()
+        });
+        let endpoint = Endpoint::new(&format!("https://127.0.0.1:{port}/v1"), "small").unwrap();
+        let endpoint = endpoint.with_key(Some(Secret::new("s3cr3t-value")));
+        let error = endpoint.complete(&json!({}), &Cancel::new()).unwrap_err();
+        assert_eq!(error.code(), "app.assistant.unreachable");
+        let hello = served.join().unwrap();
+        // The start of a TLS handshake.
+        assert_eq!(hello[0], 0x16);
+        assert!(!hello.windows(6).any(|w| w == b"s3cr3t"));
+    }
+
+    /// Needs the network: `cargo nextest run -p arc-app --features window --run-ignored only`.
+    #[cfg(feature = "window")]
+    #[test]
+    #[ignore = "sends a request with a wrong key to a real provider"]
+    fn a_real_provider_refuses_a_wrong_key() {
+        for address in ["https://api.openai.com/v1", "https://api.anthropic.com/v1"] {
+            let endpoint = Endpoint::new(address, "none").unwrap();
+            let endpoint = endpoint.with_key(Some(Secret::new("wrong-key-of-a-test")));
+            let body = json!({"messages": [{"role": "user", "content": "ok"}]});
+            let error = endpoint.complete(&body, &Cancel::new()).unwrap_err();
+            assert_eq!(error.code(), "app.assistant.refused", "{error:?}");
+            assert_eq!(error.arguments()["status"], 401.into(), "{error:?}");
+            assert!(!format!("{error:?}").contains("wrong-key-of-a-test"));
+        }
     }
 }

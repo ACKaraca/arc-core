@@ -3,6 +3,10 @@
 
 [graph]
 all-features = true
+# The certificates `rustls-platform-verifier` carries for the browser only (CDLA-Permissive-2.0,
+# not on the allowlist). Nothing built here holds them: `arc-app` has `ureq` outside the browser
+# only, and the layer table keeps it from the crates that are built for the browser.
+exclude = ["webpki-root-certs"]
 
 [advisories]
 yanked = "deny"
