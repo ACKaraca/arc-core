@@ -421,7 +421,8 @@ standard error. Windows uses the data directory.
   removes a grant. It copies the connection settings of a Model Context Protocol client when
   `<application>-cli` is beside the application. The question shows as a card over the panels that
   takes neither the focus nor the pointer from the drawing: it names the document, the command, its
-  parameters and how many objects it creates, changes and deletes. Panels and the card only read
+  parameters and how many objects it creates, changes and deletes. While it waits, the viewport
+  highlights the objects it changes and deletes (`Question::touched`). Panels and the card only read
   `AutomationView` and emit `AutomationRequest`s; the event loop carries them out.
 
 ### Assistant host (CORE-APP-023, in part)

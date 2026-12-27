@@ -238,6 +238,7 @@ app-assistant-failed = Programs cannot connect ({ $code }).
 app-assistant-ask = Apply “{ $command }” to { $document }?
 app-assistant-ask-undo = Undo the last change in { $document }?
 app-assistant-ask-redo = Redo the last undone change in { $document }?
+app-assistant-highlighted = Changed and deleted objects are highlighted in the view.
 app-assistant-effect = Objects: { $created } new, { $modified } changed, { $deleted } deleted.
 app-assistant-apply = Apply
 app-assistant-decline = Decline

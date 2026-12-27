@@ -2511,11 +2511,13 @@ fn a_change_of_a_client_is_shown_and_answered_in_the_window() {
     ctx.enable_accesskit();
     let automation = Automation::new();
     let document = app.tab(app.active().unwrap()).unwrap().document();
+    let gone = "016f5e66-e800-7473-9059-ed1cc22e1422";
     let change = arc_command::protocol::ProposedChange {
         document: "active".into(),
         command: "test.file.export".into(),
         params: serde_json::json!({"path": "wall"}),
-        summary: serde_json::json!({"created": ["a", "b"], "modified": [], "deleted": []}),
+        summary: serde_json::json!({"created": ["a", "b"], "modified": [], "deleted": [gone],
+            "counts": {"created": 2, "modified": 0, "deleted": 1}}),
     };
     let question = std::thread::scope(|scope| {
         let cancel = arc_base::Cancel::new();
@@ -2535,6 +2537,7 @@ fn a_change_of_a_client_is_shown_and_answered_in_the_window() {
         question
     });
     let number = question.number;
+    assert_eq!(question.touched(), [gone.parse().unwrap()]);
     assert!(shell.set_automation(Some(AutomationView {
         question: Some(question),
         ..AutomationView::default()
@@ -2546,6 +2549,12 @@ fn a_change_of_a_client_is_shown_and_answered_in_the_window() {
         run.nodes
             .iter()
             .any(|n| n.value() == Some("path: \"wall\""))
+    );
+    // An object is deleted, so the card says that the view highlights it.
+    assert!(
+        run.nodes
+            .iter()
+            .any(|n| n.value() == Some("app-assistant-highlighted"))
     );
     for (name, answer) in [
         ("Apply", Answer::Apply),

@@ -4140,6 +4140,19 @@ impl Panel for ViewportPanel {
                 cx.actions,
             );
         }
+        // While an assistant asks, the view shows which objects its change touches.
+        let mut asked = cx
+            .automation
+            .and_then(|a| a.question.as_ref())
+            .filter(|q| {
+                let tab = cx.tab.and_then(|tab| cx.app.tab(tab).ok());
+                tab.is_some_and(|tab| q.is_for(tab.document()))
+            })
+            .map_or_else(Vec::new, crate::automation::Question::touched);
+        if !asked.is_empty() {
+            asked.extend_from_slice(highlight);
+        }
+        let highlight = if asked.is_empty() { highlight } else { &asked };
         let tinted = if frame.as_ref().is_some_and(|f| f.plain) {
             (None, &[][..])
         } else {
