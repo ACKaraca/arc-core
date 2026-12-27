@@ -32,6 +32,7 @@ mod map_tables;
 mod map_text;
 mod mapper;
 mod multileaders;
+pub mod object;
 pub mod plan;
 mod records;
 pub mod report;

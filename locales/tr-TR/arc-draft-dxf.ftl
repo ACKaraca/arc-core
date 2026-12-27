@@ -5,6 +5,8 @@
 draft-dxf-space-invalid = Hedef bir model alanı olmalıdır.
 draft-dxf-document-invalid = Saklanan bir çizim nesnesi, türünün bildirdiği biçimde değil.
 draft-dxf-handle-space-exhausted = Dışa aktarma, kullanılan tutamaçların üstünde kalan tutamaçlardan fazlasını gerektiriyor.
+draft-dxf-object-unsupported = Bu { $kind } kayıtlarından bir çizim nesnesi yapılamaz ya da değiştirilemez.
+draft-dxf-object-block-unknown = Çizimde { $name } adlı bir blok yok.
 draft-dxf-loss-entity-unmapped = { $count } { $kind } kaydının çizimde karşılığı yok ve içe aktarılmadı.
 draft-dxf-loss-record-preserved = { $count } { $kind } kaydının çizimde karşılığı yok; belgede yabancı veri olarak saklandı ve dışa aktarmada geri yazılır.
 draft-dxf-loss-header-derived-omitted = Çıktının hesapladığı ya da birim dönüşümünün eskittiği { $count } üst bilgi değişkeni yazılmadı: { $names }.

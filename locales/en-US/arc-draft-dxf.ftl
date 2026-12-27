@@ -4,6 +4,8 @@
 draft-dxf-space-invalid = The target must be a model space.
 draft-dxf-document-invalid = A stored drawing object does not have the shape its type declares.
 draft-dxf-handle-space-exhausted = The export needs more handles than remain above the handles in use.
+draft-dxf-object-unsupported = A drawing object cannot be made or changed from these { $kind } records.
+draft-dxf-object-block-unknown = The drawing has no block named { $name }.
 draft-dxf-loss-entity-unmapped = { $count } { $kind } records have no drafting counterpart and were not imported.
 draft-dxf-loss-record-preserved = { $count } { $kind } records have no drafting counterpart; they were kept in the document as foreign data and are written back by the export.
 draft-dxf-loss-header-derived-omitted = { $count } header variables were not written, because the export computes them or a unit conversion made them stale: { $names }.

@@ -49,6 +49,16 @@ impl Builder {
         self.put(name, value)
     }
 
+    /// The fields whose values differ from those of `was`, a builder for the same type.
+    pub(crate) fn changes(self, was: &Self) -> Vec<(String, Option<Value>)> {
+        let fields = self.names.into_iter().zip(self.values);
+        fields
+            .zip(&was.values)
+            .filter(|((_, value), was)| value != *was)
+            .map(|(field, _)| field)
+            .collect()
+    }
+
     fn put(&mut self, name: &str, value: Option<Value>) -> Result<&mut Self> {
         let slot = self
             .names

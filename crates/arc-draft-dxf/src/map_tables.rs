@@ -144,15 +144,7 @@ impl Mapper<'_> {
             return found.name.clone();
         }
         let name = self.clip_name(name, "DIMSTYLE", source);
-        self.dim_styles.add(
-            &name,
-            DimStyleSpec {
-                name: name.clone(),
-                values: Vec::new(),
-                xdata: Vec::new(),
-                source: None,
-            },
-        );
+        self.dim_styles.add(&name, default_dim_style(&name));
         self.rep
             .note(reasons::DEFINITION_CREATED, "DIMSTYLE", hex(source), &[]);
         name
@@ -531,7 +523,7 @@ fn is_external(begin: &arc_io_dxf::model::BlockBegin) -> bool {
     begin.flags & 4 != 0 || begin.xref_path.as_deref().is_some_and(|p| !p.is_empty())
 }
 
-fn default_layer(name: &str) -> LayerSpec {
+pub(crate) fn default_layer(name: &str) -> LayerSpec {
     LayerSpec {
         name: name.to_owned(),
         color: color::from_index(7),
@@ -547,7 +539,16 @@ fn default_layer(name: &str) -> LayerSpec {
     }
 }
 
-fn default_text_style(name: &str) -> TextStyleSpec {
+pub(crate) fn default_dim_style(name: &str) -> DimStyleSpec {
+    DimStyleSpec {
+        name: name.to_owned(),
+        values: Vec::new(),
+        xdata: Vec::new(),
+        source: None,
+    }
+}
+
+pub(crate) fn default_text_style(name: &str) -> TextStyleSpec {
     TextStyleSpec {
         name: name.to_owned(),
         font: None,

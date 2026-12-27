@@ -28,8 +28,29 @@ pub mod codes {
         message_id: "draft-dxf-handle-space-exhausted",
     };
 
+    /// The records of one object describe something the drafting model has no object for, or change
+    /// what it does not read from them.
+    pub const OBJECT_UNSUPPORTED: ErrorCode = ErrorCode {
+        code: "draft.dxf.object_unsupported",
+        category: Category::Unsupported,
+        message_id: "draft-dxf-object-unsupported",
+    };
+
+    /// The records of one object refer to a block the document does not have.
+    pub const OBJECT_BLOCK_UNKNOWN: ErrorCode = ErrorCode {
+        code: "draft.dxf.object_block_unknown",
+        category: Category::InvalidInput,
+        message_id: "draft-dxf-object-block-unknown",
+    };
+
     /// Every code of this crate, for the registry check.
-    pub const ALL: &[ErrorCode] = &[SPACE_INVALID, DOCUMENT_INVALID, HANDLE_SPACE_EXHAUSTED];
+    pub const ALL: &[ErrorCode] = &[
+        SPACE_INVALID,
+        DOCUMENT_INVALID,
+        HANDLE_SPACE_EXHAUSTED,
+        OBJECT_UNSUPPORTED,
+        OBJECT_BLOCK_UNKNOWN,
+    ];
 }
 
 /// The stable reason codes of the loss-report items this crate adds to those of `arc-io-dxf`.

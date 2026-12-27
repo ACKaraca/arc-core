@@ -57,6 +57,7 @@ The crate is in the WebAssembly set: its file access goes only through `arc_comm
 | `export_drawing_limited(&Snapshot, space, &HandlePolicy, &Limits) -> Exported` | The same, with the block references of the arrays bounded by the limits (see [Arrays](#arrays)); the command passes the session's limits |
 | `export_drawing_for_mode(&Snapshot, space, &HandlePolicy, &Limits, binary: bool) -> Exported` | The same, for the output form the writer is given: a stored value the writer refuses in that form is omitted and reported, so the write does not fail. `export_drawing_limited` is the ASCII form; the export command passes its `binary` parameter |
 | `HandlePolicy` | `Assign` (the default) or `KeepSources { document, floor }`; see [Source identity](#source-identity) |
+| `object::ObjectReader`, `object::create_object`, `object::change_object` | One object by group code; see [One object as records](#one-object-as-records) |
 | `register_commands(&mut Registry)` | Registers the two commands |
 | `Builder`, `Reader` (module `fields`) | Set and read the values of drafting objects by field name |
 | `color::aci_rgb`, `color::from_index`, `color::from_true`, `color::to_true` | The indexed color table and color conversions |
@@ -725,6 +726,20 @@ reads DWG files.
 | `draft.dxf.appid_added` | `approximated` |
 | `draft.dxf.reference_nulled` | `approximated` |
 
+### One object as records
+
+`object` gives a program one object by group code, with the same mapping as a file.
+`ObjectReader::read` returns the records the export writes for an object: its own and those of its
+attributes, without handles, except the one the caller gives, and without the owner. Extended data is read on
+request. An associative array has no record of its own and reads as nothing.
+
+`create_object` makes the object that records describe. The subclass markers may be missing. A layer or
+style the document does not have is created, as an import does; a block is not. `change_object` reads the
+records of the object as it is and as it should be, and writes only the values that differ. What the
+groups cannot express, such as the objects a hatch or a dimension follows, stays. Extended data is
+replaced when the records have any. An image takes only changes of the common properties,
+because its other values are in another record of a file.
+
 ### Error codes
 
 | Code | Category | Meaning |
@@ -732,6 +747,8 @@ reads DWG files.
 | `draft.dxf.space_invalid` | `invalid_input` | The target of an import or export is not a model space |
 | `draft.dxf.document_invalid` | `corrupt_data` | A stored drafting object does not have the shape its type declares |
 | `draft.dxf.handle_space_exhausted` | `invalid_input` | The export needs a handle above the highest one in use, and fewer than 2^32 handles remain above the start of the assignment |
+| `draft.dxf.object_unsupported` | `unsupported` | The records of one object describe something the drafting model has no object for, or change what it does not read from them |
+| `draft.dxf.object_block_unknown` | `invalid_input` | The records of one object refer to a block the document does not have |
 
 The import and export also fail with the codes of `arc-io-dxf` (`io.limit_exceeded`,
 `io.unsupported_version`, `io.dxf.*`), of `arc-command` (`cmd.path.outside_roots`,

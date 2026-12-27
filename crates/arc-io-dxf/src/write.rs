@@ -228,6 +228,77 @@ fn visit(d: &Drawing, f: &mut dyn FnMut(Option<Handle>)) {
     }
 }
 
+/// The groups that end a record.
+fn tail(g: &mut Vec<Group>, extras: &[Group], xdata: &[XData]) {
+    g.extend(extras.iter().cloned());
+    for x in xdata {
+        g.push(Group::text(1001, x.app.clone()));
+        g.extend(x.groups.iter().cloned());
+    }
+}
+
+/// The groups of `e` after its head.
+fn own_groups(e: &Entity, body: &dyn Body, g: &mut Vec<Group>, w: &mut WriteCx<'_>) -> Result<()> {
+    g.push(Group::marker("AcDbEntity"));
+    e.props.put_main(g);
+    g.extend(e.kind.lead_markers().iter().map(|m| Group::marker(m)));
+    body.put(g, w)?;
+    e.props.put_tail(g);
+    tail(g, &e.extras, &e.xdata);
+    Ok(())
+}
+
+/// The vertices or attributes that follow the record of `e`, and the record that ends them.
+fn parts_of(e: &Entity) -> Option<(&Vec<Entity>, &Option<Box<Entity>>)> {
+    match &e.kind {
+        EntityKind::Polyline(p) => Some((&p.vertices, &p.seqend)),
+        EntityKind::Insert(i) if !i.attribs.is_empty() || i.seqend.is_some() => {
+            Some((&i.attribs, &i.seqend))
+        }
+        _ => None,
+    }
+}
+
+/// The records a file of the newest version holds for `entity`: its own, then those of its vertices or
+/// attributes with the record that ends them. A handle or an owner the entity does not have is left out.
+///
+/// # Errors
+///
+/// `io.dxf.write_value_invalid` for a value the format cannot hold.
+pub fn entity_records(entity: &Entity) -> Result<Vec<PreservedRecord>> {
+    let record = |e: &Entity| {
+        let Some(body) = e.kind.body_ref() else {
+            return Ok(match &e.kind {
+                EntityKind::Preserved(r) => Some(r.clone()),
+                _ => None,
+            });
+        };
+        let mut groups = Vec::new();
+        groups.extend(e.head.handle.map(|h| Group::text(5, h.to_hex())));
+        groups.extend(e.head.app_groups.iter().cloned());
+        groups.extend(e.head.owner.map(|h| Group::text(330, h.to_hex())));
+        let mut w = WriteCx {
+            version: Version::R2018,
+            loss: &mut LossLog::bounded(),
+        };
+        own_groups(e, body, &mut groups, &mut w)?;
+        Ok(Some(PreservedRecord {
+            kind: e.kind.type_name().to_owned(),
+            groups,
+        }))
+    };
+    let mut out = Vec::new();
+    out.extend(record(entity)?);
+    if let Some((children, seqend)) = parts_of(entity) {
+        for child in children {
+            out.extend(record(child)?);
+        }
+        let end = Entity::new(EntityKind::SeqEnd(SeqEnd::default()));
+        out.extend(record(seqend.as_deref().unwrap_or(&end))?);
+    }
+    Ok(out)
+}
+
 struct Writer<'o, 'p> {
     out: Vec<u8>,
     version: Version,
@@ -476,14 +547,6 @@ impl Writer<'_, '_> {
         h
     }
 
-    fn tail(g: &mut Vec<Group>, extras: &[Group], xdata: &[XData]) {
-        g.extend(extras.iter().cloned());
-        for x in xdata {
-            g.push(Group::text(1001, x.app.clone()));
-            g.extend(x.groups.iter().cloned());
-        }
-    }
-
     fn preserved(&mut self, r: &PreservedRecord) -> Result<()> {
         self.tick()?;
         let mut g = vec![Group::text(0, r.kind.clone())];
@@ -518,7 +581,7 @@ impl Writer<'_, '_> {
         if name == "DIMSTYLE" {
             g.push(Group::marker("AcDbDimStyleTable"));
         }
-        Self::tail(&mut g, &table.extras, &table.xdata);
+        tail(&mut g, &table.extras, &table.xdata);
         self.emit(&g)?;
         for entry in &table.entries {
             self.entry(name, handle_code, entry)?;
@@ -543,7 +606,7 @@ impl Writer<'_, '_> {
         g.push(Group::text(2, e.name.clone()));
         g.push(Group::int(70, i64::from(e.flags)));
         g.extend(data);
-        Self::tail(&mut g, &e.extras, &e.xdata);
+        tail(&mut g, &e.extras, &e.xdata);
         self.emit(&g)
     }
 
@@ -557,28 +620,19 @@ impl Writer<'_, '_> {
         self.tick()?;
         let mut g = vec![];
         let h = self.head(&mut g, e.kind.type_name(), 5, &e.head, remap);
-        g.push(Group::marker("AcDbEntity"));
-        e.props.put_main(&mut g);
-        g.extend(e.kind.lead_markers().iter().map(|m| Group::marker(m)));
         let mut w = WriteCx {
             version: self.version,
             loss: &mut self.loss,
         };
-        body.put(&mut g, &mut w)?;
-        e.props.put_tail(&mut g);
-        Self::tail(&mut g, &e.extras, &e.xdata);
+        own_groups(e, body, &mut g, &mut w)?;
         self.emit(&g)?;
 
         let child_remap = match e.head.handle {
             Some(old) if old != h => Some((old, h)),
             _ => None,
         };
-        let (children, seqend) = match &e.kind {
-            EntityKind::Polyline(p) => (&p.vertices, &p.seqend),
-            EntityKind::Insert(i) if !i.attribs.is_empty() || i.seqend.is_some() => {
-                (&i.attribs, &i.seqend)
-            }
-            _ => return Ok(()),
+        let Some((children, seqend)) = parts_of(e) else {
+            return Ok(());
         };
         for c in children {
             self.entity(c, child_remap)?;
@@ -604,7 +658,7 @@ impl Writer<'_, '_> {
             loss: &mut self.loss,
         };
         body.put(&mut g, &mut w)?;
-        Self::tail(&mut g, &o.extras, &o.xdata);
+        tail(&mut g, &o.extras, &o.xdata);
         self.emit(&g)
     }
 }

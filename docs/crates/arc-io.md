@@ -207,6 +207,8 @@ from it), reads and writes byte buffers and streams, and builds for `wasm32-unkn
 - `read(bytes, options)` and `read_stream(reader, options)` accept ASCII and binary files. A
   binary file starts with the binary sentinel; one-byte group codes (R12 binary) and two-byte
   group codes are told apart by the first group. A leading UTF-8 byte-order mark is skipped.
+- `entity_from_records(records, limits)` and `entity_records(entity)` read and write one entity as its
+  records, without a file.
 - The version comes from `$ACADVER`: `AC1009` (R12), `AC1012`, `AC1014`, `AC1015`, `AC1018`,
   `AC1021`, `AC1024`, `AC1027` and `AC1032`. A file without the variable is read as R12; any other
   value fails with `io.unsupported_version`.
