@@ -1170,6 +1170,31 @@ pub fn shown_text(snapshot: &Snapshot, id: ObjectId, options: &DisplayOptions) -
     })
 }
 
+/// What a dimension draws, for a file that stores the drawing of its dimensions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Picture {
+    /// The strokes, the filled arrowheads and the place of the text.
+    pub drawn: Drawn,
+    /// The text as one line, as [`shown_text`] gives it.
+    pub text: String,
+    /// The height of the text.
+    pub text_height: f64,
+    /// The text style of the dimension style.
+    pub text_style: Option<ObjectId>,
+}
+
+/// What the dimension `id` draws, in the coordinates of its container; an annotative dimension as its
+/// first representation shows it.
+///
+/// # Errors
+///
+/// As [`resolve`], and the errors of the text layout.
+pub fn picture(snapshot: &Snapshot, id: ObjectId, options: &DisplayOptions) -> Result<Picture> {
+    crate::display::with_snapshot(snapshot, options, |reader| {
+        crate::annotation_display::dimension_picture(reader, id, options)
+    })
+}
+
 /// The `points` value of the dimension `id` with every associated point's position replaced by
 /// its resolved one: what a deletion stores before the references are cleared. `None` when no
 /// point resolves.

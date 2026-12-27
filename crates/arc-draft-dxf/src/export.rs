@@ -39,7 +39,7 @@ use crate::plan::{
 };
 use crate::records;
 use crate::report::Reporter;
-use crate::tables::TableBlock;
+use crate::tables::DrawnBlock;
 use crate::units::code_of_unit;
 
 /// The handle of the root dictionary the export writes unless a bound handle takes it.
@@ -114,8 +114,10 @@ pub(crate) struct Exporter<'a> {
     pub(crate) by_block: Option<Handle>,
     /// The leader and table styles the written entities refer to.
     pub(crate) annotation_styles: WrittenStyles,
-    /// The blocks that draw the tables written so far.
-    pub(crate) table_blocks: Vec<TableBlock>,
+    /// The blocks that draw the tables and dimensions written so far.
+    pub(crate) drawn_blocks: Vec<DrawnBlock>,
+    /// The number of the last anonymous block.
+    pub(crate) anonymous: usize,
     /// The records of the types that arc-io-dxf has not, which hold handles of this export already.
     pub(crate) own_records: BTreeSet<u64>,
     /// The bound handle of each object written with one.
@@ -261,7 +263,8 @@ impl<'a> Exporter<'a> {
             block_handles: BTreeMap::new(),
             by_block: None,
             annotation_styles: WrittenStyles::default(),
-            table_blocks: Vec::new(),
+            drawn_blocks: Vec::new(),
+            anonymous: 0,
             own_records: BTreeSet::new(),
             bound: BTreeMap::new(),
             taken: BTreeSet::new(),
@@ -993,7 +996,7 @@ impl Exporter<'_> {
             objects,
             preserved_sections: Vec::new(),
         };
-        self.add_table_blocks(&mut drawing);
+        self.add_drawn_blocks(&mut drawing);
         self.settle(&mut drawing, rows, root);
         Ok(drawing)
     }

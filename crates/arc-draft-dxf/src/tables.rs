@@ -249,8 +249,8 @@ impl Mapper<'_> {
     }
 }
 
-/// A block with the drawing of a table.
-pub(crate) struct TableBlock {
+/// An anonymous block with the drawing of a table or a dimension.
+pub(crate) struct DrawnBlock {
     pub(crate) name: String,
     pub(crate) record: Handle,
     pub(crate) entities: Vec<Entity>,
@@ -415,17 +415,6 @@ impl Exporter<'_> {
         texts: &BTreeMap<(usize, usize), String>,
         object: ObjectId,
     ) -> Result<(String, Handle)> {
-        let mut number = self.table_blocks.len() + 1;
-        let taken = |name: &str| self.blocks.values().any(|n| n.eq_ignore_ascii_case(name));
-        while taken(&format!("*T{number}"))
-            || self
-                .table_blocks
-                .iter()
-                .any(|b| b.name == format!("*T{number}"))
-        {
-            number += 1;
-        }
-        let name = format!("*T{number}");
         let record = self.handle();
         let options = DisplayOptions::default();
         let (sin, cos) = t.rotation.sin_cos();
@@ -450,17 +439,37 @@ impl Exporter<'_> {
             }
         }
         self.cell_entities(t, texts, &options.tolerance, &mut entities)?;
+        let name = self.drawn_block('T', record, entities, &EntityProps::default());
+        Ok((name, record))
+    }
+
+    /// Adds an anonymous block of the letter `letter` that draws `entities`, and gives its name.
+    pub(crate) fn drawn_block(
+        &mut self,
+        letter: char,
+        record: Handle,
+        entities: Vec<EntityKind>,
+        props: &EntityProps,
+    ) -> String {
+        let name = loop {
+            self.anonymous += 1;
+            let name = format!("*{letter}{}", self.anonymous);
+            if !self.blocks.values().any(|n| n.eq_ignore_ascii_case(&name)) {
+                break name;
+            }
+        };
         let entities = entities.into_iter().map(|kind| Entity {
             head: self.head(record),
+            props: props.clone(),
             ..Entity::new(kind)
         });
         let entities = entities.collect();
-        self.table_blocks.push(TableBlock {
+        self.drawn_blocks.push(DrawnBlock {
             name: name.clone(),
             record,
             entities,
         });
-        Ok((name, record))
+        name
     }
 
     fn cell_entities(
@@ -531,9 +540,9 @@ impl Exporter<'_> {
         Ok(())
     }
 
-    /// Adds the blocks that draw the tables, with their block records.
-    pub(crate) fn add_table_blocks(&mut self, d: &mut Drawing) {
-        for block in std::mem::take(&mut self.table_blocks) {
+    /// Adds the blocks that draw the tables and dimensions, with their block records.
+    pub(crate) fn add_drawn_blocks(&mut self, d: &mut Drawing) {
+        for block in std::mem::take(&mut self.drawn_blocks) {
             if let Some(table) = d.tables.block_records.as_mut() {
                 let owner = table.head.handle;
                 table.entries.push(TableEntry {

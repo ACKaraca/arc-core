@@ -9,7 +9,9 @@ use crate::annotation::{
     Arrow, Drawn, Part, Rendition, TextPlacement, renditions, representations,
 };
 use crate::appearance::{Source, Sourced};
-use crate::dimension::{DIMENSION, Definition, Kind, Sizes, ToleranceText, geometry, text_runs};
+use crate::dimension::{
+    DIMENSION, Definition, Kind, Picture, Resolution, Sizes, ToleranceText, geometry, text_runs,
+};
 use crate::display::{
     DisplayOptions, Look, Primitive, Reader, Shape, lay_out, read_enum, read_flag, read_number,
     reference_list, text_primitives, text_style_of,
@@ -180,6 +182,7 @@ fn place_text(
 /// The values of a dimension style that apply to a kind.
 struct DimStyle {
     text_style: TextStyle,
+    text_style_id: Option<ObjectId>,
     text_height: f64,
     gap: f64,
     arrow: Arrow,
@@ -217,13 +220,13 @@ fn dim_style(reader: &dyn Reader, style: Option<ObjectId>, kind: Kind) -> Result
     let precision = |name: &str, default: i64| -> Result<u32> {
         Ok(u32::try_from(integer(reader, s, name, default)?.clamp(0, 8)).unwrap_or(2))
     };
+    let text_style_id = s
+        .map(|id| reference(reader, id, "text_style"))
+        .transpose()?
+        .flatten();
     Ok(DimStyle {
-        text_style: text_style_of(
-            reader,
-            s.map(|id| reference(reader, id, "text_style"))
-                .transpose()?
-                .flatten(),
-        )?,
+        text_style: text_style_of(reader, text_style_id)?,
+        text_style_id,
         text_height: number(reader, s, "text_height", 2.5)?,
         gap: number(reader, s, "text_gap", 0.625)?,
         arrow: Arrow::of(code(reader, s, "arrow")?),
@@ -316,28 +319,118 @@ pub(crate) fn dimension_text(
     options: &DisplayOptions,
 ) -> Result<String> {
     let resolution = crate::dimension::resolve_with(reader, id, &options.tolerance)?;
-    let kind = Kind::of(read_enum(reader, id, "kind")?)
-        .ok_or_else(|| arc_base::Error::new(crate::error::codes::DIMENSION_POINTS_INVALID))?;
-    let style = dim_style(reader, reference(reader, id, "style")?, kind)?;
-    let template = match reader.field(id, "text_override")? {
-        Some(Value::String(t)) => Some(t),
-        _ => None,
+    Ok(one_line(
+        &DimensionValues::of(reader, id, &resolution)?.runs,
+    ))
+}
+
+/// The runs as one line; stacked parts have a slash.
+fn one_line(runs: &[Run]) -> String {
+    let part = |run: &Run| match &run.denominator {
+        Some(below) => format!("{}/{below}", run.text),
+        None => run.text.clone(),
     };
-    let unit = unit_of(reader, id)?;
-    let runs = dimension_runs(
-        &style,
-        kind,
-        resolution.measurement,
-        unit,
-        template.as_deref(),
-    );
-    Ok(runs
-        .into_iter()
-        .map(|run| match run.denominator {
-            Some(below) => format!("{}/{below}", run.text),
-            None => run.text,
+    runs.iter().map(part).collect()
+}
+
+/// What the dimension `id` draws in its first rendition.
+pub(crate) fn dimension_picture(
+    reader: &dyn Reader,
+    id: ObjectId,
+    options: &DisplayOptions,
+) -> Result<Picture> {
+    let resolution = crate::dimension::resolve_with(reader, id, &options.tolerance)?;
+    let values = DimensionValues::of(reader, id, &resolution)?;
+    let annotative = read_flag(reader, id, "annotative")?;
+    let scales = representations(reader.field(id, "scales")?.as_ref());
+    let overall = values.style.overall_scale;
+    let first = renditions(annotative, &scales, overall).into_iter().next();
+    let first = match first {
+        Some(rendition) => rendition,
+        None => return Ok(Picture::default()),
+    };
+    let (drawn, _) = values.draw(reader, &first, options)?;
+    Ok(Picture {
+        drawn,
+        text: one_line(&values.runs),
+        text_height: values.style.text_height * first.factor,
+        text_style: values.style.text_style_id,
+    })
+}
+
+/// What a dimension draws from, for every rendition.
+struct DimensionValues {
+    style: DimStyle,
+    runs: Vec<Run>,
+    definition: Definition,
+}
+
+impl DimensionValues {
+    fn of(reader: &dyn Reader, id: ObjectId, resolution: &Resolution) -> Result<Self> {
+        let kind = Kind::of(read_enum(reader, id, "kind")?)
+            .ok_or_else(|| arc_base::Error::new(crate::error::codes::DIMENSION_POINTS_INVALID))?;
+        let style = dim_style(reader, reference(reader, id, "style")?, kind)?;
+        let template = match reader.field(id, "text_override")? {
+            Some(Value::String(t)) => Some(t),
+            _ => None,
+        };
+        let runs = dimension_runs(
+            &style,
+            kind,
+            resolution.measurement,
+            unit_of(reader, id)?,
+            template.as_deref(),
+        );
+        let line = point(reader, id, "line_position")?;
+        Ok(Self {
+            style,
+            runs,
+            definition: Definition {
+                kind,
+                points: resolution.points.clone(),
+                line_position: line.unwrap_or_else(Point2::origin),
+                text_position: point(reader, id, "text_position")?,
+                rotation: read_number(reader, id, "rotation")?.unwrap_or(0.0),
+            },
         })
-        .collect())
+    }
+
+    /// The geometry and the text of a rendition.
+    fn draw(
+        &self,
+        reader: &dyn Reader,
+        r: &Rendition,
+        options: &DisplayOptions,
+    ) -> Result<(Drawn, TextLayout)> {
+        let (style, factor) = (&self.style, r.factor);
+        let sizes = Sizes {
+            text_height: style.text_height * factor,
+            gap: style.gap * factor,
+            arrow: style.arrow,
+            arrow_size: style.arrow_size * factor,
+            extension_offset: style.offset * factor,
+            extension_beyond: style.beyond * factor,
+            above: style.above,
+        };
+        let paragraphs = [Paragraph {
+            runs: self.runs.clone(),
+            ..Paragraph::default()
+        }];
+        let text = layout(
+            reader,
+            &paragraphs,
+            sizes.text_height,
+            HAlign::Center,
+            VAlign::Middle,
+            &style.text_style,
+            options,
+        )?;
+        let mut def = self.definition.clone();
+        def.line_position = r.position.unwrap_or(def.line_position);
+        def.text_position = r.text_position.or(def.text_position);
+        let drawn = geometry(&def, &sizes, width(&text), &options.tolerance)?;
+        Ok((drawn, text))
+    }
 }
 
 fn dimension(
@@ -349,59 +442,12 @@ fn dimension(
     options: &DisplayOptions,
     out: &mut Vec<Primitive>,
 ) -> Result<()> {
-    let resolution = reader.resolved(id)?;
-    let kind = Kind::of(read_enum(reader, id, "kind")?)
-        .ok_or_else(|| arc_base::Error::new(crate::error::codes::DIMENSION_POINTS_INVALID))?;
-    let style = dim_style(reader, reference(reader, id, "style")?, kind)?;
-    let template = match reader.field(id, "text_override")? {
-        Some(Value::String(t)) => Some(t),
-        _ => None,
-    };
-    let runs = dimension_runs(
-        &style,
-        kind,
-        resolution.measurement,
-        unit_of(reader, id)?,
-        template.as_deref(),
-    );
-    let paragraphs = [Paragraph {
-        runs,
-        ..Paragraph::default()
-    }];
-    let line_position = point(reader, id, "line_position")?.unwrap_or_else(Point2::origin);
-    let text_position = point(reader, id, "text_position")?;
-    let rotation = read_number(reader, id, "rotation")?.unwrap_or(0.0);
-    for r in renditions(annotative, scales, style.overall_scale) {
-        let Rendition { scale, factor, .. } = r;
-        let sizes = Sizes {
-            text_height: style.text_height * factor,
-            gap: style.gap * factor,
-            arrow: style.arrow,
-            arrow_size: style.arrow_size * factor,
-            extension_offset: style.offset * factor,
-            extension_beyond: style.beyond * factor,
-            above: style.above,
-        };
-        let text = layout(
-            reader,
-            &paragraphs,
-            sizes.text_height,
-            HAlign::Center,
-            VAlign::Middle,
-            &style.text_style,
-            options,
-        )?;
-        let def = Definition {
-            kind,
-            points: resolution.points.clone(),
-            line_position: r.position.unwrap_or(line_position),
-            text_position: r.text_position.or(text_position),
-            rotation,
-        };
-        let drawn = geometry(&def, &sizes, width(&text), &options.tolerance)?;
-        emit(&drawn, base, scale, out);
+    let values = DimensionValues::of(reader, id, &reader.resolved(id)?)?;
+    for r in renditions(annotative, scales, values.style.overall_scale) {
+        let (drawn, text) = values.draw(reader, &r, options)?;
+        emit(&drawn, base, r.scale, out);
         if let Some(placement) = drawn.text {
-            place_text(&text, placement, base, scale, options, out)?;
+            place_text(&text, placement, base, r.scale, options, out)?;
         }
     }
     Ok(())
