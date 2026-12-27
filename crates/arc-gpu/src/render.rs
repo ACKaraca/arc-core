@@ -638,13 +638,14 @@ impl ViewUniform {
         out
     }
 
-    /// Sets the per-view state: category styles, section, and the passes it needs.
+    /// Sets the per-view state: category styles, section, and the passes it needs. `translucent`
+    /// when an override or an instance color has an opacity below 1.
     fn with_view_state(
         mut self,
         eye: &arc_base::math::Point3,
         resolved: &ResolvedOverrides,
         section: Option<&Section>,
-        picking: bool,
+        (picking, translucent): (bool, bool),
     ) -> Result<Self> {
         self.styles = resolved.table;
         self.section = section.map_or(Ok(SectionUniform::NONE), |s| s.resolve(eye))?;
@@ -653,7 +654,7 @@ impl ViewUniform {
         if !colored || picking {
             self.section.counts[2] = 0.0;
         }
-        self.over[0] = f32::from(u8::from(resolved.translucent && colored && !picking));
+        self.over[0] = f32::from(u8::from(translucent && colored && !picking));
         self.over[1] = f32::from(u8::from(picking));
         Ok(self)
     }
@@ -1058,7 +1059,9 @@ impl Renderer {
             (width, height),
         )?;
         let resolved = ResolvedOverrides::new(extras.overrides, scene.limits().max_objects)?;
-        let base = base.with_view_state(&eye, &resolved, extras.section, false)?;
+        let translucent =
+            resolved.translucent || scene.items_with_object().any(|(_, i)| i.translucent);
+        let base = base.with_view_state(&eye, &resolved, extras.section, (false, translucent))?;
         let manipulated;
         let overlay = match extras.manipulator {
             Some(m) => {
@@ -1387,7 +1390,7 @@ impl Renderer {
                                     false,
                                 )
                             })?;
-                            // Faces with an override opacity below 1 blend over the opaque ones.
+                            // Faces with an opacity below 1 blend over the opaque ones.
                             if plan.base.over[0] > 0.5 {
                                 draw_styled(
                                     &mut pass,
@@ -1395,11 +1398,14 @@ impl Renderer {
                                     &style_binds,
                                     &base,
                                     |p, items| {
+                                        // Without overrides only transparent colors blend.
+                                        let all = plan.resolved.translucent;
+                                        let items = items.iter().copied();
                                         self.draw_mesh_items(
                                             p,
                                             scene,
                                             Kind::MeshFade,
-                                            items.iter().copied(),
+                                            items.filter(|i| all || i.translucent),
                                             plan.cull,
                                             false,
                                         )
@@ -1705,7 +1711,7 @@ impl Renderer {
         // A pick widens the lines it tests by the tolerance, so the culling margin includes it.
         cull.extra_px = f64::from(tolerance);
         let resolved = ResolvedOverrides::new(extras.overrides, scene.limits().max_objects)?;
-        let uniform = uniform.with_view_state(&eye, &resolved, extras.section, true)?;
+        let uniform = uniform.with_view_state(&eye, &resolved, extras.section, (true, false))?;
         let capping = extras
             .section
             .is_some_and(|s| s.cap_color.is_some() && !s.is_empty());

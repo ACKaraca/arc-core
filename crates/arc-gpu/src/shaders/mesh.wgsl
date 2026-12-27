@@ -35,7 +35,7 @@ struct View {
     section_hatch: vec4<f32>,
     // The hatch color; alpha is 1.
     section_hatch_color: vec4<f32>,
-    // x: 1 when faces with an override opacity below 1 are drawn in a second pass; y: 1 in the
+    // x: 1 when faces with an opacity below 1 are drawn in a second pass; y: 1 in the
     // identifier pass; z: 1 when the draw's object style replaces the category styles.
     over: vec4<f32>,
     // The object style of the draw (see `styles`).
@@ -95,7 +95,7 @@ struct VertexOut {
     @location(3) @interpolate(flat) misc: vec4<u32>,
     // The instance's index in the instance pool.
     @location(4) @interpolate(flat) instance: u32,
-    // The override opacity.
+    // The override opacity (see `opacity`).
     @location(5) @interpolate(flat) fade: f32,
     // The normal of the second face of a silhouette edge.
     @location(6) @interpolate(flat) other: vec3<f32>,
@@ -403,8 +403,15 @@ const DRAFT_TEXT: u32 = 8u;
 // Bit 5 marks ground that coplanar faces lie on.
 const GROUND: u32 = 32u;
 
+// The opacity faces blend with: the override opacity times the alpha of the instance color. The
+// colors of drawings (paint, fills, text) are drawn in the opaque pass whatever their alpha.
+fn opacity(in: VertexOut) -> f32 {
+    let drawing = (in.misc.y & (PAINT_BACKGROUND | PAINT_PAPER | DRAFT_FILL | DRAFT_TEXT)) != 0u;
+    return select(in.color.a, 1.0, drawing) * in.fade;
+}
+
 // The face color: the section cap color for a back face of a closed solid that the section
-// cut open, otherwise the shaded color. `faded` selects the pass of faces with an override
+// cut open, otherwise the shaded color. `faded` selects the pass of faces with an
 // opacity below 1.
 fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
     // Derivatives are taken before any discard, in uniform control flow.
@@ -413,7 +420,7 @@ fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
         discard;
     }
     // Two-pass transparency: faded faces are left to the blended pass, and only they draw there.
-    if (view.over.x > 0.5 && (in.fade < 1.0) != faded) {
+    if (view.over.x > 0.5 && (opacity(in) < 1.0) != faded) {
         discard;
     }
     if ((in.misc.y & PAINT_BACKGROUND) != 0u) {
@@ -424,13 +431,13 @@ fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
     }
     var result: vec4<f32>;
     if (view.section.z > 0.5 && !front && (in.misc.y & SOLID) != 0u) {
-        result = vec4<f32>(view.section_color.rgb, 1.0);
+        result = vec4<f32>(view.section_color.rgb, in.color.a);
         // Lines where the screen position, measured across the lines, is within the width of a
         // multiple of the spacing. Screen positions are the same on every backend.
         if (view.section.w > 0.5) {
             let across = dot(in.clip.xy, view.section_hatch.xy) / view.section_hatch.z;
             if (fract(across) < view.section_hatch.w / view.section_hatch.z) {
-                result = view.section_hatch_color;
+                result = vec4<f32>(view.section_hatch_color.rgb, in.color.a);
             }
         }
     } else {
@@ -452,7 +459,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) v
     return face_color(in, facing == (in.det > 0.0), false);
 }
 
-// The blended pass of faces with an override opacity below 1.
+// The blended pass of faces with an opacity below 1.
 @fragment
 fn fs_fade(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
     return face_color(in, facing == (in.det > 0.0), true);

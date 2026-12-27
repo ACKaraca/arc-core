@@ -361,6 +361,10 @@ pub struct InteractionOutput {
     /// The section planes and box that clip the viewport's meshes (a 3D view's section box).
     /// `None` (the default) clips nothing.
     pub section: Option<arc_gpu::display::Section>,
+    /// The viewport neither tints nor outlines the selected and hovered objects, for a controller
+    /// that edits parts of a selected object and draws them in its own colors. The selected count
+    /// and the tab's selection stay as they are. The default is false.
+    pub plain: bool,
 }
 
 /// The most commands one call of a controller can ask the shell for.

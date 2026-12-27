@@ -4140,12 +4140,16 @@ impl Panel for ViewportPanel {
                 cx.actions,
             );
         }
+        let tinted = if frame.as_ref().is_some_and(|f| f.plain) {
+            (None, &[][..])
+        } else {
+            (*hover, highlight)
+        };
         sync_viewport(
             viewport.as_ref(),
             out.size,
             camera,
-            *hover,
-            highlight,
+            tinted,
             overlay,
             render_settings(cx.colors, display.shading, display.look),
             cx.actions,
@@ -4228,8 +4232,7 @@ fn sync_viewport(
     viewport: Option<&Viewport>,
     size: [u32; 2],
     camera: &ViewFrame,
-    hover: Option<ObjectId>,
-    highlight: &[ObjectId],
+    (hover, highlight): (Option<ObjectId>, &[ObjectId]),
     overlay: Option<arc_gpu::Overlay>,
     settings: arc_gpu::RenderSettings,
     actions: &mut Vec<Action>,
