@@ -464,6 +464,20 @@ standard error. Windows uses the data directory.
 - `AssistantPanel` shows the conversation (`AutomationView::chat`) and, on its second page, the
   other programs that may connect. It belongs to a window with an automation folder.
 
+### Assistance layers (CORE-APP-023, CORE-APP-037)
+
+- The host above is the open layer of the suite's two [assistance layers](https://github.com/ACKaraca/arc-suite/blob/main/docs/architecture/assistance.md#assistance-layers). It
+  is complete with a model of the user's own and is part of every product's release build.
+- `CORE-APP-037`, the client of an optional assistance service, is a specification: its contract
+  needs an accepted RFC on [ADR-0022](https://github.com/ACKaraca/arc-suite/blob/main/docs/adr/0022-two-assistance-layers.md)
+  first. It belongs beside `Endpoint` and reuses the server, permissions, limits, redaction, approvals
+  and `Secrets` of the host. Products add no service code.
+- The difference from `Endpoint` is who runs the loop: with an endpoint the host asks the model again
+  after each tool result; with a service the agents run there, and the host only answers their tool
+  requests and shows their proposals.
+- No instruction, agent definition, key or other secret of a service is in this repository or in a
+  build. A test server that speaks the contract is.
+
 ### View rendering (CORE-CMD-026, feature `render`)
 
 - The module `render` (feature `render`, on with `window`) renders the default view of a snapshot
@@ -1469,6 +1483,7 @@ needs no window:
 | CORE-APP-021 | Script panel | Runs Python scripts through the official client against the current document as one undo step, showing output and errors. | T2 | 2 |
 | CORE-APP-022 | Plug-in manager | Lists installed plug-ins with trust tier, permissions and status; enables, disables, grants, revokes and removes them. | T2 | 3 |
 | CORE-APP-023 | Assistant panel | Connects to a user-configured compatible model endpoint (including local models), proposes commands as previews, and applies them only after explicit approval; nothing is sent without a user action. | T3 | 5 |
+| CORE-APP-037 | Assistance service client | Connects the assistant panel to an optional assistance service through the suite's published service contract: sign-in in the system browser, a revocable token bound to the service's address, data terms and remaining allowance in the panel, and document tools that the service requests run by the host under its own level, scope, data envelope, checks and approval. Sends nothing before sign-in; the user-configured endpoint works the same with or without it. | T3 | 5 |
 | CORE-APP-024 | Hub connection panel | Signs in to a configured Hub, shows connection state, and opens Hub files into document tabs. | T1 | 2 |
 
 ### Reference shell

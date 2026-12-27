@@ -3,7 +3,7 @@
 One specification per crate of the layer table; the `arc-io-*` family shares one document. Each
 specification states the crate's purpose, what it owns, what stays in products, key concepts,
 dependencies, test strategy and its capabilities. The last column counts the capability rows of
-each specification; the total is 528.
+each specification; the total is 529.
 
 | Crate | Layer | Area token | Specification | Capabilities |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ each specification; the total is 528.
 | `arc-hub-api` | L4 | `HUBAPI` | [arc-hub-api.md](arc-hub-api.md) | 21 |
 | `arc-gpu` | L5 | `GPU` | [arc-gpu.md](arc-gpu.md) | 40 |
 | `arc-ui` | L6 | `UI` | [arc-ui.md](arc-ui.md) | 41 |
-| `arc-app` | L6 | `APP` | [arc-app.md](arc-app.md) | 36 |
+| `arc-app` | L6 | `APP` | [arc-app.md](arc-app.md) | 37 |
 | `arc-winsec` | L5 (FFI) | none | [arc-winsec.md](arc-winsec.md) | 0 |
 
 ## Capability tables
