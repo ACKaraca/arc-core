@@ -5,8 +5,8 @@
 //! pure: every call takes the time `now` as a [`Duration`] from an origin the caller chooses, so
 //! the rules are tested by advancing time by hand and the system clock is never read here.
 //!
-//! The effects lowered are, in order: multisampling (four samples become one), silhouette edges
-//! and the level-of-detail budget, which is multiplied by [`NAVIGATION_LOD_FACTOR`] so coarser
+//! The effects lowered are, in order: multisampling (four samples become one), silhouette edges,
+//! contours and the level-of-detail budget, which is multiplied by [`NAVIGATION_LOD_FACTOR`] so coarser
 //! levels are chosen (a budget of 0 keeps the finest level). Nothing else in the settings
 //! changes, so a frame drawn at rest is the same whether or not a navigation came before it.
 
@@ -76,6 +76,10 @@ impl AdaptiveQuality {
         RenderSettings {
             sample_count: 1,
             silhouette_edges: false,
+            look: crate::Look {
+                contour_px: 0.0,
+                ..settings.look
+            },
             // Capped at the largest finite value so a large budget stays valid.
             lod_budget_px: if budget > 0.0 {
                 (budget * NAVIGATION_LOD_FACTOR).min(f32::MAX)
@@ -104,11 +108,16 @@ mod tests {
         let settings = RenderSettings {
             sample_count: 4,
             silhouette_edges: true,
+            look: crate::Look {
+                contour_px: 3.0,
+                ..crate::Look::DEFAULT
+            },
             ..RenderSettings::DEFAULT
         };
         let lowered = q.apply(&settings, ms(1000));
         assert_eq!(lowered.sample_count, 1);
         assert!(!lowered.silhouette_edges);
+        assert_eq!(lowered.look, crate::Look::DEFAULT);
         assert!(lowered.lod_budget_px > settings.lod_budget_px);
     }
 

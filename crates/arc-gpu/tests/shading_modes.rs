@@ -13,10 +13,11 @@
 mod support;
 
 use arc_base::Color;
-use arc_base::math::Point3;
+use arc_base::math::{Point3, Vector3};
+use arc_geom::view::{Projection, ViewFrame};
 use arc_gpu::draft::{DRAFT_FILL, GROUND};
 use arc_gpu::{
-    Image, Ink, Lighting, LineItem, LinePath, LineStyle, LineWidth, MeshInstance, MeshItem,
+    Image, Ink, Lighting, LineItem, LinePath, LineStyle, LineWidth, Look, MeshInstance, MeshItem,
     RenderItem, RenderSettings, Scene, ShadingMode, WriteCounters,
 };
 use support::{ids, linear, setup, square, top_view};
@@ -313,4 +314,142 @@ fn edges_closer_than_the_pixels_leave_a_lit_face_its_color() {
     assert!(red_of_a_field(2.0, lit) < 1400);
     // Edges alone are all a wireframe has.
     assert!(red_of_a_field(0.7, ShadingMode::Wireframe) > 0);
+}
+
+/// The three squares of [`populate`] in `mode` with `look`, edges yellow.
+fn with_look(mode: ShadingMode, look: Look) -> Image {
+    let (_, mut scene, mut renderer) = setup();
+    populate(&mut scene);
+    let settings = RenderSettings {
+        mode,
+        look,
+        edge_color: Color::new(1.0, 1.0, 0.0, 1.0),
+        ..RenderSettings::DEFAULT
+    };
+    let frame = top_view(Point3::origin(), f64::from(SIZE));
+    renderer
+        .render_to_image(&mut scene, &frame, SIZE, SIZE, &settings)
+        .unwrap()
+}
+
+#[test]
+fn a_look_adds_edges_to_the_modes_that_have_none() {
+    let look = Look {
+        edges: true,
+        ..Look::DEFAULT
+    };
+    for mode in [ShadingMode::Shaded, ShadingMode::ConsistentColors] {
+        let image = with_look(mode, look);
+        assert!(edge_at(&image, [37, 38], 44, YELLOW), "{mode:?}");
+        assert_eq!(image.pixel(43, 44), Some(RED), "{mode:?}");
+    }
+}
+
+#[test]
+fn a_look_lets_the_faces_of_colored_modes_show_what_is_behind() {
+    let look = |face_opacity| Look {
+        face_opacity,
+        ..Look::DEFAULT
+    };
+    for mode in [
+        ShadingMode::Shaded,
+        ShadingMode::ShadedWithEdges,
+        ShadingMode::ConsistentColors,
+    ] {
+        let half = with_look(mode, look(0.5)).pixel(52, 44).unwrap();
+        assert!(half[0] > 100 && half[1] > 100, "{mode:?}: {half:?}");
+        let none = with_look(mode, look(0.0)).pixel(52, 44).unwrap();
+        assert_eq!(none, BLACK, "{mode:?}: no face is left");
+    }
+    let hidden_line = with_look(ShadingMode::HiddenLine, look(0.5));
+    assert!(
+        !edge_at(&hidden_line, [47, 48], 44, GREEN),
+        "faces that only hide keep hiding"
+    );
+}
+
+#[test]
+fn contours_follow_what_is_in_front_in_their_width() {
+    let look = |contour_px| Look {
+        contour_px,
+        ..Look::DEFAULT
+    };
+    let yellow = |image: &Image, y| {
+        (0..SIZE)
+            .filter(|x| image.pixel(*x, y) == Some(YELLOW))
+            .collect::<Vec<_>>()
+    };
+    // Row 44 crosses A's left edge (column 38), A's right edge in front of B (57) and B's right
+    // edge (67); B's left edge is behind A.
+    let thin = with_look(ShadingMode::Shaded, look(1.0));
+    assert_eq!(yellow(&thin, 44), [38, 57, 67]);
+    let thick = with_look(ShadingMode::Shaded, look(5.0));
+    assert_eq!(
+        yellow(&thick, 44),
+        [36, 37, 38, 39, 40, 55, 56, 57, 58, 59, 65, 66, 67, 68, 69]
+    );
+    let none = with_look(ShadingMode::Wireframe, look(5.0));
+    assert!(yellow(&none, 44).is_empty(), "a mode without faces");
+}
+
+#[test]
+fn contours_leave_out_the_creases_of_a_solid() {
+    let (_, mut scene, mut renderer) = setup();
+    let cube = scene
+        .add_geometry(&support::cube(), &Point3::origin())
+        .unwrap();
+    let ground = scene.add_geometry(&square(), &Point3::origin()).unwrap();
+    let id = ids(2);
+    let item = |geometry, instance| {
+        vec![RenderItem::Mesh(MeshItem {
+            geometry,
+            origin: Point3::origin(),
+            instances: vec![instance],
+        })]
+    };
+    let below = Point3::new(0.0, 0.0, -0.5);
+    scene
+        .update(vec![
+            (
+                id[0],
+                item(cube, square_at(Point3::origin(), 1.0, 0.0, Color::WHITE)),
+            ),
+            (
+                id[1],
+                item(ground, square_at(below, 9.0, 0.0, Color::WHITE)),
+            ),
+        ])
+        .unwrap();
+    let settings = RenderSettings {
+        look: Look {
+            contour_px: 1.0,
+            ..Look::DEFAULT
+        },
+        edge_color: Color::new(1.0, 0.0, 0.0, 1.0),
+        ..RenderSettings::DEFAULT
+    };
+    for projection in [
+        Projection::Orthographic { height: 2.5 },
+        Projection::Perspective { vertical_fov: 0.35 },
+    ] {
+        let frame = ViewFrame::new(
+            Point3::new(4.0, 4.0, 4.0),
+            Point3::origin(),
+            Vector3::z(),
+            projection,
+            0.1,
+            100.0,
+        )
+        .unwrap();
+        let image = renderer
+            .render_to_image(&mut scene, &frame, SIZE, SIZE, &settings)
+            .unwrap();
+        // The corner nearest to the eye, its edge down to the ground and the corner there are on
+        // the middle columns: creases only. The top corner at the back stands before the ground.
+        let marked: Vec<u32> = (0..SIZE)
+            .filter(|y| (45..=50).any(|x| image.pixel(x, *y) == Some(RED)))
+            .collect();
+        assert!(!marked.is_empty(), "{projection:?}: the top at the back");
+        assert!(marked.iter().all(|y| *y < 32), "{projection:?}: {marked:?}");
+    }
 }

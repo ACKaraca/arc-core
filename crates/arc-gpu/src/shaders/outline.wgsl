@@ -44,3 +44,30 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return outline.selection;
 }
+
+// The contours of what is seen: a line of `radius.y` / 256 pixels to each side of a marked pixel,
+// with smooth borders when `radius.z` is 1. The color is `selection`.
+@fragment
+fn fs_contour(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(mask));
+    let at = vec2<i32>(floor(position.xy));
+    let r = outline.radius.x;
+    var nearest = 1e6;
+    for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+            let q = at + vec2<i32>(dx, dy);
+            if (all(q >= vec2<i32>(0)) && all(q < size) && textureLoad(mask, q, 0).x != 0u) {
+                nearest = min(nearest, length(vec2<f32>(f32(dx), f32(dy))));
+            }
+        }
+    }
+    let half_width = f32(outline.radius.y) / 256.0;
+    var coverage = clamp(half_width + 0.5 - nearest, 0.0, 1.0);
+    if (outline.radius.z == 0) {
+        coverage = step(0.5, coverage);
+    }
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(outline.selection.rgb, coverage);
+}

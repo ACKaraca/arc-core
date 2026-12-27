@@ -319,6 +319,24 @@ edges come from `arc_mesh::features::feature_edges`. Edge depth is moved toward 
 relative 2⁻¹² of its reversed-Z value, never past the near plane, so edges are not hidden by the
 faces they bound.
 
+The look of a view (`RenderSettings::look`, default `Look::DEFAULT`, which changes nothing) adds to
+the mode:
+
+| Field | Effect | Modes |
+|---|---|---|
+| `edges` | draws the feature edges in `edge_color`, as `ShadedWithEdges` does | `Shaded`, `ConsistentColors` |
+| `smooth` | when off, the frame has one sample and no line smoothing | all |
+| `face_opacity` | below 1 faces are blended in item order without depth test or writes, so what lies behind shows through; sections draw no caps, and highlights tint edges instead of faces | `Shaded`, `ShadedWithEdges`, `ConsistentColors` |
+| `contour_px` | the width of the contours, 0 (none) to `MAX_CONTOUR_PX` (16) | all but `Wireframe` |
+
+**Contours** are the lines where what is seen ends in front of something farther away or of nothing.
+They are found in the image: the visible depth is drawn once more with one sample per pixel, and a
+pixel is marked when its surface and the one beside it, each continued to the other pixel, do not meet
+between the two. Creases, coplanar neighbors and the line where a body stands on the ground are
+therefore no contours. The marked pixels are widened and drawn over faces and edges, under the lines
+of drawings, in `edge_color` (light in `HiddenLine` with `Ink::OnDark`). They need no data in the
+scene and are left out while the camera moves. A step smaller than 2·10⁻⁴ of the depth is not marked.
+
 ### Identifier picking
 
 `Renderer::pick(scene, frame, width, height, settings, region)` renders only the region of

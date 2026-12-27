@@ -74,8 +74,8 @@ pub use overlay::{Anchor, Grid, MarkerShape, Overlay, OverlayPrimitive};
 pub use pool::PoolUsage;
 pub use quality::AdaptiveQuality;
 pub use render::{
-    FrameExtras, Image, Ink, Lighting, Pass, PickHit, PickRegion, RenderSettings, Renderer,
-    ShadingMode,
+    FrameExtras, Image, Ink, Lighting, Look, MAX_CONTOUR_PX, Pass, PickHit, PickRegion,
+    RenderSettings, Renderer, ShadingMode,
 };
 pub use scene::{
     CullStats, FEATURE_EDGE_ANGLE, GeometryId, ItemKey, LineCap, LineItem, LineJoin, LinePath,

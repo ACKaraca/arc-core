@@ -3506,14 +3506,22 @@ fn factory_error(id: &str) -> Error {
 fn viewport_config(camera: ViewFrame, colors: &Colors) -> ViewportConfig {
     let mut config = ViewportConfig::new(64, 64, camera);
     config.readback = false;
-    config.settings = render_settings(colors, arc_gpu::ShadingMode::default());
+    config.settings = render_settings(
+        colors,
+        arc_gpu::ShadingMode::default(),
+        arc_gpu::Look::DEFAULT,
+    );
     config
 }
 
 /// The render settings of a viewport in the shading mode `mode`: a transparent background, so the
 /// widget's grid and axes show through under the drawing, soft light, and the highlight and the
 /// ink of drawings from the theme.
-fn render_settings(colors: &Colors, mode: arc_gpu::ShadingMode) -> arc_gpu::RenderSettings {
+fn render_settings(
+    colors: &Colors,
+    mode: arc_gpu::ShadingMode,
+    look: arc_gpu::Look,
+) -> arc_gpu::RenderSettings {
     let color = |c: egui::Color32, alpha: f32| {
         let c = arc_base::Color::from_srgb8([c.r(), c.g(), c.b(), 255]);
         arc_base::Color::new(c.r, c.g, c.b, alpha)
@@ -3521,6 +3529,7 @@ fn render_settings(colors: &Colors, mode: arc_gpu::ShadingMode) -> arc_gpu::Rend
     let light = arc_ui::theme::relative_luminance(colors.viewport) > 0.5;
     arc_gpu::RenderSettings {
         mode,
+        look,
         lighting: arc_gpu::Lighting::Soft,
         ink: if light {
             arc_gpu::Ink::OnLight
@@ -4038,6 +4047,7 @@ impl Panel for ViewportPanel {
         if let Some(f) = &frame {
             display.update(&f.hidden, f.isolated.as_deref());
             display.shading = f.shading.unwrap_or_default();
+            display.look = f.look;
             if let Some(Err(e)) = viewport
                 .as_ref()
                 .map(|vp| vp.set_section(f.section.clone()))
@@ -4125,7 +4135,7 @@ impl Panel for ViewportPanel {
             *hover,
             highlight,
             overlay,
-            render_settings(cx.colors, display.shading),
+            render_settings(cx.colors, display.shading, display.look),
             cx.actions,
         );
         cx.actions.extend(out.errors.into_iter().map(Action::Error));

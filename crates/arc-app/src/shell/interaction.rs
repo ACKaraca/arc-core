@@ -348,6 +348,9 @@ pub struct InteractionOutput {
     /// How the viewport draws faces and edges (a view's visual style). `None` (the default) is
     /// [`arc_gpu::ShadingMode::Shaded`].
     pub shading: Option<arc_gpu::ShadingMode>,
+    /// The look on top of the shading mode: edges, smooth lines, the opacity of faces, contours.
+    /// The default changes nothing.
+    pub look: arc_gpu::Look,
     /// The section planes and box that clip the viewport's meshes (a 3D view's section box).
     /// `None` (the default) clips nothing.
     pub section: Option<arc_gpu::display::Section>,

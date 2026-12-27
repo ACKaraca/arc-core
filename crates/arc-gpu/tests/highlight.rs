@@ -181,3 +181,20 @@ fn lines_are_outlined_and_unknown_objects_are_ignored() {
     let none = draw(&mut renderer, &mut scene, &s, &[ids(3)[2]], None);
     assert_eq!(count(&none, SELECTION), 0);
 }
+
+#[test]
+fn faces_that_a_look_lets_shine_through_keep_their_color_when_highlighted() {
+    let (_, mut scene, mut renderer) = setup();
+    let (a, _) = populate(&mut scene);
+    let see_through = RenderSettings {
+        look: arc_gpu::Look {
+            face_opacity: 0.5,
+            ..arc_gpu::Look::DEFAULT
+        },
+        ..settings(ShadingMode::Shaded)
+    };
+    let plain = draw(&mut renderer, &mut scene, &see_through, &[], None);
+    let hovered = draw(&mut renderer, &mut scene, &see_through, &[], Some(a));
+    assert_eq!(plain.pixel(27, 34), hovered.pixel(27, 34), "the face");
+    assert!(count(&hovered, HOVER) > 100, "the outline");
+}
