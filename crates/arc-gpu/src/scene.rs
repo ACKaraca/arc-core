@@ -518,6 +518,11 @@ struct ObjectEntry {
     items: Vec<ItemEntry>,
 }
 
+fn next_content() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A retained viewport scene on one device.
 #[derive(Debug)]
 pub struct Scene {
@@ -538,6 +543,8 @@ pub struct Scene {
     last_frame: WriteCounters,
     last_eye: Option<Point3>,
     all_translations_dirty: bool,
+    /// Changes with every update and is never the same in two scenes.
+    content: u64,
     /// The pixels per item unit of the last frame's orthographic view, the zoom new curve
     /// items are first flattened for.
     zoom_hint: Option<f64>,
@@ -1052,6 +1059,7 @@ impl Scene {
                 last_frame: WriteCounters::default(),
                 last_eye: None,
                 all_translations_dirty: true,
+                content: next_content(),
                 zoom_hint: None,
                 curve_tolerance_px: crate::render::RenderSettings::DEFAULT.curve_tolerance_px,
                 extracted: crate::extract::Applied::default(),
@@ -1381,6 +1389,7 @@ impl Scene {
     /// `gpu.limit.exceeded` for invalid items; device errors.
     pub fn update(&mut self, changes: Vec<(ObjectId, Vec<RenderItem>)>) -> Result<()> {
         self.validate(&changes)?;
+        self.content = next_content();
         let gpu = self.gpu.clone();
         gpu.scoped(|| {
             for (object, items) in changes {
@@ -1886,6 +1895,11 @@ impl Scene {
         self.pending.translation += written;
         self.last_frame = std::mem::take(&mut self.pending);
         Ok(())
+    }
+
+    /// A number that changes with every update and is never the same in two scenes.
+    pub(crate) fn content(&self) -> u64 {
+        self.content
     }
 
     /// The items, for drawing and bounds.
