@@ -229,3 +229,27 @@ fn multisampling_resolves_to_the_same_picture() {
         assert_ne!(a, b, "four samples smooth the mesh edges");
     }
 }
+
+/// A window polls the device on its own thread while the viewport waits for its frame.
+#[test]
+fn frames_are_drawn_while_another_thread_uses_the_device() {
+    let (gpu, mut scene, mut renderer) = setup();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            // Ends when `stop` is dropped, also by a panic below.
+            let stopped = stopped;
+            while stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                gpu.queue().submit([]);
+                let _ = gpu.device().poll(wgpu::PollType::Poll);
+            }
+        });
+        let _stop = stop;
+        let frame = support::top_view(Point3::origin(), 64.0);
+        for _ in 0..500 {
+            let image =
+                renderer.render_to_image(&mut scene, &frame, 64, 64, &RenderSettings::DEFAULT);
+            assert!(image.is_ok());
+        }
+    });
+}
