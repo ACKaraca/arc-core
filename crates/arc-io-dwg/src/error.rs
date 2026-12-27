@@ -91,6 +91,13 @@ pub mod reasons {
         severity: Severity::Warning,
         message_id: "io-dwg-loss-table-entry-partial",
     };
+    /// Curves keep their shape in the written file, but not the points they were fitted to.
+    pub const FIT_POINTS_DROPPED: Reason = Reason {
+        code: "io.dwg.fit_points_dropped",
+        outcome: Outcome::Approximated,
+        severity: Severity::Info,
+        message_id: "io-dwg-loss-fit-points-dropped",
+    };
     /// Non-graphical objects of the file were not kept.
     pub const OBJECT_DROPPED: Reason = Reason {
         code: "io.dwg.object_dropped",
@@ -166,6 +173,7 @@ pub mod reasons {
         ENTITY_CHANGED,
         TABLE_ENTRY_NOT_WRITTEN,
         OBJECT_NOT_WRITTEN,
+        FIT_POINTS_DROPPED,
         HEADER_DROPPED,
         TABLE_DROPPED,
         TABLE_ENTRY_PARTIAL,

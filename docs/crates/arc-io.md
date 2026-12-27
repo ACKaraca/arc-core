@@ -411,7 +411,7 @@ parsing runs in a separate worker process (CORE-IO-013).
 
 1. `arc-io-dxf` writes the drawing as DXF text of version R2018 in memory, bounded by
    `decompressed_bytes`. A spline that has control points and fit points is written with its control
-   points only, because a DWG file holds one of the two, and is reported as `io.dwg.entity_changed`.
+   points only, because a DWG file holds one of the two, and is reported as `io.dwg.fit_points_dropped`.
 2. The wrapped library reads the text and writes the DWG file, inside the same isolation boundary as a
    read.
 3. `read` reads the file again, and the result is compared with the text of step 1. A file that cannot
@@ -522,6 +522,7 @@ tables, every table entry, the objects and the classes.
 | `io.dwg.entity_changed` | `approximated` |
 | `io.dwg.table_entry_not_written` | `dropped` |
 | `io.dwg.object_not_written` | `dropped` |
+| `io.dwg.fit_points_dropped` | `approximated` |
 | `io.dxf.record_preserved` | `preserved` |
 
 ### DWG header variables

@@ -19,3 +19,4 @@ io-dwg-loss-entity-not-written = { $count } objects are not in the DWG file.
 io-dwg-loss-entity-changed = { $count } objects are in the DWG file with other values.
 io-dwg-loss-table-entry-not-written = { $count } layers, styles or blocks are not in the DWG file.
 io-dwg-loss-object-not-written = { $count } records without a drawing of their own are not in the DWG file.
+io-dwg-loss-fit-points-dropped = { $count } curves keep their shape in the DWG file, but not the points they were drawn through.

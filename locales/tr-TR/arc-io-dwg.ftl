@@ -19,3 +19,4 @@ io-dwg-loss-entity-not-written = { $count } nesne DWG dosyasında yok.
 io-dwg-loss-entity-changed = { $count } nesne DWG dosyasında farklı değerlerle duruyor.
 io-dwg-loss-table-entry-not-written = { $count } katman, stil veya blok DWG dosyasında yok.
 io-dwg-loss-object-not-written = Kendi çizimi olmayan { $count } kayıt DWG dosyasında yok.
+io-dwg-loss-fit-points-dropped = { $count } eğri DWG dosyasında biçimini korur, ama geçtiği noktaları taşımaz.

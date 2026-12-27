@@ -110,7 +110,7 @@ fn with_exact_curves(drawing: &Drawing, log: &mut LossLog) -> Option<Drawing> {
     if count == 0 {
         return None;
     }
-    log.add(reasons::ENTITY_CHANGED, "SPLINE", None, count as u64);
+    log.add(reasons::FIT_POINTS_DROPPED, "SPLINE", None, count as u64);
     let mut exact = drawing.clone();
     let members = exact.blocks.iter_mut().flat_map(|b| &mut b.entities);
     for entity in exact.entities.iter_mut().chain(members) {
@@ -196,10 +196,10 @@ fn same(a: &Entity, b: &Entity) -> Result<bool> {
                 groups.map(|g| g.value.clone()).collect()
             };
             let (a_values, b_values) = (of(&a.groups), of(&b.groups));
-            let equal = if b_values.is_empty() {
+            let equal = if b_values.iter().all(is_zero) {
                 a_values.iter().all(is_zero)
-            } else if a.kind == "MULTILEADER" {
-                // Its lines state values of the leader again: they are more, in the same order.
+            } else if matches!(a.kind.as_str(), "MULTILEADER" | "ACAD_TABLE") {
+                // Its lines or cells state codes of the record again: they are more, in the same order.
                 let mut found = b_values.iter();
                 a_values.iter().all(|a| found.any(|b| near(a, b)))
             } else {
@@ -230,13 +230,13 @@ fn same(a: &Entity, b: &Entity) -> Result<bool> {
 }
 
 /// Whether a file states a group of a record in its own way, without a meaning for the drawing: handles,
-/// class names, groups of applications, the number of a viewport, and the layer of a vertex, which is that
-/// of its polyline.
+/// class names, groups of applications, the number of a viewport, the value flags of a table, and the layer
+/// of a vertex, which is that of its polyline.
 fn is_own(kind: &str, code: i16) -> bool {
     matches!(code, 5 | 100 | 102 | 320..=369 | 390..=399 | 1005)
         || matches!(
             (kind, code),
-            ("VIEWPORT", 68 | 69) | ("VERTEX" | "SEQEND", 8)
+            ("VIEWPORT", 68 | 69) | ("VERTEX" | "SEQEND", 8) | ("ACAD_TABLE", 90)
         )
 }
 
@@ -344,7 +344,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 items,
-                [("io.dwg.entity_changed", Some("SPLINE"))],
+                [("io.dwg.fit_points_dropped", Some("SPLINE"))],
                 "{version:?}"
             );
             let mut options = ReadOptions::with_limits(Limits::DEFAULT);
