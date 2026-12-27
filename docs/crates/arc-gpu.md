@@ -212,8 +212,8 @@ object's identifier slot (kept for the picking pass) and a reserved `u32`. A lin
 the neighbors equal the ends when absent), the color, the width at the start and the miter limit
 (`f32`), the style bits (bit 0 square cap; bits 1–2 join: 0 round, 1 miter, 2 bevel; bit 3 has a
 previous segment; bit 4 has a next segment; bit 5 paper width; bit 6 pixel positions, for
-overlays; bit 7 the width is a lineweight; bit 8 dashed; bit 9 widths in item units), the
-identifier slot, then the width at the end, the pattern positions at the start and end and the
+overlays; bit 7 the width is a lineweight; bit 8 dashed; bit 9 widths in item units; bit 10 on
+faces), the identifier slot, then the width at the end, the pattern positions at the start and end and the
 pattern period (`f32`), and four `(start, end)` pattern intervals (8 `f32`, unused ones −1).
 
 ### Camera-relative precision and depth
@@ -273,7 +273,13 @@ shader computes the signed distance to the segment's region and its coverage.
   its cut end has no cap; a segment entirely behind it draws nothing.
 - **Smoothing.** With `line_smoothing` (the default) coverage falls off over one pixel at the
   edge and blends with the color's alpha; without it a pixel is covered when its center is inside.
-- Lines are depth-tested against meshes and do not write depth.
+- Lines are depth-tested against meshes and do not write depth. The depth of a segment continues
+  linearly to the corners of its quad, which reach past its ends, by at most the depth range of the
+  segment.
+- **Lines on faces.** `LineStyle::on_faces` (default `false`) moves lines, curves and dots toward the
+  eye by the relative allowance of mesh edges and by half their width plus one pixel (for a
+  one-pixel line, the one and a half pixels of mesh edges), so the faces they lie on do not hide
+  them. Picking uses the same depth.
 
 ### Headless rendering
 

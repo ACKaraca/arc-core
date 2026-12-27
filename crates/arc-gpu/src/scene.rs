@@ -203,10 +203,13 @@ pub struct LineStyle {
     /// Whether the width is a lineweight: drawn one pixel wide while
     /// [`crate::RenderSettings::lineweights`] is off.
     pub lineweight: bool,
+    /// Whether the line lies on faces: its depth is moved toward the eye by the allowance of
+    /// mesh edges, growing with the width, so the faces it lies on do not hide it. Dots too.
+    pub on_faces: bool,
 }
 
 impl LineStyle {
-    /// A style with round caps and joins that is not a lineweight.
+    /// A style with round caps and joins that is neither a lineweight nor on faces.
     #[must_use]
     pub fn round(width: LineWidth) -> Self {
         Self {
@@ -215,6 +218,7 @@ impl LineStyle {
             join: LineJoin::Round,
             miter_limit: 4.0,
             lineweight: false,
+            on_faces: false,
         }
     }
 }
@@ -702,10 +706,12 @@ pub(crate) const BIT_DASHED: u32 = 1 << 8;
 /// Style bit 9: the widths are in item units (polyline widths), converted through the view;
 /// free ends are cut flat.
 pub(crate) const BIT_WORLD_WIDTH: u32 = 1 << 9;
+/// Style bit 10: the line lies on faces and gets the depth allowance of mesh edges.
+const BIT_ON_FACES: u32 = 1 << 10;
 
 /// The style bits of a segment: bit 0 square cap; bits 1–2 join (0 round, 1 miter, 2 bevel);
 /// bit 3 has a previous segment; bit 4 has a next segment; bit 5 paper width; bit 7
-/// lineweight.
+/// lineweight; bit 10 lies on faces.
 fn style_bits(style: &LineStyle, prev: bool, next: bool) -> u32 {
     let mut bits = u32::from(style.cap == LineCap::Square);
     bits |= match style.join {
@@ -718,6 +724,9 @@ fn style_bits(style: &LineStyle, prev: bool, next: bool) -> u32 {
     bits |= u32::from(matches!(style.width, LineWidth::Paper(_))) << 5;
     if style.lineweight {
         bits |= BIT_LINEWEIGHT;
+    }
+    if style.on_faces {
+        bits |= BIT_ON_FACES;
     }
     bits
 }
