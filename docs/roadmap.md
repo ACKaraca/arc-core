@@ -142,7 +142,7 @@ outputs.
 | F5.1 Multi-user change sets | `arc-doc`, `arc-hub-api` | CORE-DOC-027, CORE-DOC-028; CORE-HUBAPI-019, CORE-HUBAPI-020 |
 | F5.2 Native kernel families | `arc-brep` | CORE-BREP-034; the same gate applies to the native finite-element, meshing, slicing and multi-axis toolpath kernels that products introduce: each replaces its wrapped engine once it passes the validation suites the wrapped engine passes |
 | F5.3 Adaptive subdivision and immersive views | `arc-mesh`, `arc-gpu` | CORE-MESH-012; CORE-GPU-032 |
-| F5.4 Assistant panel | `arc-app` | CORE-APP-023 |
+| F5.4 Assistant panel | `arc-app` | CORE-APP-023, CORE-APP-037 |
 | F5.5 Exchange package | `arc-io-exchange` | CORE-IO-041 to CORE-IO-048 |
 | F5.6 Open readers and licensed bridges | `arc-io-3dm`, `arc-io-fbx`, `arc-io-dgn`, `arc-io-bridge`, `arc-worker` | CORE-IO-049 to CORE-IO-054 |
 | F5.7 Touch, pen and small screens | `arc-ui` | CORE-UI-033 to CORE-UI-041 |
