@@ -44,7 +44,7 @@ pub use interaction::{
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use arc_base::math::{Point3, Vector3};
@@ -651,8 +651,8 @@ pub struct View {
     previous: Vec<ViewFrame>,
     /// The orientation is locked by a [`ViewRequest::Plan`]: navigation pans and zooms only.
     locked: bool,
-    /// A hover pick is queued on the render thread and has not run yet.
-    hover_pick: Arc<std::sync::atomic::AtomicBool>,
+    /// What the pointer hovers, found on the render thread.
+    hover_pick: Arc<Mutex<HoverPick>>,
     /// Frames still wanted after the viewport went clean: the last rendered frame is registered
     /// as a texture by a redraw that follows the render.
     settle: std::cell::Cell<u8>,
@@ -916,7 +916,7 @@ fn show_options(ui: &mut Ui, view: &mut View, localize: &dyn Localize, actions: 
     let Some(controller) = view.interaction.as_deref() else {
         return;
     };
-    let options = controller_output(controller, &view.selection).options;
+    let options = controller_state(controller, &view.selection).options;
     let t = tokens(ui);
     let (m, c) = (t.metrics, t.colors);
     egui::Panel::top("arc-app-options")
@@ -1003,9 +1003,12 @@ fn extraction_of(
     Ok(driver)
 }
 
-/// The controller's output; without a selection of its own the status reads the tab's selection.
-fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> InteractionOutput {
-    let mut out = controller.output();
+/// The controller's state; without a selection of its own the status reads the tab's selection.
+fn controller_state(controller: &dyn Interaction, selection: &[ObjectId]) -> InteractionOutput {
+    with_selection(controller.state(), selection)
+}
+
+fn with_selection(mut out: InteractionOutput, selection: &[ObjectId]) -> InteractionOutput {
     if out.selection.is_none() {
         out.status.has_selection = !selection.is_empty();
     }
@@ -1015,7 +1018,7 @@ fn controller_output(controller: &dyn Interaction, selection: &[ObjectId]) -> In
 /// What the command running in `view` asks for.
 fn current_prompt(view: &View) -> Option<arc_command::prompt::Prompt> {
     match view.interaction.as_deref() {
-        Some(c) => controller_output(c, &view.selection).prompt,
+        Some(c) => controller_state(c, &view.selection).prompt,
         None => view.line.active().and_then(|s| s.prompt()).cloned(),
     }
 }
@@ -1578,7 +1581,7 @@ impl Shell {
     fn push_entry(&mut self, app: &Application, entry: ConsoleEntry) {
         if let Some(view) = app.active().and_then(|t| self.views.get_mut(&t)) {
             let at = view.interaction.as_ref().map_or(0, |i| {
-                let out = i.output();
+                let out = i.state();
                 out.history_first
                     .saturating_add(u64::try_from(out.history.len()).unwrap_or(u64::MAX))
             });
@@ -1593,7 +1596,7 @@ impl Shell {
         app.active()
             .and_then(|t| self.views.get(&t))
             .and_then(|v| v.interaction.as_ref())
-            .is_some_and(|i| i.output().reports_results)
+            .is_some_and(|i| i.state().reports_results)
     }
 
     /// Echoes the typed line or answer `text`: an answer to the active prompt completes the
@@ -2387,7 +2390,7 @@ impl Shell {
             return;
         }
         let status = match view.interaction.as_deref() {
-            Some(controller) => controller_output(controller, &view.selection).status,
+            Some(controller) => controller_state(controller, &view.selection).status,
             None => LineStatus::of(&view.line, !view.selection.is_empty()),
         };
         let commands = line_commands();
@@ -2729,7 +2732,7 @@ impl Shell {
     /// The prompt the controller of `tab` asks now, by key and message.
     fn asking_in(&self, tab: TabId) -> Option<(String, String)> {
         let view = self.views.get(&tab)?;
-        let prompt = controller_output(view.interaction.as_deref()?, &view.selection).prompt?;
+        let prompt = controller_state(view.interaction.as_deref()?, &view.selection).prompt?;
         Some((prompt.key, prompt.message.id))
     }
 
@@ -2746,7 +2749,7 @@ impl Shell {
         };
         !controller.handles(command)
             && !matches!(command, commands::SELECT_SET | commands::SELECT_CLEAR)
-            && !controller.output().reports_results
+            && !controller.state().reports_results
     }
 
     /// [`Self::act`] without the cancel line of a command that ends a prompt.
@@ -2774,9 +2777,9 @@ impl Shell {
                     .and_then(|t| self.views.get(&t))
                     .is_some_and(|v| {
                         v.shown_prompt.is_some()
-                            || v.interaction.as_deref().is_some_and(|c| {
-                                controller_output(c, &v.selection).prompt.is_some()
-                            })
+                            || v.interaction
+                                .as_deref()
+                                .is_some_and(|c| controller_state(c, &v.selection).prompt.is_some())
                     })
                     && !self.reports_results(app) =>
             {
@@ -3562,7 +3565,7 @@ fn frame_drawing(
     let Some(viewport) = viewport else {
         return;
     };
-    let bounds = ViewportPicker(Some(viewport), Some(display), None).bounds();
+    let bounds = ViewportPicker(Some(viewport), Some(display), None, false).bounds();
     let Some((center, radius)) = bounds else {
         *requested = false;
         return;
@@ -3759,17 +3762,25 @@ fn apply_view(
     }
 }
 
-/// How long a hover pick waits for the render thread: a few frames at most. A render thread that is
-/// busy (applying a large extraction result, drawing a slow frame) gives no hover highlight for
-/// that frame instead of holding the interface up.
-const HOVER_WAIT: Duration = Duration::from_millis(40);
+/// The hover picks of a tab. They run on the render thread behind the frame it draws, and the
+/// interface never waits for them: it goes on with the last hits found.
+#[derive(Debug, Default)]
+struct HoverPick {
+    /// A pick is queued and has not run yet; no other is queued until then.
+    queued: bool,
+    /// The view and the region the last hits are for.
+    of: Option<(ViewFrame, PickRegion)>,
+    /// The last hits.
+    hits: Vec<PickHit>,
+}
 
 /// Picking through a tab's [`Viewport`] on its render thread, with the display state that hides
-/// objects from picks and the flag of a hover pick still on its way.
+/// objects from picks, the hover picks, and whether the last of those is still on its way.
 struct ViewportPicker<'a>(
     Option<&'a Viewport>,
     Option<&'a over_viewport::DisplayState>,
-    Option<&'a Arc<std::sync::atomic::AtomicBool>>,
+    Option<&'a Arc<Mutex<HoverPick>>>,
+    bool,
 );
 
 impl ViewPicker for ViewportPicker<'_> {
@@ -3801,34 +3812,35 @@ impl ViewPicker for ViewportPicker<'_> {
         height: u32,
         region: &PickRegion,
     ) -> Result<Vec<PickHit>> {
-        use std::sync::atomic::Ordering;
-        let (Some(viewport), Some(queued)) = (self.0, self.2) else {
+        let (Some(viewport), Some(state)) = (self.0, self.2) else {
             return self.pick(frame, width, height, region);
         };
-        // One hover pick at a time: while one waits behind the render thread's work, the pointer
-        // highlights nothing rather than queue more.
-        if queued.swap(true, Ordering::AcqRel) {
-            return Ok(Vec::new());
+        let of = (*frame, *region);
+        let mut now = state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.3 = now.of != Some(of);
+        if self.3 && !now.queued {
+            let done = Arc::clone(state);
+            viewport.queue(move |renderer, scene, settings| {
+                let hits = renderer.pick(scene, &of.0, width, height, settings, &of.1);
+                // A pick that fails highlights nothing; the click reports what is wrong.
+                *done.lock().unwrap_or_else(PoisonError::into_inner) = HoverPick {
+                    queued: false,
+                    of: Some(of),
+                    hits: hits.unwrap_or_default(),
+                };
+            })?;
+            now.queued = true;
         }
-        let (frame, region, done) = (*frame, *region, Arc::clone(queued));
-        let hits = viewport.with_scene(HOVER_WAIT, move |renderer, scene, settings| {
-            let hits = renderer.pick(scene, &frame, width, height, settings, &region);
-            done.store(false, Ordering::Release);
-            hits
-        });
-        let mut hits = match hits {
-            Ok(hits) => hits?,
-            // Still queued: it clears the flag when it runs.
-            Err(e) if e.code() == arc_gpu::error::codes::TIMEOUT.code => return Ok(Vec::new()),
-            Err(e) => {
-                queued.store(false, Ordering::Release);
-                return Err(e);
-            }
-        };
+        let mut hits = now.hits.clone();
+        drop(now);
         if let Some(display) = self.1 {
             hits.retain(|hit| display.visible(&hit.key.object));
         }
         Ok(hits)
+    }
+
+    fn hover_waits(&self) -> bool {
+        self.3
     }
 
     fn bounds(&mut self) -> Option<(Point3, f64)> {
@@ -3929,7 +3941,7 @@ impl Panel for ViewportPanel {
             controller.frame(icx);
         }
         let frame = match (interaction.as_deref(), cx.tab) {
-            (Some(controller), Some(_)) => Some(controller_output(controller, selection)),
+            (Some(controller), Some(_)) => Some(with_selection(controller.output(), selection)),
             _ => None,
         };
         let prompt = match frame {
@@ -3941,7 +3953,12 @@ impl Panel for ViewportPanel {
             .and_then(|f| f.selection.as_deref())
             .unwrap_or(selection.as_slice());
         let selected = highlight.len();
-        let mut picker = ViewportPicker(viewport.as_ref(), Some(&*display), Some(&*hover_pick));
+        let mut picker = ViewportPicker(
+            viewport.as_ref(),
+            Some(&*display),
+            Some(&*hover_pick),
+            false,
+        );
         let mut hook = match (interaction.as_deref_mut(), icx.as_ref()) {
             (Some(controller), Some(cx)) => Some(Hook {
                 controller,
@@ -3951,17 +3968,12 @@ impl Panel for ViewportPanel {
             _ => None,
         };
         // The product's own overlays (labels) show with the controller's.
-        let overlays: Vec<arc_ui::ProductOverlay> = match &frame {
-            Some(f) if !cx.overlays.is_empty() => {
-                cx.overlays.iter().chain(&f.overlays).cloned().collect()
-            }
-            Some(f) => f.overlays.clone(),
-            None => Vec::new(),
-        };
+        let own = frame.as_ref().map_or(&[][..], |f| f.overlays.as_slice());
+        let overlays = [cx.overlays, own];
         let product = match &frame {
             Some(f) => Some(ProductInput {
                 pointer: hook.as_mut().map(|h| h as &mut dyn PointerHandler),
-                overlays: &overlays,
+                overlays,
                 dynamic: f.dynamic.as_ref().map(|d| DynamicPanel {
                     prompt: &d.prompt,
                     fields: &d.fields,
@@ -3970,7 +3982,7 @@ impl Panel for ViewportPanel {
             }),
             None => (!cx.overlays.is_empty() || cx.work_plane.is_some()).then_some(ProductInput {
                 pointer: None,
-                overlays: cx.overlays,
+                overlays,
                 dynamic: None,
                 work_plane: cx.work_plane,
             }),
@@ -4115,7 +4127,7 @@ impl Panel for ViewportPanel {
         // person navigates.
         let regrown = !*navigated
             && revision.is_some_and(|r| r != *frame_revision)
-            && ViewportPicker(viewport.as_ref(), Some(display), None)
+            && ViewportPicker(viewport.as_ref(), Some(display), None, false)
                 .bounds()
                 .is_some_and(|(center, radius)| exceeds_view(camera, out.size, &center, radius));
         if *zoom_extents || regrown || (!*framed && revision == Some(*frame_revision)) {
@@ -4143,7 +4155,7 @@ impl Panel for ViewportPanel {
         cx.actions.extend(out.answer.map(Action::Answer));
         // The tab's selection follows the controller's own, so the panels beside the viewport
         // show what it highlights.
-        if let Some(own) = interaction.as_deref().and_then(|c| c.output().selection)
+        if let Some(own) = interaction.as_deref().and_then(|c| c.state().selection)
             && own != *selection
         {
             *selection = own;
@@ -4650,7 +4662,7 @@ impl Panel for CommandLinePanel {
         let session = session(cx.app, Surface::CommandLine);
         if let Some(controller) = view.interaction.as_deref() {
             // The controller keeps the line: its prompt, history and options are what shows.
-            let out = controller_output(controller, &view.selection);
+            let out = controller_state(controller, &view.selection);
             let context = LineContext {
                 localize: cx.localize,
                 has_selection: out.status.has_selection,

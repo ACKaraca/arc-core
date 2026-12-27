@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_base::math::Matrix4;
 use arc_base::{Color, Error, ObjectId, Result};
@@ -1041,7 +1041,7 @@ impl Renderer {
                 return Ok((texture, Some(rgba8)));
             }
             let submission = self.gpu.queue().submit([encoder.finish()]);
-            wait(&self.gpu, submission)?;
+            wait(&self.gpu, &submission)?;
             Ok((texture, None))
         })
     }
@@ -2435,23 +2435,35 @@ fn texture(
     })
 }
 
-/// Submits `encoder` with a copy of `texture` (four bytes per texel) and reads it back
-/// without the row padding of the copy.
+/// How long a wait for the device sleeps between two looks.
+const WAIT_STEP: Duration = Duration::from_micros(250);
+
 /// Waits until the device has finished `submission`, at most [`READBACK_TIMEOUT`].
-fn wait(gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<()> {
-    match gpu.device().poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(READBACK_TIMEOUT),
-    }) {
-        Ok(_) => Ok(()),
-        Err(wgpu::PollError::Timeout) => Err(Error::new(codes::TIMEOUT)),
-        Err(other) => {
-            gpu.check()?;
-            Err(Error::new(codes::VALIDATION).with_source(other))
+///
+/// It looks and sleeps instead of one long wait: `wgpu` holds a lock of the device during a wait,
+/// and a window on another thread could not show its next frame until the drawing here is done.
+fn wait(gpu: &Gpu, submission: &wgpu::SubmissionIndex) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        match gpu.device().poll(wgpu::PollType::Wait {
+            submission_index: Some(submission.clone()),
+            timeout: Some(Duration::ZERO),
+        }) {
+            Ok(_) => return Ok(()),
+            Err(wgpu::PollError::Timeout) if start.elapsed() < READBACK_TIMEOUT => {
+                std::thread::sleep(WAIT_STEP);
+            }
+            Err(wgpu::PollError::Timeout) => return Err(Error::new(codes::TIMEOUT)),
+            Err(other) => {
+                gpu.check()?;
+                return Err(Error::new(codes::VALIDATION).with_source(other));
+            }
         }
     }
 }
 
+/// Submits `encoder` with a copy of `texture` (four bytes per texel) and reads it back
+/// without the row padding of the copy.
 fn read_texture(
     gpu: &Gpu,
     mut encoder: wgpu::CommandEncoder,
@@ -2498,15 +2510,7 @@ fn read_texture(
     readback.map_async(wgpu::MapMode::Read, .., move |result| {
         *signal.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.is_ok());
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(READBACK_TIMEOUT),
-        })
-        .map_err(|e| match e {
-            wgpu::PollError::Timeout => Error::new(codes::TIMEOUT),
-            other => Error::new(codes::READBACK_FAILED).with_source(other),
-        })?;
+    wait(gpu, &submission)?;
     if *mapped.lock().unwrap_or_else(PoisonError::into_inner) != Some(true) {
         gpu.check()?;
         return Err(Error::new(codes::READBACK_FAILED));

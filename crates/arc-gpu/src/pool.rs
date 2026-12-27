@@ -261,6 +261,32 @@ impl Pool {
         }
     }
 
+    /// Puts `bytes` where [`Self::write_companion`] would write them, into `image`, an image of the
+    /// companion buffer from its start.
+    pub(crate) fn place_companion(&self, image: &mut Vec<u8>, id: AllocId, bytes: &[u8]) {
+        let Some(at) = self
+            .alloc
+            .range(id)
+            .and_then(|r| usize::try_from(r.start * self.companion_stride).ok())
+        else {
+            return;
+        };
+        let end = at + bytes.len();
+        if image.len() < end {
+            image.resize(end, 0);
+        }
+        if let Some(place) = image.get_mut(at..end) {
+            place.copy_from_slice(bytes);
+        }
+    }
+
+    /// Writes `image` over the companion buffer from its start.
+    pub(crate) fn write_companions(&self, queue: &wgpu::Queue, image: &[u8]) {
+        if let Some(buffer) = self.companion.as_ref().filter(|_| !image.is_empty()) {
+            queue.write_buffer(buffer, 0, image);
+        }
+    }
+
     fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, units: u64) -> Result<()> {
         let max_units = self.max_bytes / self.stride.max(1);
         let needed = self.alloc.used().saturating_add(units);

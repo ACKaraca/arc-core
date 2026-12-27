@@ -937,6 +937,9 @@ it is registered. Without a registration the shell behaves as before.
   also sets `status.has_selection` from it, so Escape on a selection clears it) and `pointer_icon`
   (`Option<egui::CursorIcon>`, default `None`: the viewport keeps the crosshair; a value hides the
   crosshair over the viewport and sets that mouse pointer, for example a resize arrow over a handle).
+- `Interaction::state` is the output without its overlays, which the shell reads several times a
+  frame (prompt, status, options); by default it is `output`. A controller with many overlays
+  overrides it, so that they are built once a frame.
 - `InteractionContext` gives what a controller needs: `document()` (the tab's `arc_doc::Document`),
   `invoke(Invocation)` (a document command, seeing the tab's selection when it names none, through `Application::invoke` in the shell's command
   session), `session()`, `read_only()`, `selection()` (the tab's shell selection), `document_path()` (the file of the tab's document, `None`
@@ -1026,9 +1029,8 @@ it is registered. Without a registration the shell behaves as before.
   object draws depends on state outside the document (a drawing shown only while a view is open,
   filtered by a temporary display state). While extraction is queued or running the shell counts
   as busy, so frames keep coming and a result is drawn when it arrives without further input.
-- A hover pick (the pre-selection) waits at most 40 ms for the render thread and keeps at most one
-  pick queued: while the render thread applies a large extraction result, the pointer highlights
-  nothing instead of holding up the frame. A click, a rubber band and a pick of the product wait
+- A hover pick (the pre-selection) never holds up the frame: it is queued on the render thread, at
+  most one at a time, and its hits show in the frame after they arrive. A click, a rubber band and a pick of the product wait
   as before.
 - `InteractionContext` also has `setting(key) -> Option<SettingValue>` (the effective value),
   `ask_setting(key, Option<SettingValue>)` (set in the user scope, or remove from it, after the call;
