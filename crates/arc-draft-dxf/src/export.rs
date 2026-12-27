@@ -174,7 +174,7 @@ pub(crate) fn invalid(what: &str) -> Error {
 }
 
 /// The objects of type `key` with their names, in the order of their names then identifiers.
-fn named(snapshot: &Snapshot, key: &str) -> Vec<(ObjectId, String)> {
+pub(crate) fn named(snapshot: &Snapshot, key: &str) -> Vec<(ObjectId, String)> {
     let mut out: Vec<(ObjectId, String)> = match snapshot.iter_type(key) {
         Ok(iter) => iter
             .map(|(_, o)| {
@@ -193,7 +193,7 @@ fn named(snapshot: &Snapshot, key: &str) -> Vec<(ObjectId, String)> {
 
 /// The block names of a file: those of the blocks, and for each link to a drawing its name, or a free one
 /// when a block or another link has it.
-fn block_names(snapshot: &Snapshot) -> BTreeMap<ObjectId, String> {
+pub(crate) fn block_names(snapshot: &Snapshot) -> BTreeMap<ObjectId, String> {
     let mut names: BTreeMap<ObjectId, String> = named(snapshot, BLOCK).into_iter().collect();
     let Ok(links) = snapshot.iter_type(LINK_TYPE) else {
         return names;
@@ -241,6 +241,53 @@ fn names_with_standard(
         by_id.insert(id, name);
     }
     (names, by_id)
+}
+
+impl<'a> Exporter<'a> {
+    /// An exporter that knows the names of the definitions, and no stored records or bindings.
+    pub(crate) fn new(snapshot: &'a Snapshot, limits: &Limits, binary: bool) -> Self {
+        let names = |key| named(snapshot, key).into_iter().collect();
+        Self {
+            snapshot,
+            rep: Reporter::new(),
+            next: FIRST_ASSIGNED,
+            layers: names(LAYER),
+            linetypes: names(LINETYPE),
+            text_styles: names(TEXT_STYLE),
+            dim_styles: names(DIM_STYLE),
+            blocks: block_names(snapshot),
+            count: 0,
+            style_handles: BTreeMap::new(),
+            block_handles: BTreeMap::new(),
+            by_block: None,
+            annotation_styles: WrittenStyles::default(),
+            table_blocks: Vec::new(),
+            own_records: BTreeSet::new(),
+            bound: BTreeMap::new(),
+            taken: BTreeSet::new(),
+            used: BTreeSet::new(),
+            written: Vec::new(),
+            foreign: BTreeMap::new(),
+            exhausted: false,
+            array_budget: limits.record_count.min(ARRAY_REFERENCE_BUDGET),
+            sheet_unit: None,
+            framed: false,
+            binary,
+            xdata: BTreeMap::new(),
+            map: BTreeMap::new(),
+            root_entries: Vec::new(),
+            named_root_source: None,
+            dictionaries: Vec::new(),
+            class_rows: Vec::new(),
+            appid_rows: Vec::new(),
+            source_bindings: Vec::new(),
+            owner_substituted: 0,
+            dropped_entries: 0,
+            nulled_references: 0,
+            images: WrittenImages::default(),
+            entry_budget: limits.record_count,
+        }
+    }
 }
 
 impl Exporter<'_> {
@@ -502,6 +549,16 @@ fn stored_xdata(
     out
 }
 
+/// The extended data of the object `id`, as far as it is well formed.
+pub(crate) fn extended_of(snapshot: &Snapshot, id: ObjectId) -> Vec<XData> {
+    let rows = snapshot.foreign_of(id);
+    rows.filter(|r| r.source_format == FOREIGN_FORMAT && r.record_kind == FOREIGN_XDATA)
+        .filter_map(|row| decode_record(&row.data))
+        .filter(|r| r.kind == records::XDATA && records::xdata_well_formed(&r.groups, false))
+        .find_map(|r| records::xdata_from_groups(&r.groups))
+        .unwrap_or_default()
+}
+
 /// The foreign rows of the kinds `entity` and `object` by the object they are attached to, in row
 /// order.
 fn foreign_by_object(
@@ -759,7 +816,6 @@ pub fn export_drawing_limited(
 /// # Errors
 ///
 /// As [`export_drawing_limited`].
-#[expect(clippy::too_many_lines, reason = "the state of one export")]
 pub fn export_drawing_for_mode(
     snapshot: &Snapshot,
     space: ObjectId,
@@ -768,8 +824,6 @@ pub fn export_drawing_for_mode(
     binary: bool,
 ) -> Result<Exported> {
     let unit = model_space_unit(snapshot, space)?;
-    let (_, layers) = names_with_standard(&["0"], named(snapshot, LAYER));
-    let (_, linetypes) = names_with_standard(&[], named(snapshot, LINETYPE));
     // The handles of the preserved records, which keep theirs.
     let mut used: BTreeSet<u64> = snapshot
         .foreign_rows()
@@ -818,44 +872,19 @@ pub fn export_drawing_for_mode(
         return Err(exhausted());
     }
     let mut ex = Exporter {
-        snapshot,
         rep: pre,
         next,
-        layers,
-        linetypes,
-        text_styles: named(snapshot, TEXT_STYLE).into_iter().collect(),
-        dim_styles: named(snapshot, DIM_STYLE).into_iter().collect(),
-        blocks: block_names(snapshot),
-        count: 0,
-        style_handles: BTreeMap::new(),
-        block_handles: BTreeMap::new(),
-        by_block: None,
-        annotation_styles: WrittenStyles::default(),
-        table_blocks: Vec::new(),
-        own_records: BTreeSet::new(),
         bound,
-        taken: BTreeSet::new(),
         used,
-        written: Vec::new(),
-        foreign: foreign_by_object(snapshot),
-        exhausted: false,
-        array_budget: limits.record_count.min(ARRAY_REFERENCE_BUDGET),
-        sheet_unit: None,
-        framed: false,
-        binary,
         xdata: stored.xdata,
-        map: BTreeMap::new(),
         root_entries,
         named_root_source,
         dictionaries: stored.dictionaries,
         class_rows: stored.classes,
         appid_rows: stored.appids,
         source_bindings,
-        owner_substituted: 0,
-        dropped_entries: 0,
-        nulled_references: 0,
-        images: WrittenImages::default(),
-        entry_budget: limits.record_count,
+        foreign: foreign_by_object(snapshot),
+        ..Exporter::new(snapshot, limits, binary)
     };
     let mut drawing = ex.build(space, unit)?;
     set_header(

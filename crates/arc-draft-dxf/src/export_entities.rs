@@ -241,7 +241,7 @@ impl Exporter<'_> {
         out
     }
 
-    fn entity(
+    pub(crate) fn entity(
         &mut self,
         key: &str,
         r: &Reader<'_>,

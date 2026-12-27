@@ -111,16 +111,16 @@ pub fn model_space_unit(snapshot: &Snapshot, id: ObjectId) -> Result<SpaceUnit> 
 }
 
 #[derive(Default)]
-struct Ids {
+pub(crate) struct Ids {
     layers: BTreeMap<String, ObjectId>,
     linetypes: BTreeMap<String, ObjectId>,
     text_styles: BTreeMap<String, ObjectId>,
     dim_styles: BTreeMap<String, ObjectId>,
     leader_styles: BTreeMap<String, ObjectId>,
     table_styles: BTreeMap<String, ObjectId>,
-    blocks: BTreeMap<String, ObjectId>,
+    pub(crate) blocks: BTreeMap<String, ObjectId>,
     /// The link objects of the external references.
-    externals: BTreeMap<String, ObjectId>,
+    pub(crate) externals: BTreeMap<String, ObjectId>,
     /// The layout spaces of the plan, in order.
     layouts: Vec<ObjectId>,
 }
@@ -217,13 +217,13 @@ pub(crate) fn bound_handles(snapshot: &Snapshot, document: &str) -> BTreeMap<Obj
     out
 }
 
-struct Applier<'c, 'a> {
-    ctx: &'c mut Context<'a>,
-    snapshot: Snapshot,
-    ids: Ids,
+pub(crate) struct Applier<'c, 'a> {
+    pub(crate) ctx: &'c mut Context<'a>,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) ids: Ids,
     order: BTreeMap<ObjectId, i64>,
     space: ObjectId,
-    applied: Applied,
+    pub(crate) applied: Applied,
     sources: SourceMap,
     document: String,
     /// The objects bound under the document label before the import.
@@ -253,37 +253,7 @@ struct Applier<'c, 'a> {
 pub fn apply(ctx: &mut Context<'_>, space: ObjectId, plan: &Plan) -> Result<Applied> {
     let snapshot = ctx.txn()?.snapshot().clone();
     model_space_unit(&snapshot, space)?;
-    let mut applier = Applier {
-        sources: SourceMap::of(&snapshot),
-        document: plan.source_document.clone(),
-        bound_here: bound_handles(&snapshot, &plan.source_document)
-            .into_keys()
-            .collect(),
-        ids: Ids {
-            layers: existing(&snapshot, LAYER),
-            linetypes: existing(&snapshot, LINETYPE),
-            text_styles: existing(&snapshot, arc_draft::style::TEXT_STYLE),
-            dim_styles: existing(&snapshot, arc_draft::style::DIM_STYLE),
-            leader_styles: existing(&snapshot, LEADER_STYLE),
-            table_styles: existing(&snapshot, TABLE_STYLE),
-            blocks: BTreeMap::new(),
-            externals: BTreeMap::new(),
-            layouts: Vec::new(),
-        },
-        order: BTreeMap::from([(space, next_order(&snapshot, space))]),
-        snapshot,
-        ctx,
-        space,
-        applied: Applied::default(),
-        xdata_rows: BTreeMap::new(),
-        version: plan.version.clone(),
-        space_names: BTreeMap::new(),
-    };
-    applier.space_names = existing(&applier.snapshot, SPACE)
-        .into_keys()
-        .map(|name| (name, 2))
-        .collect();
-    applier.xdata_rows = xdata_rows(&applier.snapshot);
+    let mut applier = Applier::new(ctx, snapshot, space, &plan.source_document, &plan.version);
     let taken = existing(&applier.snapshot, BLOCK);
     let total = plan.ops.len().max(1);
     for (n, op) in plan.ops.iter().enumerate() {
@@ -354,6 +324,45 @@ fn xdata_rows(snapshot: &Snapshot) -> BTreeMap<ObjectId, Vec<i64>> {
     out
 }
 
+impl<'c, 'a> Applier<'c, 'a> {
+    /// The applier for `space`, with the definitions of `snapshot` except its blocks.
+    pub(crate) fn new(
+        ctx: &'c mut Context<'a>,
+        snapshot: Snapshot,
+        space: ObjectId,
+        document: &str,
+        version: &str,
+    ) -> Self {
+        Self {
+            sources: SourceMap::of(&snapshot),
+            document: document.to_owned(),
+            bound_here: bound_handles(&snapshot, document).into_keys().collect(),
+            ids: Ids {
+                layers: existing(&snapshot, LAYER),
+                linetypes: existing(&snapshot, LINETYPE),
+                text_styles: existing(&snapshot, arc_draft::style::TEXT_STYLE),
+                dim_styles: existing(&snapshot, arc_draft::style::DIM_STYLE),
+                leader_styles: existing(&snapshot, LEADER_STYLE),
+                table_styles: existing(&snapshot, TABLE_STYLE),
+                blocks: BTreeMap::new(),
+                externals: BTreeMap::new(),
+                layouts: Vec::new(),
+            },
+            order: BTreeMap::from([(space, next_order(&snapshot, space))]),
+            space_names: existing(&snapshot, SPACE)
+                .into_keys()
+                .map(|name| (name, 2))
+                .collect(),
+            xdata_rows: xdata_rows(&snapshot),
+            snapshot,
+            ctx,
+            space,
+            applied: Applied::default(),
+            version: version.to_owned(),
+        }
+    }
+}
+
 impl Applier<'_, '_> {
     /// Binds `handle` to `id` under the document label. A handle that a live object of an earlier
     /// import holds moves to `id`, and is counted in `rebound`.
@@ -389,7 +398,12 @@ impl Applier<'_, '_> {
     /// Sets the extended data of the object `id` to `groups` as one row bound to it. The rows the
     /// object held before are removed in this transaction, so the last import's data replaces them,
     /// and an empty `groups` leaves the object without a row.
-    fn extended(&mut self, id: ObjectId, groups: &[Group], source: Option<Handle>) -> Result<()> {
+    pub(crate) fn extended(
+        &mut self,
+        id: ObjectId,
+        groups: &[Group],
+        source: Option<Handle>,
+    ) -> Result<()> {
         for old in self.xdata_rows.remove(&id).unwrap_or_default() {
             self.ctx.txn()?.remove_foreign(old)?;
         }
@@ -459,11 +473,11 @@ impl Applier<'_, '_> {
         Ok(())
     }
 
-    fn builder(&self, key: &str) -> Builder {
+    pub(crate) fn builder(&self, key: &str) -> Builder {
         Builder::new(self.snapshot.registry(), key)
     }
 
-    fn op(&mut self, op: &Op, taken: &BTreeMap<String, ObjectId>) -> Result<()> {
+    pub(crate) fn op(&mut self, op: &Op, taken: &BTreeMap<String, ObjectId>) -> Result<()> {
         match op {
             Op::Linetype(s) => self.linetype(s),
             Op::Layer(s) => self.layer(s),
@@ -757,10 +771,13 @@ impl Applier<'_, '_> {
         self.extended(id, &s.xdata, s.source)
     }
 
-    fn entity(&mut self, container: &Container, spec: &EntitySpec) -> Result<()> {
+    pub(crate) fn entity(&mut self, container: &Container, spec: &EntitySpec) -> Result<()> {
         let owner = self.container(container)?;
         let (key, mut b) = self.shape(&spec.shape)?;
         self.common(&mut b, &spec.appearance)?;
+        if self.layer_ref(&spec.appearance).is_none() {
+            return Err(invalid("layer"));
+        }
         let order = self.order.entry(owner).or_insert(0);
         b.set("draw_order", Value::I64(*order))?;
         *order += 1;
@@ -770,13 +787,8 @@ impl Applier<'_, '_> {
         self.extended(id, &spec.xdata, spec.source)
     }
 
-    fn common(&mut self, b: &mut Builder, a: &Appearance) -> Result<()> {
-        let layer = self
-            .ids
-            .layers
-            .get(&a.layer.to_lowercase())
-            .ok_or_else(|| invalid("layer"))?;
-        b.set("layer", Value::Reference(*layer))?;
+    pub(crate) fn common(&mut self, b: &mut Builder, a: &Appearance) -> Result<()> {
+        b.set_opt("layer", self.layer_ref(a))?;
         match &a.color {
             By::Layer => {}
             By::Block => {
@@ -830,6 +842,11 @@ impl Applier<'_, '_> {
         Ok(())
     }
 
+    fn layer_ref(&self, a: &Appearance) -> Option<Value> {
+        let id = self.ids.layers.get(&a.layer.to_lowercase())?;
+        Some(Value::Reference(*id))
+    }
+
     fn style_ref(&self, name: Option<&String>, dim: bool) -> Option<Value> {
         let map = if dim {
             &self.ids.dim_styles
@@ -840,7 +857,7 @@ impl Applier<'_, '_> {
             .map(|id| Value::Reference(*id))
     }
 
-    fn shape(&self, shape: &Shape) -> Result<(&'static str, Builder)> {
+    pub(crate) fn shape(&self, shape: &Shape) -> Result<(&'static str, Builder)> {
         let reg = self.snapshot.registry();
         let geometry = |c: &Curve2| Value::Geometry(GeometryBytes(c.encode()));
         Ok(match shape {

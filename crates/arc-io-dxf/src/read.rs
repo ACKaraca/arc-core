@@ -134,6 +134,66 @@ pub fn read(data: &[u8], options: &mut ReadOptions<'_>) -> Result<ReadOutput> {
     Ok(ReadOutput { drawing, report })
 }
 
+/// The entity that `records` hold, as the entities section of a file holds them: the record of the entity,
+/// then those of its vertices or attributes. The records may leave out what the oldest version does not
+/// have, such as the subclass markers.
+///
+/// # Errors
+///
+/// `io.dxf.structure_invalid` when there is no record, or one that does not belong to the entity;
+/// `io.limit_exceeded` and the errors of [`read`] for a value.
+pub fn entity_from_records(records: &[PreservedRecord], limits: &Limits) -> Result<Entity> {
+    let mut reader = Reader {
+        tok: Tokens::new(&[], Decoder::Utf8, limits),
+        limits,
+        pending: None,
+        peeked: None,
+        records: 0,
+        last: Position::Line(0),
+        version: Version::R2018,
+        loss: LossLog::bounded(),
+        cancel: Cancel::default(),
+        progress: None,
+        total: 0,
+    };
+    let invalid = || Position::Line(0).error(codes::DXF_STRUCTURE_INVALID);
+    let count = u64::try_from(records.len()).unwrap_or(u64::MAX);
+    if count > limits.record_count {
+        return Err(limit("record_count", count));
+    }
+    let mut rest = records.iter().map(|r| {
+        let n = u64::try_from(r.groups.len()).unwrap_or(u64::MAX);
+        if n > limits.array_length {
+            return Err(limit("array_length", n));
+        }
+        Ok(Record {
+            kind: r.kind.clone(),
+            at: Position::Line(0),
+            groups: r.groups.clone(),
+        })
+    });
+    let first = rest.next().ok_or_else(invalid)??;
+    let mut entity = reader.parse_entity(&first, 0)?;
+    for record in rest {
+        let record = record?;
+        let (children, seqend, child) = match &mut entity.kind {
+            EntityKind::Polyline(p) => (&mut p.vertices, &mut p.seqend, "VERTEX"),
+            EntityKind::Insert(i) => (&mut i.attribs, &mut i.seqend, "ATTRIB"),
+            _ => return Err(invalid()),
+        };
+        if seqend.is_some() || !(record.kind == child || record.kind == "SEQEND") {
+            return Err(invalid());
+        }
+        let part = reader.parse_entity(&record, 1)?;
+        if record.kind == child {
+            children.push(part);
+        } else {
+            *seqend = Some(Box::new(part));
+        }
+    }
+    Ok(entity)
+}
+
 /// Reads a DXF file from a stream, taking at most the input-size limit plus one byte.
 ///
 /// # Errors
