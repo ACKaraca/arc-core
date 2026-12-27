@@ -17,7 +17,7 @@ struct View {
     background: vec4<f32>,
     paper: vec4<f32>,
     // x: 1 when lineweights are displayed; y: pixels per item unit at clip w = 1;
-    // w: the ink of drawings (0 as authored, 1 on dark, 2 on light).
+    // z: 1 for a perspective view; w: the ink of drawings (0 as authored, 1 on dark, 2 on light).
     draft: vec4<f32>,
 };
 
@@ -30,6 +30,9 @@ const CUT: u32 = 2u;
 const ROUND_JOIN: u32 = 3u;
 const MITER_JOIN: u32 = 4u;
 const BEVEL_JOIN: u32 = 5u;
+
+// The relative depth allowance of mesh edges (`EDGE_DEPTH_SCALE` in mesh.wgsl).
+const EDGE_DEPTH_SCALE: f32 = 1.000244140625;
 
 struct SegmentIn {
     @builtin(vertex_index) corner: u32,
@@ -120,6 +123,16 @@ fn end_kind(style: u32, joined: bool) -> u32 {
     return style & 1u;
 }
 
+// The depth of a line that lies on faces (style bit 10): the allowance of mesh edges
+// (`edge_depth` in mesh.wgsl) at a depth after the division by w, for a line reaching `pixels`
+// to each side: a face at a slant is nearer by that much beside the line.
+fn on_faces(depth: f32, pixels: f32) -> f32 {
+    let offset = pixels / max(view.draft.y, 1e-6);
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let near = select(depth + length(along) * offset, depth * (1.0 + offset), view.draft.z > 0.5);
+    return max(depth * EDGE_DEPTH_SCALE, near);
+}
+
 @vertex
 fn vs_main(in: SegmentIn) -> SegmentOut {
     var out: SegmentOut;
@@ -196,7 +209,17 @@ fn vs_main(in: SegmentIn) -> SegmentOut {
     let base = select(sa, sb, at_b);
     let along = select(-(reach + 1.0), reach + 1.0, at_b);
     let p = base + d * along + n * side * (hw + 1.0);
-    let depth = select(ca.z / ca.w, cb.z / cb.w, at_b);
+    // Depth is linear in the image along the segment: continue it to the extended corners, by at
+    // most the segment's own depth range so a line seen end on does not reach far beyond its ends.
+    let da = ca.z / ca.w;
+    let db = cb.z / cb.w;
+    let beyond = select(0.0, min((reach + 1.0) / max(len, 1e-4), 1.0), len > 1e-4);
+    var depth = select(da - (db - da) * beyond, db + (db - da) * beyond, at_b);
+    if ((style & 1024u) != 0u) {
+        // Without the pick tolerance, so picking sees what is drawn.
+        depth = on_faces(depth, hw - view.shading.w + 1.0);
+    }
+    depth = clamp(depth, 0.0, 1.0);
     out.clip = vec4<f32>(p.x / view.viewport.x * 2.0 - 1.0, 1.0 - p.y / view.viewport.y * 2.0, depth, 1.0);
     out.ends = vec4<f32>(sa, sb);
     out.neighbors = vec4<f32>(sp, sn);

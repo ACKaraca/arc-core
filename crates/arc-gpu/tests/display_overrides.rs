@@ -16,9 +16,10 @@ use arc_base::math::Point3;
 use arc_base::{Color, ObjectId};
 use arc_gpu::{
     DisplayOverrides, FrameExtras, Isolation, MeshInstance, MeshItem, Others, OverrideStyle,
-    PickRegion, RenderItem, RenderSettings, Renderer, Scene, WriteCounters, category_flags,
+    PickRegion, RenderItem, RenderSettings, Renderer, Scene, ShadingMode, WriteCounters,
+    category_flags,
 };
-use support::{ids, setup, square, top_view};
+use support::{cube, ids, setup, square, top_view};
 
 const SIZE: u32 = 96;
 const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
@@ -401,4 +402,70 @@ fn a_hidden_category_stays_hidden_under_an_isolation_ghost_and_an_object_style()
         "{:?}",
         center(&image, 0)
     );
+}
+
+#[test]
+fn a_transparent_instance_color_blends_over_what_lies_behind_it() {
+    let (_, mut scene, mut renderer) = setup();
+    let geometry = scene.add_geometry(&cube(), &Point3::origin()).unwrap();
+    let item = |z: f64, color| {
+        vec![RenderItem::Mesh(MeshItem {
+            geometry,
+            origin: Point3::new(0.0, 0.0, z),
+            instances: vec![MeshInstance::new(color)],
+        })]
+    };
+    let objects = ids(2);
+    let (pane, red) = (objects[0], objects[1]);
+    let white = Color::new(1.0, 1.0, 1.0, 0.5);
+    let frame = top_view(Point3::origin(), 2.0);
+    let settings = RenderSettings {
+        mode: ShadingMode::ConsistentColors,
+        ..RenderSettings::default()
+    };
+    // The center pixel with the white cube at z = 0, the red one at `z` and an override.
+    let mut center = |z: f64, overrides: Option<&DisplayOverrides>| {
+        scene
+            .update(vec![(pane, item(0.0, white)), (red, item(z, RED))])
+            .unwrap();
+        let extras = FrameExtras {
+            overrides,
+            ..FrameExtras::default()
+        };
+        let image = renderer
+            .render_with(&mut scene, &frame, SIZE, SIZE, &settings, &extras)
+            .unwrap();
+        let region = PickRegion::pixel(48, 48, 0.0);
+        let hits = renderer
+            .pick(&mut scene, &frame, SIZE, SIZE, &settings, &region)
+            .unwrap();
+        (image.pixel(48, 48).unwrap(), hits[0].key.object)
+    };
+
+    // Half white twice, its far and its near side, over red: 1/2 + 1/4.
+    let (pixel, hit) = center(-2.0, None);
+    let through = srgb(0.75);
+    assert!(near(pixel, [255, through, through], 2), "{pixel:?}");
+    assert_eq!(pixel[3], 255, "the image stays opaque");
+    assert_eq!(hit, pane, "picking takes the transparent cube");
+
+    // An override multiplies the opacity: a quarter white twice, 1/4 + 3/16.
+    let half = DisplayOverrides {
+        objects: vec![(
+            pane,
+            OverrideStyle {
+                opacity: 0.5,
+                ..OverrideStyle::NONE
+            },
+        )],
+        ..DisplayOverrides::default()
+    };
+    let (pixel, _) = center(-2.0, Some(&half));
+    let through = srgb(0.4375);
+    assert!(near(pixel, [255, through, through], 2), "{pixel:?}");
+
+    // An opaque cube in front hides it.
+    let (pixel, hit) = center(2.0, None);
+    assert!(near(pixel, [255, 0, 0], 0), "{pixel:?}");
+    assert_eq!(hit, red);
 }
