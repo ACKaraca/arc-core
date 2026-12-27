@@ -48,7 +48,7 @@ pub mod codes {
         category: Category::CorruptData,
         message_id: "io-dwg-checksum-mismatch",
     };
-    /// The wrapped library stopped with a panic while reading the file; the read is abandoned.
+    /// The wrapped library stopped with a panic, or could not write the file; nothing is returned.
     pub const LIBRARY_FAILED: ErrorCode = ErrorCode {
         code: "io.dwg.library_failed",
         category: Category::Internal,
@@ -130,8 +130,42 @@ pub mod reasons {
         message_id: "io-dwg-loss-handle-unresolved",
     };
 
+    /// Entities of the drawing are not in the written file.
+    pub const ENTITY_NOT_WRITTEN: Reason = Reason {
+        code: "io.dwg.entity_not_written",
+        outcome: Outcome::Dropped,
+        severity: Severity::Error,
+        message_id: "io-dwg-loss-entity-not-written",
+    };
+    /// Entities are in the written file with other values than in the drawing.
+    pub const ENTITY_CHANGED: Reason = Reason {
+        code: "io.dwg.entity_changed",
+        outcome: Outcome::Approximated,
+        severity: Severity::Warning,
+        message_id: "io-dwg-loss-entity-changed",
+    };
+    /// Entries of a table of the drawing are not in the written file.
+    pub const TABLE_ENTRY_NOT_WRITTEN: Reason = Reason {
+        code: "io.dwg.table_entry_not_written",
+        outcome: Outcome::Dropped,
+        severity: Severity::Warning,
+        message_id: "io-dwg-loss-table-entry-not-written",
+    };
+
+    /// Non-graphical objects of the drawing are not in the written file.
+    pub const OBJECT_NOT_WRITTEN: Reason = Reason {
+        code: "io.dwg.object_not_written",
+        outcome: Outcome::Dropped,
+        severity: Severity::Info,
+        message_id: "io-dwg-loss-object-not-written",
+    };
+
     /// Every reason of this crate, for the registry check.
     pub const ALL: &[Reason] = &[
+        ENTITY_NOT_WRITTEN,
+        ENTITY_CHANGED,
+        TABLE_ENTRY_NOT_WRITTEN,
+        OBJECT_NOT_WRITTEN,
         HEADER_DROPPED,
         TABLE_DROPPED,
         TABLE_ENTRY_PARTIAL,

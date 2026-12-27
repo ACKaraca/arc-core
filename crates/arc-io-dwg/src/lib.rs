@@ -1,4 +1,4 @@
-//! A bounded DWG reader over a byte-level wrapper, mapped to the neutral drawing model of
+//! A bounded DWG reader and writer over a byte-level wrapper, mapped to the neutral drawing model of
 //! `arc-io-dxf`.
 //!
 //! [`read`] takes the bytes of a DWG file of versions R13 to R2018 and returns the same
@@ -9,6 +9,8 @@
 //! Before the library sees the bytes, the input size is checked against [`arc_base::Limits`] and
 //! the version signature against the supported versions. Anything the library reads and the model
 //! does not carry is counted in the loss report; nothing is dropped silently.
+//!
+//! [`write`] turns a drawing into a DWG file, reads that file again and reports what it does not hold.
 //!
 //! The crate reads byte buffers, never paths, and makes no operating-system calls of its own. The
 //! read and the mapping of the library's document run inside one isolation boundary, so a panic of
@@ -27,8 +29,10 @@ mod loss;
 mod map;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod write;
 
 pub use error::{codes, reasons};
+pub use write::{WriteOptions, WriteOutput, write};
 
 use arc_base::Result;
 use arc_io_dxf::loss::{Direction, LossHeader};
