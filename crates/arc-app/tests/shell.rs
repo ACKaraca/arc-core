@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use arc_app::application::{AppConfig, Application, CloseAnswer, Closed, TabId};
 use arc_app::commands;
-use arc_app::product::{Entry, FileType, PathDialog, PathFilter, PathMode, ProductBuilder};
+use arc_app::product::{
+    Entry, Extractor, FileType, PathDialog, PathFilter, PathMode, ProductBuilder,
+};
 use arc_app::recent::RecentFiles;
 use arc_app::shell::platform::{self, Done, FileDialogs, NativeMenu};
 use arc_app::shell::{
@@ -26,10 +28,12 @@ use arc_app::shell::{
     UserFiles, ViewportPanel,
 };
 use arc_base::error::Value;
+use arc_base::math::Point3;
 use arc_base::{IdGenerator, Limits};
 use arc_command::prompt::{Accept, PointDims, Prompt};
 use arc_command::{CommandSpec, FixedClock, LineStep, Permission, Session, Surface, UndoBehavior};
 use arc_doc::package::{LockOwner, Metadata, Package};
+use arc_gpu::scene::{LineItem, LinePath, LineStyle, LineWidth, RenderItem};
 use arc_ui::egui::{self, accesskit};
 use arc_ui::{
     Dock, DockLayout, DynamicEvent, Entry as MenuEntry, Intent, LineAction, LineStatus, Localize,
@@ -163,6 +167,12 @@ fn app_with(data: &Path, extra_panel: bool, seen: Option<Arc<Mutex<Seen>>>) -> A
         factory: Arc::new(|| shell::panel(CommandLinePanel)),
     })
     .unwrap();
+    b.extractor(Extractor {
+        id: "test.point".into(),
+        types: vec![arc_shell_sample::POINT.into()],
+        factory: Arc::new(|| shell::extractor(|_, _, _| Ok(slow_line()))),
+    })
+    .unwrap();
     if extra_panel {
         b.panel(Entry {
             id: "test.wrong".into(),
@@ -175,6 +185,23 @@ fn app_with(data: &Path, extra_panel: bool, seen: Option<Arc<Mutex<Seen>>>) -> A
         b.interaction(move || Box::new(FakeController { seen: seen.clone() }));
     }
     application(b, data)
+}
+
+/// A line of 2 m at x = 100 that takes several frames to make.
+fn slow_line() -> arc_gpu::Extraction {
+    std::thread::sleep(Duration::from_millis(300));
+    arc_gpu::Extraction {
+        items: vec![RenderItem::Lines(LineItem {
+            origin: Point3::new(100.0, 0.0, 0.0),
+            paths: vec![LinePath {
+                points: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                closed: false,
+            }],
+            style: LineStyle::round(LineWidth::Screen(1.0)),
+            color: arc_base::Color::from_srgb8([0, 0, 0, 255]),
+        })],
+        ..arc_gpu::Extraction::default()
+    }
 }
 
 fn application(b: ProductBuilder, data: &Path) -> Application {
@@ -2212,6 +2239,39 @@ fn a_document_that_was_never_shown_does_not_keep_the_shell_busy() {
         }
     }
     assert!(!busy, "the hidden document asks for frames for ever");
+}
+
+#[test]
+fn a_request_for_the_extents_waits_for_the_first_object_to_be_drawn() {
+    let gpu = arc_gpu::Gpu::new(&arc_gpu::GpuSettings::default()).unwrap();
+    let dir = TempDir::new("late-extents");
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut app = app_with(&dir.0.join("data"), false, Some(seen.clone()));
+    let mut shell = Shell::new(&app, config(), Some(gpu));
+    let ctx = egui::Context::default();
+    let tab = app.new_document().unwrap();
+    let mut step = |app: &mut Application| {
+        frame(&mut shell, app, &ctx, Vec::new(), Vec::new(), false);
+        std::thread::sleep(Duration::from_millis(10));
+        (
+            shell.busy(),
+            shell.view(tab).unwrap().camera().target() - Point3::new(100.0, 0.0, 0.0),
+        )
+    };
+    for _ in 0..200 {
+        if !step(&mut app).0 {
+            break;
+        }
+    }
+    let create = arc_command::Invocation::new(
+        "shell.point.create",
+        serde_json::json!({"position": [100.0, 0.0, 0.0]}),
+    );
+    let session = Session::new(Surface::Ui, [Permission::Edit]);
+    app.invoke(tab, &session, create).unwrap();
+    seen.lock().unwrap().view = Some(shell::ViewRequest::Extents);
+    let framed = (0..500).any(|_| step(&mut app).1.norm() < 1e-6);
+    assert!(framed, "the request ended before the object was drawn");
 }
 
 #[test]

@@ -334,6 +334,7 @@ the mode:
 | `smooth` | when off, the frame has one sample and no line smoothing | all |
 | `face_opacity` | below 1 faces are blended in item order without depth test or writes, so what lies behind shows through; sections draw no caps, and highlights tint edges instead of faces | `Shaded`, `ShadedWithEdges`, `ConsistentColors` |
 | `contour_px` | the width of the contours, 0 (none) to `MAX_CONTOUR_PX` (16) | all but `Wireframe` |
+| `tint` | the share of `RenderSettings::tint` that highlighted objects get, 0 to 1; the outline stays | all |
 | `light` | sun and sky, cast shadows, darker corners and fading with depth | see below |
 
 **Contours** are the lines where what is seen ends in front of something farther away or of nothing.

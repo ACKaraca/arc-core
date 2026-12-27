@@ -3553,13 +3553,15 @@ fn render_settings(
 
 /// Frames the camera on everything the viewport shows (not what is hidden or isolated out): after a
 /// document opens (until its first change) and on a zoom-extents request. A scene that is not known
-/// yet waits for a later pass; an empty one ends an explicit request.
+/// yet waits for a later pass, and so does an empty one while its first objects are being
+/// extracted (`pending`); one that stays empty ends an explicit request.
 fn frame_drawing(
     (viewport, display): (Option<&Viewport>, &over_viewport::DisplayState),
     size: [u32; 2],
     camera: &mut ViewFrame,
     framed: &mut bool,
     requested: &mut bool,
+    pending: bool,
     actions: &mut Vec<Action>,
 ) {
     let Some(viewport) = viewport else {
@@ -3567,7 +3569,7 @@ fn frame_drawing(
     };
     let bounds = ViewportPicker(Some(viewport), Some(display), None, false).bounds();
     let Some((center, radius)) = bounds else {
-        *requested = false;
+        *requested &= pending;
         return;
     };
     let aspect = f64::from(size[0].max(1)) / f64::from(size[1].max(1));
@@ -3917,6 +3919,7 @@ impl Panel for ViewportPanel {
             viewport_rect,
             display,
             extraction,
+            pending,
             hover_pick,
             ..
         } = view;
@@ -4137,6 +4140,7 @@ impl Panel for ViewportPanel {
                 camera,
                 framed,
                 zoom_extents,
+                *pending,
                 cx.actions,
             );
         }

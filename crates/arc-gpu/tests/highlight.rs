@@ -198,3 +198,20 @@ fn faces_that_a_look_lets_shine_through_keep_their_color_when_highlighted() {
     assert_eq!(plain.pixel(27, 34), hovered.pixel(27, 34), "the face");
     assert!(count(&hovered, HOVER) > 100, "the outline");
 }
+
+#[test]
+fn a_look_weakens_the_tint_and_keeps_the_outline() {
+    let (_, mut scene, mut renderer) = setup();
+    let (a, _) = populate(&mut scene);
+    let look = |tint| RenderSettings {
+        look: arc_gpu::Look {
+            tint,
+            ..arc_gpu::Look::DEFAULT
+        },
+        ..settings(ShadingMode::Shaded)
+    };
+    let half = draw(&mut renderer, &mut scene, &look(0.5), &[a], None);
+    let red = linear(half.pixel(31, 30).unwrap()[0]);
+    assert!((red - (1.0 - 0.35 * 0.5)).abs() < 0.01, "{red}");
+    assert_eq!(count(&half, SELECTION), SQUARE_OUTLINE);
+}
