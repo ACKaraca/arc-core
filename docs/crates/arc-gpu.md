@@ -328,6 +328,7 @@ the mode:
 | `smooth` | when off, the frame has one sample and no line smoothing | all |
 | `face_opacity` | below 1 faces are blended in item order without depth test or writes, so what lies behind shows through; sections draw no caps, and highlights tint edges instead of faces | `Shaded`, `ShadedWithEdges`, `ConsistentColors` |
 | `contour_px` | the width of the contours, 0 (none) to `MAX_CONTOUR_PX` (16) | all but `Wireframe` |
+| `light` | sun and sky, cast shadows, darker corners and fading with depth | see below |
 
 **Contours** are the lines where what is seen ends in front of something farther away or of nothing.
 They are found in the image: the visible depth is drawn once more with one sample per pixel, and a
@@ -336,6 +337,25 @@ between the two. Creases, coplanar neighbors and the line where a body stands on
 therefore no contours. The marked pixels are widened and drawn over faces and edges, under the lines
 of drawings, in `edge_color` (light in `HiddenLine` with `Ink::OnDark`). They need no data in the
 scene and are left out while the camera moves. A step smaller than 2·10⁻⁴ of the depth is not marked.
+
+**Light** (`Look::light`, part of CORE-GPU-015; the default `Light::DEFAULT` changes nothing). It applies
+to the faces of the modes with colored faces.
+
+- `sunlight` replaces the light of `Lighting` by a sun in the direction `toward` and a sky, each with a
+  strength from 0 to `MAX_LIGHT` (2). It has no effect on `ConsistentColors`, whose faces are unlit.
+- `shadows` (0 to 1) is how dark cast shadows are. They come from a depth image of the scene as the sun
+  sees it, at most 4096 pixels wide, that holds everything that casts: opaque faces of the model, also
+  outside the view. Ghosts, translucent faces, fills, masks and texts of drawings, images and what a
+  section takes away cast none. The image is kept until the scene, the sun, the section or the overrides
+  change, so a moving camera does not draw it again. Its pixel is the width of the scene across the light
+  divided by the image, so shadows are coarse in a scene that is very large.
+- `corners` darkens places that other faces enclose within `radius` model units. The depth of the view is
+  drawn once more with one sample per pixel and looked up around each pixel, so only what is seen
+  encloses. It is off while the camera moves and where faces shine through.
+- `fade` mixes the background into faces and edges between two depths, given as parts of the range from
+  the nearest to the farthest point of the scene. Lines of drawings and contours do not fade.
+
+Image-based lighting and materials of CORE-GPU-015 are not built.
 
 ### Identifier picking
 
@@ -544,7 +564,7 @@ The sixth part implements CORE-GPU-005, 016, 017, 019, 024 and 026, and the seve
 CORE-GPU-018 (CPU path only) and 021. Overrides, sections and manipulators are per-frame inputs
 (`FrameExtras::overrides`, `section` and `manipulator`, and `Viewport::set_overrides`,
 `set_section` and `set_manipulator`, each a dirty reason of the viewport); they are uploaded in
-the view uniform (960 bytes) and per-frame bind groups and write no scene buffer.
+the view uniform (1088 bytes) and per-frame bind groups and write no scene buffer.
 `Renderer::pick_with` takes the same extras, so picks follow what is drawn. CORE-GPU-020 is not
 part of these steps.
 
@@ -675,7 +695,7 @@ indirect is not implemented; every frame and pick uses the CPU path below.
   settings a frame is drawn with.
 - **Lowered effects.** While the camera moves, `apply` sets `sample_count` to 1, turns
   `silhouette_edges` off and multiplies `lod_budget_px` by `NAVIGATION_LOD_FACTOR` (4), so coarser
-  levels of detail are chosen; a budget of 0 stays 0 and keeps the finest level. Every other
+  levels of detail are chosen, and leaves contours and darker corners out; a budget of 0 stays 0 and keeps the finest level. Every other
   setting is unchanged, so overrides, sections and highlights look the same.
 - **Viewport.** A camera change after a viewport's first frame is navigation. The render thread
   draws each change at navigation quality. Once the camera has been still for the settle time it
@@ -717,7 +737,7 @@ indirect is not implemented; every frame and pick uses the CPU path below.
   fragment in pixels, projects it on the normal of the lines and draws a line where the fractional
   part of that quotient by the spacing is below the width over the spacing; no derivatives are
   used. A hatch without caps has no effect and is still validated. The hatch is part of the view
-  uniform (two `vec4` after the section box), so the uniform is 960 bytes.
+  uniform (two `vec4` after the section box), before the overrides.
 
 ### Manipulators (CORE-GPU-026)
 

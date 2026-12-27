@@ -44,9 +44,24 @@ struct View {
     // Category styles: per category a color (w = 1 replaces the instance color) and
     // (opacity, hidden, ghost, 0).
     styles: array<vec4<f32>, 32>,
+    // From positions relative to the translation origin to the shadow image.
+    shadow: mat4x4<f32>,
+    // xyz: toward the sun; w: the darkness of shadows, 0 without any.
+    sun: vec4<f32>,
+    // x: 1 for sun and sky light; y, z: the strengths of sun and sky; w: the size of a pixel of the
+    // shadow image in model units.
+    tone: vec4<f32>,
+    // The strength and radius of darker corners; z, w: the terms that turn a depth into a distance.
+    corners: vec4<f32>,
+    // The distances where fading starts and ends, and its strength.
+    fade: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
+// The scene as the sun sees it, and the depth of what the view shows.
+@group(0) @binding(1) var shadow_image: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var seen_depth: texture_depth_2d;
 
 // Set for the fragment stage of a pipeline whose items have a mirrored instance: the rasterizer does
 // not cull their back faces, so the fragments of back faces are discarded here instead.
@@ -258,7 +273,114 @@ fn soft(normal: vec3<f32>) -> f32 {
 
 // The headlight model with two-sided Lambert shading plus an ambient term, or the soft light;
 // shading modes set whether it is lit and the face opacity.
-fn shade(base: vec4<f32>, normal: vec3<f32>) -> vec4<f32> {
+fn shade(base: vec4<f32>, normal: vec3<f32>, relative: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
+    let plain = shade_plain(base, normal);
+    if (view.sun.w <= 0.0 && view.tone.x < 0.5 && view.corners.x <= 0.0) {
+        return plain;
+    }
+    // The side of the face that is seen.
+    let to_eye = select(view.light.xyz, normalize(-relative), view.draft.z > 0.5);
+    let n = select(normal, -normal, dot(normal, to_eye) < 0.0);
+    // Faces along the light go dark gradually, where the shadow image is too coarse for them.
+    let slant = dot(n, view.sun.xyz);
+    let facing = smoothstep(0.0, 0.1, slant);
+    var reached = 1.0;
+    if (view.sun.w > 0.0 && facing > 0.0) {
+        reached = sunlit(relative, n);
+    }
+    var rgb = plain.rgb;
+    if (view.tone.x > 0.5 && view.shading.x > 0.5) {
+        let sky = view.tone.z * (0.24 + 0.1 * n.z + 0.06 * max(dot(n, to_eye), 0.0));
+        let direct = view.tone.y * 0.8 * max(slant, 0.0) * mix(1.0, reached, view.sun.w);
+        rgb = base.rgb * (sky + direct);
+    } else {
+        rgb *= 1.0 - 0.55 * view.sun.w * (1.0 - facing * reached);
+    }
+    if (view.corners.x > 0.0) {
+        rgb *= 1.0 - view.corners.x * enclosed(relative, n, pixel);
+    }
+    return vec4<f32>(min(rgb, vec3<f32>(1.0)), plain.a);
+}
+
+// How much of the sun reaches a point of a face with the normal `n` toward the sun: 0 to 1.
+fn sunlit(relative: vec3<f32>, n: vec3<f32>) -> f32 {
+    // Moved off the face by more than a pixel of the image, so a face does not shade itself.
+    let start = relative + (1.5 * n + view.sun.xyz) * view.tone.w;
+    let at = view.shadow * vec4<f32>(start, 1.0);
+    let place = vec2<f32>(0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y);
+    let step = 1.0 / vec2<f32>(textureDimensions(shadow_image));
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let offset = vec2<f32>(f32(x), f32(y)) * step;
+            sum += textureSampleCompareLevel(shadow_image, shadow_sampler, place + offset, at.z);
+        }
+    }
+    return sum / 9.0;
+}
+
+// How much of the surroundings of a point of a face is taken by other faces: 0 to 1. Points of the
+// half sphere over the face are looked up in the depth of the image.
+fn enclosed(relative: vec3<f32>, n: vec3<f32>, pixel: vec2<f32>) -> f32 {
+    let radius = view.corners.y;
+    let size = vec2<f32>(textureDimensions(seen_depth));
+    let side = normalize(select(cross(n, vec3<f32>(0.0, 0.0, 1.0)), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.99));
+    let other = cross(n, side);
+    // Another turn per pixel in a pattern of its own, so that no rings show.
+    let turn = fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715)))) * 6.2831853;
+    var taken = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let part = (f32(i) + 0.5) / 16.0;
+        let angle = f32(i) * 2.3999632 + turn;
+        let flat = sqrt(part);
+        let way = flat * (cos(angle) * side + sin(angle) * other) + sqrt(1.0 - part) * n;
+        let reach = mix(0.15, 1.0, fract(f32(i) * 0.618034 + 0.3));
+        let point = relative + (0.03 * n + reach * way) * radius;
+        let clip = view.view_proj * vec4<f32>(point, 1.0);
+        if (clip.w <= 0.0) {
+            continue;
+        }
+        let place = clip.xy / clip.w;
+        let at = vec2<f32>(0.5 + 0.5 * place.x, 0.5 - 0.5 * place.y) * size;
+        if (any(at < vec2<f32>(0.0)) || any(at >= size)) {
+            continue;
+        }
+        let depth = textureLoad(seen_depth, vec2<i32>(at), 0);
+        if (depth <= 0.0) {
+            continue;
+        }
+        let behind = distance_along(point) - depth_distance(depth);
+        // What is far in front does not enclose the point.
+        if (behind > 0.02 * radius) {
+            taken += 1.0 - smoothstep(0.5 * radius, 2.0 * radius, behind);
+        }
+    }
+    return taken / 16.0;
+}
+
+fn distance_along(relative: vec3<f32>) -> f32 {
+    return -dot(relative, view.light.xyz);
+}
+
+fn depth_distance(depth: f32) -> f32 {
+    return select(
+        (view.corners.w - depth) / view.corners.z,
+        view.corners.w / (depth + view.corners.z),
+        view.draft.z > 0.5,
+    );
+}
+
+// Fading toward the background with the distance.
+fn faded_by_depth(color: vec3<f32>, relative: vec3<f32>) -> vec3<f32> {
+    if (view.fade.z <= 0.0) {
+        return color;
+    }
+    let along = (distance_along(relative) - view.fade.x) / max(view.fade.y - view.fade.x, 1e-6);
+    return mix(color, view.background.rgb, clamp(along, 0.0, 1.0) * view.fade.z);
+}
+
+// The light of the shading mode.
+fn shade_plain(base: vec4<f32>, normal: vec3<f32>) -> vec4<f32> {
     if (view.shading.x > 1.5) {
         return vec4<f32>(min(base.rgb * soft(normal), vec3<f32>(1.0)), base.a * view.shading.y);
     }
@@ -318,9 +440,9 @@ fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
         if (smooth_length > 1e-12) {
             normal = in.normal / smooth_length;
         }
-        result = shade(in.color, normal);
+        result = shade(in.color, normal, in.relative, in.clip.xy);
     }
-    return vec4<f32>(result.rgb, result.a * in.fade);
+    return vec4<f32>(faded_by_depth(result.rgb, in.relative), result.a * in.fade);
 }
 
 // A mirrored instance (negative determinant) winds its triangles the other way, so a face is
@@ -363,7 +485,7 @@ fn fs_edge(in: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     let color = select(in.color, view.edge_color, view.shading.z > 0.5);
-    return vec4<f32>(color.rgb, color.a * in.fade);
+    return vec4<f32>(faded_by_depth(color.rgb, in.relative), color.a * in.fade);
 }
 
 // A silhouette edge: the two faces of the edge face opposite ways as seen from the eye, which
@@ -378,7 +500,7 @@ fn fs_silhouette(in: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     let color = select(in.color, view.edge_color, view.shading.z > 0.5);
-    return vec4<f32>(color.rgb, color.a * in.fade);
+    return vec4<f32>(faded_by_depth(color.rgb, in.relative), color.a * in.fade);
 }
 
 @fragment
@@ -404,6 +526,15 @@ fn fs_mask(in: VertexOut) -> @location(0) u32 {
         discard;
     }
     return view.codes.x;
+}
+
+// The faces that cast shadows and enclose corners: opaque ones of the model.
+@fragment
+fn fs_cast(in: VertexOut) {
+    let drawn = PAINT_BACKGROUND | PAINT_PAPER | DRAFT_FILL | DRAFT_TEXT;
+    if (clipped(in.relative) || in.fade < 1.0 || in.color.a < 1.0 || (in.misc.y & drawn) != 0u) {
+        discard;
+    }
 }
 
 @fragment

@@ -43,7 +43,7 @@ use arc_base::math::{Point3, Vector3};
 use arc_base::{Color, Error, ObjectId, Result};
 
 use crate::error::codes;
-use crate::scene::{ItemEntry, Scene};
+use crate::scene::{ItemEntry, ItemGpu, Scene};
 
 /// The number of categories an instance can carry.
 pub const CATEGORIES: usize = 16;
@@ -327,6 +327,26 @@ impl Resolved {
         scene: &'a Scene,
         picking: bool,
     ) -> Vec<(Option<GpuStyle>, Vec<&'a ItemEntry>)> {
+        self.grouped(scene, picking, |item| item.visible)
+    }
+
+    /// The mesh items that cast shadows, grouped by object style, also those outside the view.
+    /// Ghosts and images cast none.
+    pub(crate) fn casters<'a>(
+        &self,
+        scene: &'a Scene,
+    ) -> Vec<(Option<GpuStyle>, Vec<&'a ItemEntry>)> {
+        self.grouped(scene, true, |item| {
+            matches!(item.gpu, ItemGpu::Mesh { .. }) && item.image.is_none()
+        })
+    }
+
+    fn grouped<'a>(
+        &self,
+        scene: &'a Scene,
+        picking: bool,
+        keep: impl Fn(&ItemEntry) -> bool,
+    ) -> Vec<(Option<GpuStyle>, Vec<&'a ItemEntry>)> {
         let mut groups: BTreeMap<Option<usize>, Vec<&'a ItemEntry>> = BTreeMap::new();
         let mut distinct: Vec<OverrideStyle> = Vec::new();
         for (object, item) in scene.items_with_object() {
@@ -335,7 +355,7 @@ impl Resolved {
             } else {
                 self.visible(object)
             };
-            if !ok || !item.visible {
+            if !ok || !keep(item) {
                 continue;
             }
             let key = self.style_of(object).map(|style| {
