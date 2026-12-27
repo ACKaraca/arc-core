@@ -1,6 +1,6 @@
 [package]
 name = "arc-io-dwg"
-description = "Bounded DWG reader over a byte-level wrapper, mapped to the neutral drawing model of arc-io-dxf."
+description = "Bounded DWG reader and writer over a byte-level wrapper, mapped to the neutral drawing model of arc-io-dxf."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

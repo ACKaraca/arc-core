@@ -3,8 +3,10 @@
 use std::io::{Cursor, ErrorKind};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use acadrust::{CadDocument, DwgReadOptions, DwgReader, DxfError};
+use acadrust::types::DxfVersion;
+use acadrust::{CadDocument, DwgReadOptions, DwgReader, DwgWriter, DxfError, DxfReader};
 use arc_base::{Error, Limits, Result};
+use arc_io_dxf::Version;
 
 use crate::error::codes;
 
@@ -33,6 +35,18 @@ pub(crate) fn read<T>(
             .read()
             .map_err(|error| library_error(&error, signature))?;
         map(&document)
+    })
+}
+
+/// The DWG file of `version` for the DXF text `text`, inside the isolation boundary.
+pub(crate) fn write(text: Vec<u8>, version: Version) -> Result<Vec<u8>> {
+    let version = DxfVersion::from_version_string(version.code());
+    isolate(|| {
+        let failed = |_: DxfError| Error::new(codes::LIBRARY_FAILED);
+        let reader = DxfReader::from_reader(Cursor::new(text)).map_err(failed)?;
+        let mut document = reader.read().map_err(failed)?;
+        document.version = version;
+        DwgWriter::write_to_vec(&document).map_err(failed)
     })
 }
 
