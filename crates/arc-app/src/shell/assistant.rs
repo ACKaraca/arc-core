@@ -1,19 +1,22 @@
 //! The connection of an assistant or another program to the open document: the panel that allows
 //! it and takes it away again, and the card that asks before a client changes a document.
 
+use std::collections::BTreeMap;
+
 use arc_base::error::Value;
 use arc_command::Permission;
 use arc_ui::controls;
 use arc_ui::egui::{self, Ui};
 use arc_ui::theme::tokens;
-use arc_ui::{Localize, Message, fonts, resolve};
+use arc_ui::{Localize, Message, SecretAction, SecretField, fonts, resolve};
 
 use super::{Action, Panel, PanelContext, prompts};
 use crate::application::Application;
 use crate::automation::{
     ASSISTANT, Answer, AutomationRequest, AutomationView, ChatView, ClientInfo, Endpoint, Question,
-    UNASKED_RUN, assist::Turn,
+    Trial, UNASKED_RUN, assist::Turn,
 };
+use crate::secrets::Secret;
 
 const UNAVAILABLE: Message = Message {
     message_id: "app-assistant-unavailable",
@@ -103,6 +106,21 @@ const START_HINT: Message = Message {
 const SCOPE: Message = Message {
     message_id: "app-assistant-scope",
 };
+const TALK: Message = Message {
+    message_id: "app-assistant-talk",
+};
+const NOT_SENT: Message = Message {
+    message_id: "app-assistant-not-sent",
+};
+const ALLOW_DOCUMENT: Message = Message {
+    message_id: "app-assistant-allow-document",
+};
+const TRYING: Message = Message {
+    message_id: "app-assistant-trying",
+};
+const WORKS: Message = Message {
+    message_id: "app-assistant-works",
+};
 const MESSAGE: Message = Message {
     message_id: "app-assistant-message",
 };
@@ -163,7 +181,7 @@ fn permission(permission: Permission) -> Message {
 /// The panel of the assistant (CORE-APP-020, CORE-APP-023): the conversation with the user's own
 /// model, and the programs that may work on the open document, which it allows and takes the
 /// grant away from.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct AssistantPanel {
     /// The other programs are shown instead of the conversation.
     external: bool,
@@ -171,6 +189,8 @@ pub struct AssistantPanel {
     settings: Option<(String, String)>,
     /// The typed address and model were saved; the form closes when they are in effect.
     saved: bool,
+    /// The key being typed for a provider.
+    key: SecretField,
     /// The message being typed.
     message: String,
     /// How many turns the last frame showed.
@@ -199,7 +219,9 @@ impl Panel for AssistantPanel {
             return;
         }
         let chat = &view.chat;
+        // A provider needs its key next, so the form stays until the user goes on.
         if self.saved
+            && !chat.hosted
             && let Some((address, model)) = &self.settings
             && address.trim() == chat.address
             && model.trim() == chat.model
@@ -211,7 +233,7 @@ impl Panel for AssistantPanel {
             self.settings = Some((chat.address.clone(), chat.model.clone()));
         }
         if self.settings.is_some() {
-            self.show_settings(ui, l, cx.actions);
+            self.show_settings(ui, chat, l, cx.actions);
         } else {
             self.show_chat(ui, chat, cx.tab.is_some(), l, cx.actions);
         }
@@ -219,7 +241,13 @@ impl Panel for AssistantPanel {
 }
 
 impl AssistantPanel {
-    fn show_settings(&mut self, ui: &mut Ui, l: &dyn Localize, actions: &mut Vec<Action>) {
+    fn show_settings(
+        &mut self,
+        ui: &mut Ui,
+        chat: &ChatView,
+        l: &dyn Localize,
+        actions: &mut Vec<Action>,
+    ) {
         let Some((address, model)) = &mut self.settings else {
             return;
         };
@@ -250,6 +278,43 @@ impl AssistantPanel {
                 model: model.trim().to_owned(),
             }));
             self.saved = true;
+        }
+        let set = address.trim() == chat.address && model.trim() == chat.model;
+        if set && problem.is_none() && chat.hosted {
+            self.show_key(ui, chat, l, actions);
+        }
+    }
+
+    /// The key of the provider, and the way on to the conversation.
+    fn show_key(
+        &mut self,
+        ui: &mut Ui,
+        chat: &ChatView,
+        l: &dyn Localize,
+        actions: &mut Vec<Action>,
+    ) {
+        ui.add_space(tokens(ui).metrics.margin);
+        let action = self.key.show(ui, chat.key.as_deref(), chat.keeps_keys, l);
+        if let Some(action) = action {
+            actions.push(Action::Automation(match action {
+                SecretAction::Save(key) => AutomationRequest::SetKey(Secret::new(key)),
+                SecretAction::Test => AutomationRequest::TryModel,
+                SecretAction::Remove => AutomationRequest::RemoveKey,
+            }));
+        }
+        match &chat.trial {
+            Some(Trial::Running) => drop(ui.weak(TRYING.text(l))),
+            Some(Trial::Works) => drop(ui.label(WORKS.text(l))),
+            Some(Trial::Failed {
+                message_id,
+                arguments,
+            }) => show_problem(ui, message_id, arguments, l),
+            None => {}
+        }
+        ui.add_space(tokens(ui).metrics.spacing);
+        if ui.button(TALK.text(l)).clicked() {
+            self.settings = None;
+            self.saved = false;
         }
     }
 
@@ -301,7 +366,8 @@ impl AssistantPanel {
         let label = MESSAGE.text(l);
         let id = ui.make_persistent_id("arc-app-assistant-text");
         // Enter sends; Shift+Enter starts a new line.
-        let ready = document && !chat.busy && !self.message.trim().is_empty();
+        let open = !chat.hosted || chat.allowed;
+        let ready = document && open && !chat.busy && !self.message.trim().is_empty();
         let enter = ready
             && ui.memory(|memory| memory.has_focus(id))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -316,9 +382,15 @@ impl AssistantPanel {
             egui::WidgetInfo::labeled(egui::accesskit::Role::MultilineTextInput, document, &label)
         });
         let to = [("address", Value::from(chat.address.as_str()))];
-        ui.add(
-            egui::Label::new(egui::RichText::new(resolve(l, SCOPE.message_id, &to)).weak()).wrap(),
-        );
+        if document && !open {
+            ui.add(egui::Label::new(resolve(l, NOT_SENT.message_id, &to)).wrap());
+            if ui.button(ALLOW_DOCUMENT.text(l)).clicked() {
+                actions.push(Action::Automation(AutomationRequest::AllowDocument));
+            }
+        } else {
+            let text = egui::RichText::new(resolve(l, SCOPE.message_id, &to)).weak();
+            ui.add(egui::Label::new(text).wrap());
+        }
         let send = ui
             .horizontal_wrapped(|ui| {
                 let mut send = false;
@@ -363,13 +435,20 @@ fn show_turn(ui: &mut Ui, turn: &Turn, l: &dyn Localize) {
         Turn::Failed {
             message_id,
             arguments,
-        } => {
-            let arguments: Vec<_> = arguments.iter().map(|(k, v)| (*k, v.clone())).collect();
-            let text = resolve(l, message_id, &arguments);
-            let color = tokens(ui).colors.error;
-            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
-        }
+        } => show_problem(ui, message_id, arguments, l),
     }
+}
+
+fn show_problem(
+    ui: &mut Ui,
+    message_id: &str,
+    arguments: &BTreeMap<&'static str, Value>,
+    l: &dyn Localize,
+) {
+    let arguments: Vec<_> = arguments.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let text = resolve(l, message_id, &arguments);
+    let color = tokens(ui).colors.error;
+    ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
 }
 
 /// The programs that may work on the open document.

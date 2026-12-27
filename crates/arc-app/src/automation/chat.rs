@@ -25,6 +25,32 @@ pub struct ChatView {
     pub turns: Arc<Vec<Turn>>,
     /// Whether the model works on an answer.
     pub busy: bool,
+    /// The address is a provider's, so messages leave this computer.
+    pub hosted: bool,
+    /// The user allowed sending from the active document to the address.
+    pub allowed: bool,
+    /// The end of the key kept for the address, when there is one.
+    pub key: Option<String>,
+    /// Keys last beyond this session.
+    pub keeps_keys: bool,
+    /// The last try of the address, the model and the key.
+    pub trial: Option<Trial>,
+}
+
+/// How a try of the model went.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Trial {
+    /// The model has not answered yet.
+    Running,
+    /// The model answered.
+    Works,
+    /// The model did not answer.
+    Failed {
+        /// The message of the error.
+        message_id: &'static str,
+        /// The arguments of the message.
+        arguments: BTreeMap<&'static str, arc_base::error::Value>,
+    },
 }
 
 struct Running {
@@ -41,11 +67,12 @@ struct State {
     number: u64,
 }
 
-/// The conversation.
+/// The conversation, and the last try of its model. Each try has a cell of its own, so the end of
+/// an earlier one changes nothing.
 #[derive(Default)]
-pub(super) struct Chat(Arc<Mutex<State>>);
+pub(super) struct Chat(Arc<Mutex<State>>, Arc<Mutex<Option<Trial>>>);
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -65,6 +92,36 @@ impl Chat {
 
     pub(super) fn is_busy(&self) -> bool {
         lock(&self.0).running.is_some()
+    }
+
+    pub(super) fn trial(&self) -> Option<Trial> {
+        lock(&self.1).clone()
+    }
+
+    pub(super) fn forget_trial(&mut self) {
+        self.1 = Arc::default();
+    }
+
+    /// Asks `model` for a word of an answer. Nothing of a document is sent.
+    pub(super) fn try_out(&mut self, model: impl Model + 'static) -> Result<()> {
+        let trial = Arc::new(Mutex::new(Some(Trial::Running)));
+        let shared = Arc::clone(&trial);
+        let body = serde_json::json!({"messages": [{"role": "user", "content": "Answer: ok"}]});
+        let started = thread::Builder::new()
+            .name("arc-assistant-trial".into())
+            .spawn(move || {
+                let ended = match model.complete(&body, &Cancel::new()) {
+                    Ok(_) => Trial::Works,
+                    Err(error) => Trial::Failed {
+                        message_id: error.message_id(),
+                        arguments: error.arguments().clone(),
+                    },
+                };
+                *lock(&shared) = Some(ended);
+            });
+        started.map_err(|e| Error::new(codes::AUTOMATION_FAILED).with_source(e))?;
+        self.1 = trial;
+        Ok(())
     }
 
     /// Sends `text` to `model`, which works on `document` until it has answered. Does nothing

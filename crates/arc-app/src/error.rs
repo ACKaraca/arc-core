@@ -215,7 +215,7 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "app-automation-client-invalid",
     };
-    /// The address of the assistant's model is not one of this computer.
+    /// The address of the assistant's model is neither encrypted nor one of this computer.
     pub const ASSISTANT_ADDRESS_REFUSED: ErrorCode = ErrorCode {
         code: "app.assistant.address_refused",
         category: Category::InvalidInput,
@@ -226,6 +226,12 @@ pub mod codes {
         code: "app.assistant.model_missing",
         category: Category::InvalidInput,
         message_id: "app-assistant-model-missing",
+    };
+    /// The document's content may not be sent to the assistant's provider.
+    pub const ASSISTANT_NOT_ALLOWED: ErrorCode = ErrorCode {
+        code: "app.assistant.not_allowed",
+        category: Category::PermissionDenied,
+        message_id: "app-assistant-not-allowed",
     };
     /// The assistant's model cannot be reached, or did not answer in time.
     pub const ASSISTANT_UNREACHABLE: ErrorCode = ErrorCode {
@@ -404,6 +410,7 @@ pub mod codes {
         AUTOMATION_CLIENT_INVALID,
         ASSISTANT_ADDRESS_REFUSED,
         ASSISTANT_MODEL_MISSING,
+        ASSISTANT_NOT_ALLOWED,
         ASSISTANT_UNREACHABLE,
         ASSISTANT_REFUSED,
         ASSISTANT_ANSWER_INVALID,

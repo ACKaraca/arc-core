@@ -436,12 +436,25 @@ standard error. Windows uses the data directory.
   name and carries it to the address.
 - Limits: 24 requests for one message, 16 tool calls of one answer, 32 KiB of one tool result and
   512 KiB of the conversation; above that the oldest tool results are left out.
-- `automation::Endpoint` is the `Model` behind an address: `http` to a loopback address of this
-  computer only, without a key, one answer in one piece within 10 minutes. Hosted providers and
-  their keys need an encrypted connection and are not available yet.
+- `automation::Endpoint` is the `Model` behind an address, with one answer in one piece within 10
+  minutes. An `http` address is one of this computer (loopback only) and never gets a key. Any
+  other address is a provider's: `https` with certificates checked by the operating system, through
+  the proxy of the environment (`HTTPS_PROXY`) when there is one, with the user's key as a bearer
+  token. Redirections are not followed. Provider addresses need the feature `window`.
 - The user settings `assistant.address` and `assistant.model` name it. Nothing is set by default,
   and nothing is sent before the user sends a message; the panel names the address beside the
   message.
+- The key is kept in `Secrets` for exactly the address it was given for. The panel shows its last
+  four characters, and its Test sends a fixed sentence without anything of a document. A key that a
+  provider repeats in its refusal is taken out of the message.
+- A provider gets nothing of a document before the user allows it for that document and that
+  address (`Automation::allow`); the panel says what is sent, and `Automation::send` refuses
+  otherwise. The permission is not stored: it ends when the document is closed. A conversation
+  starts anew when the address is another one, so a provider never gets what another model was
+  told.
+- Before tool results go to a provider, e-mail addresses, telephone numbers and the folders of
+  absolute paths are taken out. Names of people are not recognized. The assistance log, coordinates
+  relative to a local origin and pictures with an approval of their own are not available yet.
 - `Automation::send` runs a message on a thread of its own, with the permissions `read` and `edit`,
   on the document that is active when it is sent, also when another tab is chosen meanwhile. The
   changes wait for their answer in `approvals`, like those of the socket's clients. Stopping,
@@ -547,9 +560,10 @@ The codes `arc-app` owns; messages are in `locales/en-US/arc-app.ftl`.
 | `app.managed.untrusted` | `permission_denied` | On Unix, the system settings file or its folder is not owned by uid 0, is not a regular file, or is writable by group or other users; the application does not start |
 | `app.automation.failed` | `failed_operation` | The automation socket's serving thread cannot be started, or it ends with an error (recorded as the failure) |
 | `app.automation.client_invalid` | `invalid_input` | A client label is empty, longer than 64 bytes or contains control characters |
-| `app.assistant.address_refused` | `invalid_input` | The address of the model is not an `http` address of this computer |
+| `app.assistant.address_refused` | `invalid_input` | The address of the model is neither an `https` address nor an `http` address of this computer |
 | `app.assistant.model_missing` | `invalid_input` | The name of the model is empty |
-| `app.assistant.unreachable` | `io` | The address of the model does not accept a connection, or the answer broke off or took over 10 minutes |
+| `app.assistant.not_allowed` | `permission_denied` | The address is a provider's, and the user did not allow the document to be sent to it |
+| `app.assistant.unreachable` | `io` | The address of the model does not accept a connection or has no trusted certificate, or the answer broke off or took over 10 minutes |
 | `app.assistant.refused` | `failed_operation` | The endpoint answered with another status than 200 (`status`, and its `reason`) |
 | `app.assistant.answer_invalid` | `corrupt_data` | The answer of the assistant's model is not a chat completion, or holds neither text nor a tool call |
 | `app.assistant.too_many_steps` | `limit_exceeded` | The assistant's model asked for tools in 24 requests for one message |
@@ -602,7 +616,7 @@ the recent-files list as arguments (`AppConfig`), and answers no user decision i
 passes the answers. Fallible functions return `arc_base::Error` with the codes in the
 [table above](#error-codes) or those of the crates below.
 
-### Secrets (CORE-APP-023, in part, feature `window`)
+### Secrets (CORE-APP-023, in part)
 
 - `secrets::Secrets` keeps a product's secrets, such as a model provider's API key, each bound to
   the address it was given for (surrounding space and trailing slashes aside): in the Credential
@@ -611,8 +625,8 @@ passes the answers. Fallible functions return `arc_base::Error` with the codes i
 - A `Secret` prints as `Secret(..)`. Nothing here writes to settings, documents or logs, no
   command reads a secret, and store errors are reported without the store's own message, which
   can carry the secret.
-- `arc_ui::SecretField` is the field for it. Which secret a product uses, the test request and
-  an environment variable as an alternative are the product's.
+- `arc_ui::SecretField` is the field for it. The assistant panel uses both for the key of the model's
+  provider; which other secrets a product uses is the product's.
 
 ### Product registration (CORE-APP-001)
 

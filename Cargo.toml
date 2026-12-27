@@ -139,6 +139,8 @@ windows-sys = { version = "0.61.2", default-features = false, features = ["Win32
 # The operating system's credential store for arc-app (feature `window`).
 keyring-core = "1"
 windows-native-keyring-store = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+ureq = { version = "3.6.1", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

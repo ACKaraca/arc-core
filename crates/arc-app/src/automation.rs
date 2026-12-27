@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
 use arc_base::{Error, Result};
@@ -39,13 +39,15 @@ mod approvals;
 pub mod assist;
 mod chat;
 mod endpoint;
+mod redact;
 
 pub use approvals::{Answer, Approvals, Question, UNASKED_RUN};
-pub use chat::ChatView;
+pub use chat::{ChatView, Trial};
 pub use endpoint::Endpoint;
 
 use crate::codes;
 use crate::product::ProductBuilder;
+use crate::secrets::{Secret, Secrets};
 use crate::settings::{Scope, Setting, SettingType, SettingValue, SettingsStore};
 use crate::settings_file;
 
@@ -368,6 +370,15 @@ pub enum AutomationRequest {
         /// The name of the model.
         model: String,
     },
+    /// Keep this key for the address of the model.
+    SetKey(Secret),
+    /// Forget the key of the address.
+    RemoveKey,
+    /// Ask the model for a word, to see whether the address, the name and the key are right.
+    TryModel,
+    /// Let messages about the active document go to the provider at the address, until the
+    /// document is closed.
+    AllowDocument,
     /// Send this message to the model.
     Send(String),
     /// Stop the model.
@@ -473,6 +484,13 @@ pub struct Automation {
     documents: Arc<LiveDocuments>,
     approvals: Arc<Approvals>,
     chat: chat::Chat,
+    /// The address the conversation is with.
+    talking_to: String,
+    /// The documents whose content may be sent, each to one provider's address.
+    allowed: Vec<(Weak<Document>, String)>,
+    secrets: Option<Secrets>,
+    /// The end of the key of an address, read once from the store.
+    key_end: Option<(String, Option<String>)>,
 }
 
 impl std::fmt::Debug for Automation {
@@ -488,6 +506,13 @@ impl Automation {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same switch, which keeps the keys of model providers in `secrets`.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Secrets) -> Self {
+        self.secrets = Some(secrets);
+        self
     }
 
     /// Whether the socket listens: started, and not ended by an error of its serving thread.
@@ -550,7 +575,7 @@ impl Automation {
     /// Carries out `request` of the window on the settings of `store`, which are saved to `file`.
     ///
     /// # Errors
-    /// As [`grant`](Self::grant) and [`revoke`](Self::revoke).
+    /// As [`grant`](Self::grant), [`revoke`](Self::revoke), [`Secrets`] and [`Endpoint::new`].
     pub fn carry_out(
         &mut self,
         store: &mut SettingsStore,
@@ -579,10 +604,21 @@ impl Automation {
                     let value = SettingValue::Text(value.trim().to_owned());
                     crate::settings_editor::set(store, Scope::User, key, value, file)?;
                 }
+                self.chat.forget_trial();
                 Ok(())
             }
-            // The window sends it, with the document it shows: see `send`.
-            AutomationRequest::Send(_) => Ok(()),
+            AutomationRequest::SetKey(key) => self.change_key(store, |secrets, address| {
+                secrets.set(address, key.clone()).map(drop)
+            }),
+            AutomationRequest::RemoveKey => {
+                self.change_key(store, |secrets, address| secrets.remove(address))
+            }
+            AutomationRequest::TryModel => {
+                let model = self.endpoint(store)?;
+                self.chat.try_out(model)
+            }
+            // The window carries them out with the document it shows: see `send` and `allow`.
+            AutomationRequest::Send(_) | AutomationRequest::AllowDocument => Ok(()),
             AutomationRequest::StopModel => {
                 self.chat.stop();
                 Ok(())
@@ -594,22 +630,75 @@ impl Automation {
         }
     }
 
+    fn change_key(
+        &mut self,
+        store: &SettingsStore,
+        change: impl FnOnce(&mut Secrets, &str) -> Result<()>,
+    ) -> Result<()> {
+        self.key_end = None;
+        self.chat.forget_trial();
+        match &mut self.secrets {
+            Some(secrets) => change(secrets, &text_of(store, ADDRESS)),
+            None => Ok(()),
+        }
+    }
+
+    /// The model of the settings, with the key kept for its address.
+    fn endpoint(&self, store: &SettingsStore) -> Result<Endpoint> {
+        let address = text_of(store, ADDRESS);
+        let endpoint = Endpoint::new(&address, &text_of(store, MODEL))?;
+        let key = match &self.secrets {
+            Some(secrets) if endpoint.is_hosted() => secrets.get(&address)?,
+            _ => None,
+        };
+        Ok(endpoint.with_key(key))
+    }
+
+    /// Lets messages about `document` go to the provider's address in `store`, until the document
+    /// is closed.
+    pub fn allow(&mut self, store: &SettingsStore, document: &Arc<Document>) {
+        self.allowed.retain(|(d, _)| d.strong_count() > 0);
+        let address = text_of(store, ADDRESS);
+        self.allowed.push((Arc::downgrade(document), address));
+    }
+
+    fn is_allowed(&self, address: &str, document: &Arc<Document>) -> bool {
+        self.allowed
+            .iter()
+            .any(|(d, a)| a == address && std::ptr::eq(d.as_ptr(), Arc::as_ptr(document)))
+    }
+
     /// Sends `text` to the model of the settings in `store`, which reads `document` and proposes
     /// changes of it with the commands of `product`; every change waits for an answer in
     /// [`approvals`](Self::approvals). `messages` holds the texts of the commands' labels and
-    /// descriptions, which the model searches. Does nothing while the model still works.
+    /// descriptions, which the model searches. Does nothing while the model still works. A
+    /// conversation starts anew when the address is another one than before.
     ///
     /// # Errors
-    /// As [`Endpoint::new`], and `app.automation.failed` when the thread cannot start.
+    /// As [`Endpoint::new`] and [`Secrets::get`], `app.assistant.not_allowed` when the address is
+    /// a provider's and the user did not [`allow`](Self::allow) the document, and
+    /// `app.automation.failed` when the thread cannot start.
     pub fn send(
-        &self,
+        &mut self,
         text: &str,
         store: &SettingsStore,
         document: &Arc<Document>,
         product: &headless::Product,
         messages: BTreeMap<String, String>,
     ) -> Result<()> {
-        let model = Endpoint::new(&text_of(store, ADDRESS), &text_of(store, MODEL))?;
+        if self.chat.is_busy() {
+            return Ok(());
+        }
+        let model = self.endpoint(store)?;
+        let address = text_of(store, ADDRESS);
+        if model.is_hosted() && !self.is_allowed(&address, document) {
+            return Err(Error::new(codes::ASSISTANT_NOT_ALLOWED));
+        }
+        // What another model was told, about whichever document, is not passed on to this one.
+        if self.talking_to != address {
+            self.chat.clear();
+            self.talking_to = address;
+        }
         self.chat.send(
             text.to_owned(),
             model,
@@ -620,14 +709,27 @@ impl Automation {
         )
     }
 
-    /// The conversation, with the model of the settings in `store`.
-    #[must_use]
-    pub fn chat(&self, store: &SettingsStore) -> ChatView {
+    /// The conversation, with the model of the settings in `store`, and what may be sent to it
+    /// about `document`.
+    pub fn chat(&mut self, store: &SettingsStore, document: Option<&Arc<Document>>) -> ChatView {
+        let address = text_of(store, ADDRESS);
+        let hosted = address.starts_with("https://");
+        if self.key_end.as_ref().is_none_or(|(a, _)| *a != address) {
+            let secrets = self.secrets.as_ref().filter(|_| hosted);
+            // A store that cannot be read shows no key; sending says why.
+            let key = secrets.and_then(|s| s.get(&address).ok().flatten());
+            self.key_end = Some((address.clone(), key.map(|k| k.ending().to_owned())));
+        }
         ChatView {
-            address: text_of(store, ADDRESS),
             model: text_of(store, MODEL),
             turns: self.chat.turns(),
             busy: self.chat.is_busy(),
+            hosted,
+            allowed: document.is_some_and(|d| self.is_allowed(&address, d)),
+            key: self.key_end.as_ref().and_then(|(_, end)| end.clone()),
+            keeps_keys: self.secrets.as_ref().is_some_and(Secrets::persists),
+            trial: self.chat.trial(),
+            address,
         }
     }
 
@@ -1605,5 +1707,83 @@ mod tests {
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].label, "tool");
         automation.stop();
+    }
+
+    /// A provider that cannot be reached, so nothing leaves the computer: port 1 of it.
+    #[test]
+    fn a_provider_gets_a_document_only_when_allowed_and_nothing_of_an_earlier_conversation() {
+        const HOSTED: &str = "https://127.0.0.1:1/v1";
+        let mut registry = SettingsRegistry::builtin();
+        for key in [ADDRESS, MODEL] {
+            registry
+                .register(Setting {
+                    key,
+                    ty: SettingType::Text,
+                    default: SettingValue::Text(String::new()),
+                    scope: Scope::User,
+                    message_id: "test",
+                })
+                .unwrap();
+        }
+        let mut store = SettingsStore::new(registry);
+        let types = Arc::new(arc_shell_sample::types().unwrap());
+        let document = || Arc::new(Document::new(Arc::clone(&types), Arc::default()).unwrap());
+        let (one, two) = (document(), document());
+        let product = product();
+        let mut automation = Automation::new().with_secrets(Secrets::with_store("test", None));
+        let set = |automation: &mut Automation, store: &mut SettingsStore, address: &str| {
+            let request = AutomationRequest::SetModel {
+                address: address.into(),
+                model: "m".into(),
+            };
+            automation.carry_out(store, None, &request).unwrap();
+        };
+        let ended = |automation: &Automation| {
+            while automation.chat.is_busy() {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+
+        set(&mut automation, &mut store, "http://127.0.0.1:1/v1");
+        automation
+            .send("first", &store, &one, &product, BTreeMap::new())
+            .unwrap();
+        ended(&automation);
+        assert_eq!(automation.chat(&store, Some(&one)).turns.len(), 2);
+
+        set(&mut automation, &mut store, HOSTED);
+        let send = |automation: &mut Automation, document| {
+            let sent = automation.send("second", &store, document, &product, BTreeMap::new());
+            ended(automation);
+            sent.map_err(|e| e.code())
+        };
+        let refused = Err("app.assistant.not_allowed");
+        assert_eq!(send(&mut automation, &one), refused);
+        automation.allow(&store, &one);
+        assert_eq!(send(&mut automation, &two), refused);
+        assert_eq!(send(&mut automation, &one), Ok(()));
+        let key = AutomationRequest::SetKey(Secret::new("s3cr3t-value"));
+        automation.carry_out(&mut store, None, &key).unwrap();
+        let view = automation.chat(&store, Some(&one));
+        assert!(view.hosted && view.allowed && !view.keeps_keys);
+        assert_eq!(view.key.as_deref(), Some("alue"));
+        assert_eq!(
+            view.turns.first(),
+            Some(&assist::Turn::User("second".into()))
+        );
+        assert!(!automation.chat(&store, Some(&two)).allowed);
+
+        // Neither the key nor the consent goes to another address.
+        set(&mut automation, &mut store, "https://127.0.0.1:2/v1");
+        let view = automation.chat(&store, Some(&one));
+        assert_eq!((view.key, view.allowed), (None, false));
+        automation
+            .carry_out(&mut store, None, &AutomationRequest::TryModel)
+            .unwrap();
+        while automation.chat(&store, None).trial == Some(Trial::Running) {
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let trial = automation.chat(&store, None).trial;
+        assert!(matches!(trial, Some(Trial::Failed { .. })));
     }
 }

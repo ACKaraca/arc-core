@@ -31,6 +31,7 @@ use crate::application::{Application, Closed, Tab, TabId};
 use crate::automation::{self, Automation, AutomationRequest, AutomationView};
 use crate::codes;
 use crate::locale::Localizer;
+use crate::secrets::Secrets;
 use crate::settings::SettingValue;
 use crate::single_instance::SingleInstance;
 
@@ -121,6 +122,8 @@ pub fn run(startup: Startup) -> Result<()> {
     let mut localizer = startup.localizer;
     prefs::apply_language(&app, &mut localizer, &startup.os_locales);
     let setup = mcp_setup(&app);
+    let secrets = Secrets::new(&app.product().headless().name);
+    let automation = Automation::new().with_secrets(secrets);
     let mut handler = Handler {
         app,
         shell,
@@ -138,7 +141,7 @@ pub fn run(startup: Startup) -> Result<()> {
         failure: None,
         started: Instant::now(),
         instance: startup.instance,
-        automation: Automation::new(),
+        automation,
         automation_dir: startup.automation_dir,
         automation_applied: None,
         automation_revision: None,
@@ -752,6 +755,13 @@ impl Handler {
             let file = self.shell.files.as_ref().map(|f| f.settings.clone());
             let result = if let AutomationRequest::Send(text) = request {
                 self.send_message(text)
+            } else if *request == AutomationRequest::AllowDocument {
+                let tab = self.app.active().and_then(|t| self.app.tab(t).ok());
+                if let Some(tab) = tab {
+                    let document = tab.shared_document();
+                    self.automation.allow(self.app.settings(), document);
+                }
+                Ok(())
             } else {
                 let settings = self.app.settings_mut();
                 self.automation
@@ -995,7 +1005,7 @@ impl Handler {
     }
 
     /// Sends a message of the panel to the user's model, about the active document.
-    fn send_message(&self, text: &str) -> Result<()> {
+    fn send_message(&mut self, text: &str) -> Result<()> {
         let tab = self.app.active().and_then(|t| self.app.tab(t).ok());
         let Some(tab) = tab else {
             return Ok(());
@@ -1027,9 +1037,10 @@ impl Handler {
             tabs.iter()
                 .any(|t| Arc::ptr_eq(t.shared_document(), document))
         });
-        let chat = self.automation.chat(self.app.settings());
+        let document = tab.map(Tab::shared_document);
+        let chat = self.automation.chat(self.app.settings(), document);
         // One more look after the end, for what it changed last.
-        self.assisting = chat.busy;
+        self.assisting = chat.busy || chat.trial == Some(automation::Trial::Running);
         let view = AutomationView {
             enabled: self.automation_applied == Some(true),
             failure: self.automation.failure(),
