@@ -597,7 +597,9 @@ part of these steps.
   **Ghosts** are drawn at the ghost opacity and are not picked. An object outside the isolation
   that has its own style keeps that style (color and opacity) and is ghosted as well.
 - **Effects.** A color replaces the instance color of faces and of edges drawn in the instance
-  color; the alpha is kept. An opacity below 1 blends faces: in the modes with colored opaque
+  color; the alpha is kept. The opacity of a face is the override opacity times the alpha of its
+  instance color (drawings, whose instances carry a paint, fill or text flag, use the override
+  opacity alone). An opacity below 1 blends faces: in the modes with colored opaque
   faces (shaded, shaded with edges, consistent colors) such faces are discarded from the opaque
   pass and drawn again in a blended pass without depth writes, after the opaque faces and in
   item order; the X-ray mode multiplies its own opacity; in the hidden-line mode a translucent

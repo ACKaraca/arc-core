@@ -495,6 +495,9 @@ pub(crate) struct ItemEntry {
     scale: f64,
     /// Whether an instance has a negative determinant (a mirror). Always false for lines.
     pub(crate) mirrored: bool,
+    /// Whether an instance has a color with an alpha below 1 that its faces blend by. False
+    /// for lines and drawings.
+    pub(crate) translucent: bool,
     /// The level of detail drawn this frame, when the item's geometry has levels.
     pub(crate) shown: Option<GeometryId>,
     /// The feature edges lie closer together than [`MIN_EDGE_GAP_PX`] this frame: over lit faces
@@ -698,6 +701,9 @@ pub(crate) fn length3(v: [f32; 3]) -> f64 {
     let [x, y, z] = v.map(f64::from);
     x.hypot(y).hypot(z)
 }
+
+/// The instance flags of drawings (paint and depth, bits 0 to 3): their colors do not blend.
+const DRAWING: u32 = 15;
 
 /// Style bit 7: the width is a lineweight, one pixel while lineweight display is off.
 pub(crate) const BIT_LINEWEIGHT: u32 = 1 << 7;
@@ -1585,6 +1591,10 @@ impl Scene {
                 .instances
                 .iter()
                 .any(|i| linear_determinant(&i.transform) < 0.0),
+            translucent: mesh
+                .instances
+                .iter()
+                .any(|i| i.color.a < 1.0 && i.flags & DRAWING == 0),
             radius,
             bounds: bounds.unwrap_or([[0.0; 3]; 2]),
             // Edges are one-pixel lines on the surface; two pixels cover them.
@@ -1615,6 +1625,7 @@ impl Scene {
         self.pending.line_segment += encoded.bytes.len() as u64;
         Ok(ItemEntry {
             mirrored: false,
+            translucent: false,
             gpu: ItemGpu::Lines {
                 segments,
                 count: encoded.count,
