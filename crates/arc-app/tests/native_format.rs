@@ -495,6 +495,10 @@ fn a_failed_native_save_leaves_the_file_intact_and_the_tab_dirty() {
         temporary_files(&dir.0).is_empty(),
         "no temporary file is left"
     );
+    assert!(
+        !dir.join("drawing.backup-1.sample").exists(),
+        "a failed save keeps no backup"
+    );
 }
 
 /// The parameter of the product command a native save runs.

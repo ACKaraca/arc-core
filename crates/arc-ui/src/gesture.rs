@@ -127,8 +127,8 @@ pub trait ViewPicker {
     ) -> Result<Vec<PickHit>>;
 
     /// The hits for the hover highlight, as [`Self::pick`] returns them. A picker whose picks wait
-    /// for another thread returns what it has without waiting (no hits while that thread is busy),
-    /// so a moving pointer never holds up the frame; the default is [`Self::pick`].
+    /// for another thread returns the hits it found last without waiting, so a moving pointer never
+    /// holds up the frame, and says so in [`Self::hover_waits`]; the default is [`Self::pick`].
     ///
     /// # Errors
     ///
@@ -141,6 +141,12 @@ pub trait ViewPicker {
         region: &PickRegion,
     ) -> Result<Vec<PickHit>> {
         self.pick(frame, width, height, region)
+    }
+
+    /// Whether the last [`Self::hover`] answered before its own hits were found. The viewport asks
+    /// again in the next frame then, also when the pointer rests.
+    fn hover_waits(&self) -> bool {
+        false
     }
 
     /// The bounding sphere of the whole scene, or `None` when it is empty.
@@ -292,6 +298,8 @@ pub struct Gestures {
     last_click: Option<LastClick>,
     last_middle: Option<([f64; 2], f64)>,
     hover: Option<ObjectId>,
+    /// Where the pointer rests while its hits are still on their way.
+    waiting: Option<[f64; 2]>,
 }
 
 impl Default for Gestures {
@@ -302,6 +310,7 @@ impl Default for Gestures {
             last_click: None,
             last_middle: None,
             hover: None,
+            waiting: None,
         }
     }
 }
@@ -404,9 +413,20 @@ impl Gestures {
         }
     }
 
+    /// Asks again for the hits under a pointer that rests, when the picker did not have them yet
+    /// ([`ViewPicker::hover_waits`]). Returns whether they are still on their way.
+    pub fn settle(&mut self, view: &mut View<'_>) -> (bool, Option<Error>) {
+        let mut out = Reaction::default();
+        if let Some(at) = self.waiting.take() {
+            self.hover = self.preselect(view, at, &mut out);
+        }
+        (self.waiting.is_some(), out.error)
+    }
+
     /// Handles one event.
     pub fn handle(&mut self, view: &mut View<'_>, event: &ViewEvent) -> Reaction {
         let mut out = Reaction::default();
+        self.waiting = None;
         match *event {
             ViewEvent::Moved(at) if finite(at) => self.moved(view, at, &mut out),
             ViewEvent::Pressed {
@@ -696,7 +716,10 @@ impl Gestures {
         let tolerance = (PICK_APERTURE * self.scale) as f32;
         let r = region(x, y, x + 1, y + 1, tolerance)?;
         match view.picker.hover(&view.frame, view.width, view.height, &r) {
-            Ok(hits) => hits.first().map(|h| h.key.object),
+            Ok(hits) => {
+                self.waiting = view.picker.hover_waits().then_some(at);
+                hits.first().map(|h| h.key.object)
+            }
             Err(e) => {
                 out.error = Some(e);
                 None
@@ -1474,5 +1497,54 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Finds the hits of a hover after it answered, as a picker on another thread does.
+    struct Late(Fake, bool);
+
+    impl ViewPicker for Late {
+        fn pick(&mut self, f: &ViewFrame, w: u32, h: u32, r: &PickRegion) -> Result<Vec<PickHit>> {
+            self.0.pick(f, w, h, r)
+        }
+        fn hover(&mut self, f: &ViewFrame, w: u32, h: u32, r: &PickRegion) -> Result<Vec<PickHit>> {
+            self.1 = !self.1;
+            if self.1 {
+                Ok(Vec::new())
+            } else {
+                self.0.pick(f, w, h, r)
+            }
+        }
+        fn hover_waits(&self) -> bool {
+            self.1
+        }
+        fn bounds(&mut self) -> Option<(Point3, f64)> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_pointer_at_rest_gets_the_hits_that_come_late() {
+        let mut late = Late(Fake::new(&[(1, [10, 10, 20, 20], 0)]), false);
+        let mut g = Gestures::new();
+        let mut view = View {
+            frame: top(),
+            width: 100,
+            height: 100,
+            prompt: None,
+            selected: 0,
+            tolerance: &Tolerance::DEFAULT,
+            picker: &mut late,
+            commands: &ViewportCommands::default(),
+            work_plane: None,
+        };
+        g.handle(&mut view, &ViewEvent::Moved([15.0, 15.0]));
+        assert_eq!(g.hover(), None, "nothing is known yet");
+        assert!(!g.settle(&mut view).0, "nothing is on its way any more");
+        assert_eq!(g.hover(), Some(id(1)));
+        // A pointer that left waits for nothing.
+        g.handle(&mut view, &ViewEvent::Moved([15.0, 15.0]));
+        g.handle(&mut view, &ViewEvent::Left);
+        g.settle(&mut view);
+        assert_eq!(g.hover(), None);
     }
 }

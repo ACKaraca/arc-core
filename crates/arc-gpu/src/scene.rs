@@ -1849,27 +1849,38 @@ impl Scene {
         let all = self.all_translations_dirty || self.last_eye != Some(*eye);
         let queue = self.gpu.queue().clone();
         let mut written = 0;
+        // Each write to a buffer has its own staging buffer, which costs far more than its bytes.
+        // When every translation is written, as for each frame of a moving camera, one write does.
+        let (mut mesh_image, mut line_image) = (Vec::new(), Vec::new());
         for entry in self.objects.values_mut() {
             for item in &mut entry.items {
                 if !(all || item.translation_dirty) {
                     continue;
                 }
                 let t = relative_translation(&item.origin, eye)?;
-                let (pool, id, count) = match item.gpu {
+                let (pool, image, id, count) = match item.gpu {
                     ItemGpu::Mesh {
                         instances, count, ..
-                    } => (&self.mesh_instances, instances, count),
-                    ItemGpu::Lines { segments, count } => (&self.segments, segments, count),
+                    } => (&self.mesh_instances, &mut mesh_image, instances, count),
+                    ItemGpu::Lines { segments, count } => {
+                        (&self.segments, &mut line_image, segments, count)
+                    }
                 };
                 let mut bytes = Vec::with_capacity(usize::try_from(count).unwrap_or(0) * 12);
                 for _ in 0..count {
                     put_f32(&mut bytes, &t);
                 }
-                pool.write_companion(&queue, id, &bytes);
+                if all {
+                    pool.place_companion(image, id, &bytes);
+                } else {
+                    pool.write_companion(&queue, id, &bytes);
+                }
                 written += bytes.len() as u64;
                 item.translation_dirty = false;
             }
         }
+        self.mesh_instances.write_companions(&queue, &mesh_image);
+        self.segments.write_companions(&queue, &line_image);
         self.all_translations_dirty = false;
         self.last_eye = Some(*eye);
         self.pending.translation += written;

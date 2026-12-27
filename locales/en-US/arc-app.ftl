@@ -67,6 +67,7 @@ app-banner-stale-lock = This file was left locked by { $user } on { $host } with
 app-banner-stale-lock-anonymous = This file was left locked on { $host } by { $application }, which is no longer running. It is open read-only until you take over the lock.
 app-banner-newer-format = This file was saved in format { $version }, which is newer than this application supports. It is open read-only.
 app-banner-recovered-copy = The file changed after these changes were made. They were recovered onto the earlier version as a new document.
+app-banner-backup-failed = No backup of the previous version could be made at the last save. The document itself was saved.
 app-banner-take-over = Take over the lock
 
 app-setting-ui-language = The language of the user interface, or "system" to follow the operating system.
@@ -74,6 +75,7 @@ app-setting-log-level = The most detailed level written to the log files.
 app-setting-log-max-file-bytes = The size at which a log file is replaced by a new one, in bytes.
 app-setting-log-max-files = The number of log files kept.
 app-setting-recent-max-entries = The number of unpinned files kept in the recent files list.
+app-setting-backup-count = The number of earlier versions kept beside a file when it is saved. 0 keeps none.
 app-setting-ui-theme = The color theme: light, dark, high_contrast_light or high_contrast_dark.
 app-setting-ui-density = The spacing of the user interface: compact, standard or comfortable.
 app-setting-ui-scale = The size of the user interface in percent, from 75 to 300.

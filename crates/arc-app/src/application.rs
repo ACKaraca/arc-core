@@ -22,10 +22,11 @@ use arc_doc::package::recovery::{self, BaseFile, Orphan, RecoverOptions, Recover
 use arc_doc::package::{Access, Metadata, Mode, Package, ReadOnlyCause};
 use arc_doc::{Document, DocumentConfig, LoadOptions};
 
+use crate::backup;
 use crate::codes;
 use crate::product::{NativeFormat, Opened, Product};
 use crate::recent::RecentFiles;
-use crate::settings::SettingsStore;
+use crate::settings::{SettingValue, SettingsStore};
 
 /// A message shown above a document: a Fluent identifier and its arguments.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +205,24 @@ impl Tab {
     pub fn is_dirty(&self) -> bool {
         self.saved_revision != Some(self.document.snapshot().revision())
             && self.saved_position.as_ref() != Some(&self.document.undo_position())
+    }
+
+    /// Copies the file at `path` as a backup before a save replaces it. An unchanged document
+    /// makes none, so saving again pushes no older backup out.
+    fn back_up(&mut self, path: &Path, count: usize) -> Option<backup::Backup> {
+        const FAILED: Banner = Banner {
+            message_id: "app-banner-backup-failed",
+            arguments: BTreeMap::new(),
+        };
+        if !self.is_dirty() {
+            return None;
+        }
+        self.banners.retain(|b| *b != FAILED);
+        backup::make(path, count).unwrap_or_else(|e| {
+            tracing::warn!(path = %path.display(), error = %e, "no backup made");
+            self.banners.push(FAILED);
+            None
+        })
     }
 
     /// True when the package is open read-only: it cannot be saved in place and commands of the
@@ -811,12 +830,17 @@ impl Application {
     /// A failure to tell the recovery journal after the file was written
     /// (`doc.recovery.unavailable`) counts as saved; it becomes a banner.
     ///
+    /// Before a changed document replaces its file, that file is copied as a numbered backup
+    /// beside it, up to the setting `backup.count`; a copy that fails becomes a banner and does
+    /// not stop the save.
+    ///
     /// # Errors
     /// `app.document.unknown`; `app.document.no_path` for a document never saved (use
     /// [`Application::save_as`]); `app.document.read_only` for a read-only package; the errors
     /// of [`Package::save_document`].
     pub fn save(&mut self, id: TabId) -> Result<()> {
         let at = self.index(id)?;
+        let backups = self.backup_count();
         if let Some(format) = self.tabs.get(at).and_then(|t| t.format.clone()) {
             let path = self
                 .tabs
@@ -826,39 +850,58 @@ impl Application {
             self.require_type(&path, true)?;
             let scoped = self.native_session(&path, true)?;
             let tab = self.tabs.get_mut(at).ok_or_else(no_path)?;
-            let (revision, position) = write_native(&format, &scoped, &tab.document, &path)?;
+            let backup = tab.back_up(&path, backups);
+            let written = write_native(&format, &scoped, &tab.document, &path);
+            if let Some(backup) = backup {
+                backup.settle(written.is_ok());
+            }
+            let (revision, position) = written?;
             tab.saved_revision = Some(revision);
             tab.saved_position = Some(position);
             self.recent.touch(&path);
             return Ok(());
         }
         let tab = self.tabs.get_mut(at).ok_or_else(no_path)?;
-        let Some(package) = tab.package.as_mut() else {
+        let Some(package) = tab.package.as_ref() else {
             return Err(no_path());
         };
+        let path = package.path().to_path_buf();
         if !package.is_editable() {
-            return Err(
-                Error::new(codes::DOCUMENT_READ_ONLY).with_arg("path", path_arg(package.path()))
-            );
+            return Err(Error::new(codes::DOCUMENT_READ_ONLY).with_arg("path", path_arg(&path)));
         }
+        let backup = tab.back_up(&path, backups);
+        let package = tab.package.as_mut().ok_or_else(no_path)?;
         // Read before the save: a commit racing the save then leaves the tab dirty, never
         // falsely clean.
         let revision = tab.document.snapshot().revision();
         let position = tab.document.undo_position();
         let result =
             package.save_document(&tab.document, &[], tab.journal.as_deref(), &mut |_| Ok(()));
+        // Written, though the recovery journal could not be told.
+        let untold = matches!(&result, Err(e) if e.code() == "doc.recovery.unavailable");
+        if let Some(backup) = backup {
+            backup.settle(result.is_ok() || untold);
+        }
         match result {
             Ok(_) => {}
-            Err(error) if error.code() == "doc.recovery.unavailable" => {
-                tab.banners.push(Banner::from(&error));
-            }
+            Err(error) if untold => tab.banners.push(Banner::from(&error)),
             Err(error) => return Err(error),
         }
         tab.saved_revision = Some(revision);
         tab.saved_position = Some(position);
-        let path = package.path().to_path_buf();
         self.recent.touch(&path);
         Ok(())
+    }
+
+    /// How many backups a save keeps.
+    fn backup_count(&self) -> usize {
+        match self.settings.get(backup::COUNT_SETTING) {
+            Ok(entry) => match entry.value {
+                SettingValue::Int(n) => usize::try_from(n).unwrap_or(0),
+                _ => 0,
+            },
+            Err(_) => 0,
+        }
     }
 
     /// Saves tab `id` to `target` by a full rewrite and moves the document there: the edit lock

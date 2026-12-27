@@ -123,8 +123,9 @@ pub struct DynamicPanel<'a> {
 pub struct ProductInput<'a> {
     /// The handler offered each pointer event before the widget's own handling.
     pub pointer: Option<&'a mut dyn PointerHandler>,
-    /// Overlays painted over the scene in model coordinates, in order.
-    pub overlays: &'a [ProductOverlay],
+    /// Overlays painted over the scene in model coordinates, in order: two lists, so that
+    /// those of two owners need no copy.
+    pub overlays: [&'a [ProductOverlay]; 2],
     /// The dynamic input panel, when the product asks for point input.
     pub dynamic: Option<DynamicPanel<'a>>,
     /// The plane clicks answer point prompts on and [`PointerEvent::model`] lies on; `None` is
@@ -387,7 +388,7 @@ impl ViewportWidget {
         let product = input.product;
         let (overlays, dynamic) = match &product {
             Some(p) => (p.overlays, p.dynamic),
-            None => (&[][..], None),
+            None => ([&[][..]; 2], None),
         };
         let work_plane = product.as_ref().and_then(|p| p.work_plane);
         let mut handler = product.and_then(|p| p.pointer);
@@ -419,6 +420,11 @@ impl ViewportWidget {
             claim_cancelled: false,
         };
         let moved_here = self.route(&mut view, &events, &mut handler, modifiers, scale, &mut out);
+        let (waits, error) = self.gestures.settle(&mut view);
+        out.errors.extend(error);
+        if waits {
+            ui.ctx().request_repaint();
+        }
         // A double click is told to the product after the clicks that made it.
         let primary = egui::PointerButton::Primary;
         if (response.double_clicked_by(primary) || response.triple_clicked_by(primary))
@@ -466,7 +472,7 @@ impl ViewportWidget {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             painter.image(image.texture, at, uv, Color32::WHITE);
         }
-        if !overlays.is_empty() {
+        if overlays.iter().any(|o| !o.is_empty()) {
             paint_overlays(
                 ui,
                 input.localize,
@@ -474,7 +480,7 @@ impl ViewportWidget {
                 rect,
                 ppp,
                 &out.projection,
-                overlays,
+                overlays.into_iter().flatten(),
             );
         }
         if let Some(panel) = dynamic {
@@ -926,9 +932,18 @@ fn collect_events(
     let pointer = ui.input(|i| i.pointer.latest_pos());
     // The events are copied out first: asking the context for the layer under a point while the
     // input is borrowed would wait on itself.
-    let raw = ui.input(|i| i.events.clone());
+    let mut raw = ui.input(|i| i.events.clone());
+    // Raw motion comes between the positions of the pointer and says nothing more here.
+    raw.retain(|e| !matches!(e, Event::MouseMoved(_)));
     {
+        // A fast mouse moves many times in one frame. Only where it stops before the next event
+        // counts: each move that is handled costs a pick.
+        let next = raw.iter().skip(1).map(Some).chain([None]);
+        let passing = |e: &Event| matches!(e, Event::PointerMoved(_));
         raw.iter()
+            .zip(next)
+            .filter(|(e, next)| !(passing(e) && next.is_some_and(passing)))
+            .map(|(e, _)| e)
             .filter_map(|e| match *e {
                 Event::PointerMoved(p) if pressed || rect.contains(p) => {
                     Some(ViewEvent::Moved(to_px(p)))

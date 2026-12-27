@@ -247,11 +247,19 @@ impl SettingsRegistry {
         self.settings.values()
     }
 
-    /// The settings `arc-app` itself registers: language, logging and recent files.
+    /// The settings `arc-app` itself registers: language, logging, recent files and
+    /// backups.
     #[must_use]
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         let all = [
+            Setting {
+                key: crate::backup::COUNT_SETTING,
+                ty: SettingType::Int { min: 0, max: 100 },
+                default: SettingValue::Int(3),
+                scope: Scope::User,
+                message_id: "app-setting-backup-count",
+            },
             Setting {
                 key: "ui.language",
                 ty: SettingType::Text,
@@ -610,7 +618,7 @@ mod tests {
 
     #[test]
     fn builtin_registry_is_complete() {
-        assert_eq!(SettingsRegistry::builtin().iter().count(), 5);
+        assert_eq!(SettingsRegistry::builtin().iter().count(), 6);
     }
 
     #[test]
