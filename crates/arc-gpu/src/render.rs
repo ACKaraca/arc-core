@@ -143,6 +143,9 @@ pub struct Look {
     /// farther away or of nothing; at most [`MAX_CONTOUR_PX`], 0 draws none. Drawn in every mode
     /// that has faces.
     pub contour_px: f32,
+    /// The share of [`RenderSettings::tint`] that selected and hovered faces get, in [0, 1]: a
+    /// view that shows materials keeps their colors readable with a small one. The outline stays.
+    pub tint: f32,
 }
 
 impl Look {
@@ -152,6 +155,7 @@ impl Look {
         smooth: true,
         face_opacity: 1.0,
         contour_px: 0.0,
+        tint: 1.0,
     };
 }
 
@@ -290,6 +294,7 @@ impl RenderSettings {
             && unit(self.ambient)
             && unit(self.xray_opacity)
             && unit(self.look.face_opacity)
+            && unit(self.look.tint)
             && (0.0..=MAX_CONTOUR_PX).contains(&self.look.contour_px)
             && unit(self.tint)
             && self.outline_px <= MAX_OUTLINE_PX
@@ -1062,12 +1067,12 @@ impl Renderer {
         let base = self.view_bind_group(&plan.base)?;
         let selection = self.view_bind_group(&plan.base.highlighted(
             settings.selection_color,
-            settings.tint,
+            settings.tint * settings.look.tint,
             MASK_SELECTED,
         ))?;
         let hover = self.view_bind_group(&plan.base.highlighted(
             settings.hover_color,
-            settings.tint,
+            settings.tint * settings.look.tint,
             MASK_HOVERED,
         ))?;
         let highlighted = !plan.selected.is_empty() || plan.hovered.is_some();
