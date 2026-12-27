@@ -27,6 +27,7 @@ use crate::display::{
     DisplayOverrides, GpuStyle, Resolved as ResolvedOverrides, Section, SectionUniform,
 };
 use crate::error::codes;
+use crate::light::{Light, LightUniform, SHADOW_SIDE, ShadowKey, SunView};
 use crate::manipulator::Manipulator;
 use crate::overlay::{FILL_VERTEX_STRIDE, Overlay, Resolved};
 use crate::scene::SILHOUETTE_STRIDE;
@@ -147,6 +148,9 @@ pub struct Look {
     /// The share of [`RenderSettings::tint`] that selected and hovered faces get, in [0, 1]: a
     /// view that shows materials keeps their colors readable with a small one. The outline stays.
     pub tint: f32,
+    /// Sun and sky, cast shadows, darker corners and fading with depth, in the modes with colored
+    /// faces.
+    pub light: Light,
 }
 
 impl Look {
@@ -157,6 +161,7 @@ impl Look {
         face_opacity: 1.0,
         contour_px: 0.0,
         tint: 1.0,
+        light: Light::DEFAULT,
     };
 }
 
@@ -297,6 +302,7 @@ impl RenderSettings {
             && unit(self.look.face_opacity)
             && unit(self.look.tint)
             && (0.0..=MAX_CONTOUR_PX).contains(&self.look.contour_px)
+            && self.look.light.is_valid()
             && unit(self.tint)
             && self.outline_px <= MAX_OUTLINE_PX
             && self.plot_scale > 0.0
@@ -356,6 +362,20 @@ impl RenderSettings {
     fn tints_faces(&self) -> bool {
         self.mode.faces().is_some()
             && (self.mode == ShadingMode::XRay || self.face_opacity() >= 1.0)
+    }
+
+    /// Whether faces have colors that light and shadow change.
+    fn colored(&self) -> bool {
+        !matches!(self.mode, ShadingMode::Wireframe | ShadingMode::HiddenLine)
+    }
+
+    fn casts_shadows(&self) -> bool {
+        self.colored() && self.look.light.shadows > 0.0
+    }
+
+    /// Whether corners are darkened: what lies behind a face that shines through has none.
+    fn darkens_corners(&self) -> bool {
+        self.colored() && self.look.light.corners.strength > 0.0 && self.face_opacity() >= 1.0
     }
 
     /// Whether contours are drawn.
@@ -473,6 +493,8 @@ enum Kind {
     MeshTint,
     MeshMask,
     MeshPick,
+    /// Depth only, one sample: the shadow image and the depth that corners are found in.
+    MeshCast,
     Edge,
     Silhouette,
     EdgeTint,
@@ -502,6 +524,9 @@ struct Shared {
     overlay: wgpu::ShaderModule,
     outline: wgpu::ShaderModule,
     contour: wgpu::ShaderModule,
+    /// Stands for a depth image that a view does not use.
+    no_depth: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
 }
 
 /// Pipelines and per-frame resources on one device.
@@ -513,6 +538,15 @@ pub struct Renderer {
     key: (u32, bool),
     /// The pipelines by kind; the flag selects the variant that culls per fragment.
     pipelines: HashMap<(Kind, bool), wgpu::RenderPipeline>,
+    /// The shadow image of the last frame with shadows and what it was drawn from.
+    shadow: Option<(ShadowKey, SunView, wgpu::TextureView)>,
+}
+
+/// The depth images the scene shaders read.
+#[derive(Clone, Copy, Default)]
+struct Depths<'a> {
+    shadow: Option<&'a wgpu::TextureView>,
+    seen: Option<&'a wgpu::TextureView>,
 }
 
 fn attributes(offset_location: u32, formats: &[wgpu::VertexFormat]) -> Vec<wgpu::VertexAttribute> {
@@ -542,7 +576,7 @@ fn color4(c: Color) -> [f32; 4] {
     [c.r, c.g, c.b, c.a]
 }
 
-/// The view uniform shared by all scene shaders (960 bytes).
+/// The view uniform shared by all scene shaders (1088 bytes).
 #[derive(Debug, Clone, Copy)]
 struct ViewUniform {
     view_proj: [f32; 16],
@@ -563,11 +597,12 @@ struct ViewUniform {
     object_style: GpuStyle,
     /// Category styles: per category a color and `(opacity, hidden, ghost, 0)`.
     styles: [GpuStyle; crate::display::CATEGORIES],
+    light_of_view: LightUniform,
 }
 
 impl ViewUniform {
     fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(960);
+        let mut out = Vec::with_capacity(1088);
         for v in self
             .view_proj
             .iter()
@@ -598,6 +633,11 @@ impl ViewUniform {
             .chain(&self.over)
             .chain(self.object_style.iter().flatten())
             .chain(self.styles.iter().flatten().flatten())
+            .chain(&self.light_of_view.shadow)
+            .chain(&self.light_of_view.sun)
+            .chain(&self.light_of_view.tone)
+            .chain(&self.light_of_view.corners)
+            .chain(&self.light_of_view.fade)
         {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -664,6 +704,9 @@ impl ColorFrame<'_> {
         if faces.is_some() && images {
             kinds.push(Kind::Image);
         }
+        if self.settings.casts_shadows() || self.settings.darkens_corners() {
+            kinds.push(Kind::MeshCast);
+        }
         if self.base.over[0] > 0.5 {
             kinds.push(Kind::MeshFade);
         }
@@ -703,6 +746,7 @@ impl Renderer {
             shared: None,
             key: (0, false),
             pipelines: HashMap::new(),
+            shadow: None,
         }
     }
 
@@ -787,6 +831,10 @@ impl Renderer {
     }
 
     fn view_bind_group(&self, uniform: &ViewUniform) -> Result<wgpu::BindGroup> {
+        self.lit_bind_group(uniform, Depths::default())
+    }
+
+    fn lit_bind_group(&self, uniform: &ViewUniform, depths: Depths<'_>) -> Result<wgpu::BindGroup> {
         let shared = self
             .shared
             .as_ref()
@@ -803,10 +851,28 @@ impl Renderer {
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("arc-gpu view"),
             layout: &shared.view_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        depths.shadow.unwrap_or(&shared.no_depth),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shared.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        depths.seen.unwrap_or(&shared.no_depth),
+                    ),
+                },
+            ],
         }))
     }
 
@@ -911,6 +977,16 @@ impl Renderer {
             over: [0.0; 4],
             object_style: [[0.0; 4]; 2],
             styles: [[[0.0; 4]; 2]; crate::display::CATEGORIES],
+            light_of_view: LightUniform::new(
+                &settings.look.light,
+                frame,
+                aspect,
+                depth,
+                bounds.map_or(depth, |(low, high)| {
+                    let shift = (eye - frame.eye()).dot(&frame.forward());
+                    (low - shift, high - shift)
+                }),
+            ),
         };
         Ok((eye, uniform, unit_px, cull))
     }
@@ -1017,7 +1093,7 @@ impl Renderer {
         let capping = extras
             .section
             .is_some_and(|s| s.cap_color.is_some() && !s.is_empty());
-        let plan = ColorFrame {
+        let mut plan = ColorFrame {
             cull: settings.cull_back_faces && !capping,
             width,
             height,
@@ -1044,6 +1120,22 @@ impl Renderer {
             scene.prepare_frame(&eye)?;
             let kinds = plan.kinds(!scene.textures.is_empty());
             self.ensure(samples, plan.cull, &kinds);
+            if settings.casts_shadows() {
+                let light = &settings.look.light;
+                let key = ShadowKey::new(scene, light, extras.section, extras.overrides);
+                if self.shadow.as_ref().is_none_or(|(k, ..)| *k != key) {
+                    self.shadow = None;
+                    self.shadow = self.draw_shadows(scene, &plan, &eye, key)?;
+                }
+                if let Some((_, view, _)) = &self.shadow {
+                    plan.base.light_of_view =
+                        plan.base
+                            .light_of_view
+                            .with_shadows(light.shadows, view, &eye)?;
+                }
+            } else {
+                self.shadow = None;
+            }
             let (texture, encoder) = self.encode_color(scene, &plan, &clips)?;
             if readback {
                 let rgba8 = read_texture(&self.gpu, encoder, &texture, width, height)?;
@@ -1053,6 +1145,90 @@ impl Renderer {
             wait(&self.gpu)?;
             Ok((texture, None))
         })
+    }
+
+    /// Draws the scene as the sun sees it; `None` when nothing casts a shadow.
+    fn draw_shadows(
+        &self,
+        scene: &Scene,
+        plan: &ColorFrame<'_>,
+        eye: &arc_base::math::Point3,
+        key: ShadowKey,
+    ) -> Result<Option<(ShadowKey, SunView, wgpu::TextureView)>> {
+        let device = self.gpu.device();
+        let side = SHADOW_SIDE.min(device.limits().max_texture_dimension_2d);
+        let light = &plan.settings.look.light;
+        let Some(view) = SunView::new(light, scene, &plan.resolved, side) else {
+            return Ok(None);
+        };
+        let mut uniform = plan.base;
+        uniform.view_proj = uniform
+            .light_of_view
+            .with_shadows(light.shadows, &view, eye)?
+            .shadow;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("arc-gpu shadows"),
+        });
+        let image = self.encode_depth(
+            scene,
+            &uniform,
+            &plan.resolved.casters(scene),
+            (side, side),
+            &mut encoder,
+        )?;
+        self.gpu.queue().submit([encoder.finish()]);
+        Ok(Some((key, view, image)))
+    }
+
+    /// Draws the depth of the opaque faces of `groups` as `uniform` sees them, one sample a pixel.
+    fn encode_depth(
+        &self,
+        scene: &Scene,
+        uniform: &ViewUniform,
+        groups: &[(Option<GpuStyle>, Vec<&ItemEntry>)],
+        size: (u32, u32),
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<wgpu::TextureView> {
+        let view = texture(
+            self.gpu.device(),
+            "arc-gpu depth image",
+            size,
+            1,
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default());
+        // As in the identifier pass, ghosts are left out.
+        let mut uniform = *uniform;
+        uniform.over[1] = 1.0;
+        let base = self.view_bind_group(&uniform)?;
+        let binds = groups
+            .iter()
+            .map(|(style, _)| {
+                style
+                    .map(|s| self.view_bind_group(&uniform.with_object_style(s)))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut keep = depth_attachment(&view);
+        if let Some(ops) = &mut keep.depth_ops {
+            ops.store = wgpu::StoreOp::Store;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("arc-gpu depth image"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(keep),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(self.pipeline(Kind::MeshCast, false)?);
+        draw_styled(&mut pass, groups, &binds, &base, |p, items| {
+            let items = items.iter().copied().filter(|i| i.image.is_none());
+            draw_meshes(p, scene, items, false)
+        })?;
+        drop(pass);
+        Ok(view)
     }
 
     #[allow(clippy::too_many_lines)] // The passes of a frame, in order.
@@ -1065,7 +1241,20 @@ impl Renderer {
         let device = self.gpu.device();
         let settings = plan.settings;
         let (width, height) = (plan.width, plan.height);
-        let base = self.view_bind_group(&plan.base)?;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("arc-gpu frame"),
+        });
+        // The visible items by object style; each style has its own bind group.
+        let styled = plan.resolved.groups(scene, false);
+        let seen = settings
+            .darkens_corners()
+            .then(|| self.encode_depth(scene, &plan.base, &styled, (width, height), &mut encoder))
+            .transpose()?;
+        let depths = Depths {
+            shadow: self.shadow.as_ref().map(|(_, _, image)| image),
+            seen: seen.as_ref(),
+        };
+        let base = self.lit_bind_group(&plan.base, depths)?;
         let selection = self.view_bind_group(&plan.base.highlighted(
             settings.selection_color,
             settings.tint * settings.look.tint,
@@ -1077,13 +1266,11 @@ impl Renderer {
             MASK_HOVERED,
         ))?;
         let highlighted = !plan.selected.is_empty() || plan.hovered.is_some();
-        // The visible items by object style; each style has its own bind group.
-        let styled = plan.resolved.groups(scene, false);
         let style_binds = styled
             .iter()
             .map(|(style, _)| {
                 style
-                    .map(|s| self.view_bind_group(&plan.base.with_object_style(s)))
+                    .map(|s| self.lit_bind_group(&plan.base.with_object_style(s), depths))
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1124,9 +1311,6 @@ impl Renderer {
             wgpu::TextureUsages::empty(),
         )
         .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("arc-gpu frame"),
-        });
 
         // The highlight mask: whole objects, regardless of depth, hover over selection.
         let outline = if highlighted && settings.outline_px > 0 {
@@ -1967,19 +2151,43 @@ impl Clips<'_> {
     }
 }
 
+/// A single-sample depth image in a bind group layout.
+fn depth_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 fn build_shared(device: &wgpu::Device) -> Shared {
     let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("arc-gpu view"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            depth_entry(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            depth_entry(3),
+        ],
     });
     let outline_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("arc-gpu outline"),
@@ -2008,16 +2216,7 @@ fn build_shared(device: &wgpu::Device) -> Shared {
     });
     let contour_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("arc-gpu contour"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        }],
+        entries: &[depth_entry(0)],
     });
     let pipeline_layout = |label, layout: &wgpu::BindGroupLayout| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2050,6 +2249,23 @@ fn build_shared(device: &wgpu::Device) -> Shared {
         overlay: module("arc-gpu overlay", include_str!("shaders/overlay.wgsl")),
         outline: module("arc-gpu outline", include_str!("shaders/outline.wgsl")),
         contour: module("arc-gpu contour", include_str!("shaders/contour.wgsl")),
+        no_depth: texture(
+            device,
+            "arc-gpu no depth",
+            (1, 1),
+            1,
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default()),
+        shadow_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("arc-gpu shadows"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            // Reversed-Z: in the light is what is at least as near to the sun.
+            compare: Some(wgpu::CompareFunction::GreaterEqual),
+            ..wgpu::SamplerDescriptor::default()
+        }),
     }
 }
 
@@ -2059,6 +2275,8 @@ enum Target {
     Color(Option<wgpu::BlendState>, wgpu::ColorWrites),
     /// A single-sample integer target (mask or identifiers).
     Integer(wgpu::TextureFormat),
+    /// Depth alone, one sample.
+    Depth,
 }
 
 /// The vertex input of a pipeline.
@@ -2189,6 +2407,16 @@ fn build_pipeline(
             true,
             Some((true, Greater)),
             ids,
+        ),
+        Kind::MeshCast => (
+            &shared.mesh,
+            "vs_main",
+            "fs_cast",
+            Input::Mesh,
+            TriangleList,
+            false,
+            Some((true, Greater)),
+            Target::Depth,
         ),
         Kind::Edge => (
             &shared.mesh,
@@ -2364,9 +2592,17 @@ fn build_pipeline(
         Input::Fill => vec![layout(FILL_VERTEX_STRIDE, PerVertex, &fill)],
         Input::None => vec![],
     };
-    let (format, blend, write_mask, count) = match target {
-        Target::Color(blend, mask) => (COLOR_FORMAT, blend, mask, samples),
-        Target::Integer(format) => (format, None, wgpu::ColorWrites::ALL, 1),
+    let color = |format, blend, write_mask| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend,
+            write_mask,
+        })
+    };
+    let (targets, count) = match target {
+        Target::Color(blend, mask) => (vec![color(COLOR_FORMAT, blend, mask)], samples),
+        Target::Integer(format) => (vec![color(format, None, wgpu::ColorWrites::ALL)], 1),
+        Target::Depth => (vec![], 1),
     };
     let layout = match kind {
         Kind::Outline | Kind::Contour => &shared.outline_pipeline,
@@ -2412,11 +2648,7 @@ fn build_pipeline(
                 },
                 ..wgpu::PipelineCompilationOptions::default()
             },
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask,
-            })],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,

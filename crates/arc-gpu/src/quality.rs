@@ -78,6 +78,13 @@ impl AdaptiveQuality {
             silhouette_edges: false,
             look: crate::Look {
                 contour_px: 0.0,
+                light: crate::Light {
+                    corners: crate::Corners {
+                        strength: 0.0,
+                        ..settings.look.light.corners
+                    },
+                    ..settings.look.light
+                },
                 ..settings.look
             },
             // Capped at the largest finite value so a large budget stays valid.
