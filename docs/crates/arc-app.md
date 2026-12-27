@@ -1009,6 +1009,9 @@ it is registered. Without a registration the shell behaves as before.
   edges, smooth lines, the opacity of faces and contours to it; `section` (default `None`) is the `arc-gpu` section (planes and
   an axis-aligned box) that clips the viewport's meshes. All are read every frame, so a product
   shows a saved view's visual style and section box by returning them while that view is open.
+- Plain objects. `InteractionOutput::plain` (default `false`): when `true` the viewport neither
+  tints nor outlines the selected and hovered objects, so a product that edits parts of a selected
+  object shows them in its own colors. The selected count and the tab's selection do not change.
 - Camera requests. `Interaction::take_view` (default `None`) returns a `ViewRequest`, taken once
   per frame: `Extents`, `Previous` (the camera before the last request), `Window { a, b }`,
   `Scale(factor)`, `Plan { a, b, z }`, `Facing { center, forward, up, size }` and `Camera(frame)`

@@ -674,6 +674,8 @@ struct Seen {
     view: Option<shell::ViewRequest>,
     /// The selection the controller reports as its own.
     selection: Option<Vec<arc_base::ObjectId>>,
+    /// `InteractionOutput::plain`.
+    plain: bool,
     /// The tab's selection at the last `frame` call.
     tab_selection: Vec<arc_base::ObjectId>,
     /// The pieces of work the controller has left.
@@ -804,13 +806,15 @@ impl shell::Interaction for FakeController {
     }
 
     fn output(&self) -> shell::InteractionOutput {
-        let (idle, history, selection) = {
+        let (idle, history, selection, plain) = {
             let seen = self.seen.lock().unwrap();
-            (seen.idle, seen.history.clone(), seen.selection.clone())
+            let (history, selection) = (seen.history.clone(), seen.selection.clone());
+            (seen.idle, history, selection, seen.plain)
         };
         if idle {
             return shell::InteractionOutput {
                 selection,
+                plain,
                 ..shell::InteractionOutput::default()
             };
         }
@@ -1196,6 +1200,38 @@ fn the_tab_selection_follows_the_controllers_own_and_a_selection_made_elsewhere_
     shell.dispatch(&mut app, select, &mut Vec::new()).unwrap();
     frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
     assert_eq!(seen.lock().unwrap().tab_selection, [listed]);
+}
+
+#[test]
+fn a_plain_output_takes_the_highlight_off_the_viewport_and_keeps_the_selection() {
+    let gpu = arc_gpu::Gpu::new(&arc_gpu::GpuSettings::default()).unwrap();
+    let dir = TempDir::new("plain");
+    let picked = arc_base::IdGenerator::seeded(1).generate();
+    let seen = Arc::new(Mutex::new(Seen {
+        idle: true,
+        plain: true,
+        selection: Some(vec![picked]),
+        ..Seen::default()
+    }));
+    let mut app = app_with(&dir.0, false, Some(seen.clone()));
+    let mut shell = Shell::new(&app, config(), Some(gpu));
+    let ctx = egui::Context::default();
+    let tab = app.new_document().unwrap();
+    // Whether the viewport draws a frame because its highlight changed.
+    let mut changes = |plain: bool| {
+        seen.lock().unwrap().plain = plain;
+        let highlighted = (0..100).any(|_| {
+            frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+            shell.settle(&app, shell::WAIT);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let frames = shell.viewport_frames();
+            frames.iter().any(|(_, f)| f.reasons.highlight)
+        });
+        assert_eq!(shell.view(tab).unwrap().selection(), [picked]);
+        highlighted
+    };
+    assert!(!changes(true), "highlighted although plain");
+    assert!(changes(false), "not highlighted");
 }
 
 fn owner(user: &str) -> LockOwner {
