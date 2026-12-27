@@ -103,7 +103,7 @@ memory limit and emits an invalid package, each asserting that the document is u
 | CORE-IO-009 | DXF writing | Writes DXF versions 2000 to 2018, re-emitting preserved groups; files written re-read into an equal neutral model. | T1 | 1 |
 | CORE-IO-010 | DXF encodings | Decodes legacy code-page text and Unicode escapes into UTF-8 and encodes back according to the target version. | T1 | 1 |
 | CORE-IO-011 | DWG reading | Reads DWG R13 to R2018 through the byte-level wrapper into the same neutral drawing model as DXF, reporting unsupported objects as preserved or lost. | T1 | 1 |
-| CORE-IO-012 | DWG writing | Writes DWG R2004 to R2018 from the neutral drawing model, validated by re-reading and by the out-of-process oracle. | T1 | 2 |
+| CORE-IO-012 | DWG writing | Writes DWG R2000 to R2018 from the neutral drawing model, validated by re-reading and by the out-of-process oracle. | T1 | 2 |
 | CORE-IO-013 | DWG isolation | Runs DWG reading and writing in `arc-worker` when the caller requests isolation, with identical results. | T2 | 2 |
 
 ### IFC and BCF
@@ -404,6 +404,31 @@ parsing runs in a separate worker process (CORE-IO-013).
   becomes the origin). An entity with such a number is invalid and is skipped, and an insert with an
   attribute whose number is not finite is skipped as a whole.
 
+### Writing
+
+`write(drawing, options)` returns the bytes of a DWG file of version 2000, 2004, 2007, 2010, 2013 or
+2018 and a loss report with the direction `export` (CORE-IO-012). It never touches a file.
+
+1. `arc-io-dxf` writes the drawing as DXF text of version R2018 in memory, bounded by
+   `decompressed_bytes`. A spline that has control points and fit points is written with its control
+   points only, because a DWG file holds one of the two, and is reported as `io.dwg.fit_points_dropped`.
+2. The wrapped library reads the text and writes the DWG file, inside the same isolation boundary as a
+   read.
+3. `read` reads the file again, and the result is compared with the text of step 1. A file that cannot
+   be read again is an error, and its bytes are not returned.
+
+The comparison finds each entity of the spaces and of the blocks by its handle. An entity that is
+missing is `io.dwg.entity_not_written`; one with another value in a group code is
+`io.dwg.entity_changed`. Numbers may differ by 1e-9 of their size, letter case in names does not count,
+and neither do handles, class markers, the names of anonymous dimension blocks and flags that follow
+from the rest of the record. A value that only the file states is a default made explicit. Layers,
+linetypes, text styles, dimension styles and block records are compared by name
+(`io.dwg.table_entry_not_written`), and objects by their number per type (`io.dwg.object_not_written`).
+An entity on a layer that the layer table lacks is written on layer `0` and reported as changed.
+
+The values of table entries and objects, extended data and header variables are not compared yet, and
+the out-of-process check with an independent reader is not part of CI.
+
 ### Test fixtures
 
 The `testing` feature (off by default, not part of the WebAssembly build) exposes
@@ -493,6 +518,11 @@ tables, every table entry, the objects and the classes.
 | `io.dwg.entity_partial` | `approximated` |
 | `io.dwg.value_skipped` | `dropped` |
 | `io.dwg.handle_unresolved` | `dropped` |
+| `io.dwg.entity_not_written` | `dropped` |
+| `io.dwg.entity_changed` | `approximated` |
+| `io.dwg.table_entry_not_written` | `dropped` |
+| `io.dwg.object_not_written` | `dropped` |
+| `io.dwg.fit_points_dropped` | `approximated` |
 | `io.dxf.record_preserved` | `preserved` |
 
 ### DWG header variables
@@ -517,11 +547,11 @@ needed on that path.
 | Code | Category | Meaning |
 |---|---|---|
 | `io.dwg.signature_invalid` | `corrupt_data` | The input does not start with `AC` and four digits |
-| `io.dwg.version_unsupported` | `unsupported` | The signature names a version outside R13 to R2018; the argument `version` is the signature |
+| `io.dwg.version_unsupported` | `unsupported` | The signature names a version outside R13 to R2018, or a write asks for a version before 2000; the argument `version` is the signature |
 | `io.dwg.truncated` | `corrupt_data` | The library reached the end of the input inside a structure it needs |
 | `io.dwg.structure_invalid` | `corrupt_data` | The library reports malformed structures, unknown handles or unsupported content |
 | `io.dwg.checksum_mismatch` | `corrupt_data` | A checksum stored in the file does not match its data |
-| `io.dwg.library_failed` | `internal` | The read or the mapping of the wrapped library panicked (native builds only; a WebAssembly panic aborts instead); the file was not read |
+| `io.dwg.library_failed` | `internal` | The read or the mapping of the wrapped library panicked (native builds only; a WebAssembly panic aborts instead), or the library could not write the drawing; no file is returned |
 
 The shared codes `io.limit_exceeded` (`limit_exceeded`) and `base.cancelled` (`cancelled`) apply as
 in the DXF reader. The limit code names the field of the profile in the argument `limit`.

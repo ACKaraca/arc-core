@@ -212,6 +212,39 @@ fn what_a_drawing_writes_comes_back() {
     assert_eq!(second.blocks.len(), written.blocks.len());
 }
 
+#[test]
+fn a_dimension_names_a_block_with_its_drawing() {
+    let mut env = Env::new();
+    let space = env.space("model", "millimeter");
+    env.create(
+        "core.draft.dimension.create",
+        json!({"owner": space.to_string(), "kind": "linear", "line_position": [0.0, 10.0],
+            "points": [{"position": [0.0, 0.0]}, {"position": [100.0, 0.0]}]}),
+    );
+    let d = env.exported(space);
+    let EntityKind::Dimension(dimension) = &d.entities[0].kind else {
+        panic!("not a dimension");
+    };
+    let name = dimension.block.as_deref().unwrap();
+    let records = d.tables.block_records.as_ref().unwrap();
+    assert!(records.entries.iter().any(|r| r.name == name));
+    let named = |b: &&arc_io_dxf::model::Block| matches!(&b.begin.kind, EntityKind::Block(k) if k.name == name);
+    let block = d.blocks.iter().find(named).unwrap();
+    let of = |kind: &str| {
+        let kinds = block.entities.iter().map(|e| e.kind.type_name());
+        kinds.filter(|k| *k == kind).count()
+    };
+    assert_eq!((of("SOLID"), of("MTEXT")), (2, 1));
+    assert!(of("LINE") >= 3, "a dimension line and two extension lines");
+    let text = block.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::MText(t) => Some((t.text.as_str(), t.insert)),
+        _ => None,
+    });
+    let (text, at) = text.unwrap();
+    assert!(text.starts_with("100"), "{text}");
+    assert!((at[0] - 50.0).abs() < 1e-9 && at[1] >= 10.0, "{at:?}");
+}
+
 fn record_mut<'a>(d: &'a mut Drawing, kind: &str) -> &'a mut PreservedRecord {
     d.entities
         .iter_mut()

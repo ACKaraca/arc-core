@@ -19,7 +19,7 @@ use arc_geom::{Curve2, Nurbs2, Polyline2};
 use arc_io_dxf::model::{
     Arc, AttDef, Attrib, Circle, Dimension, Ellipse, EntityParts, EntityProps, Hatch,
     HatchBoundary, HatchEdge, HatchLoop, HatchVertex, Insert, Line, LwPolyline, LwVertex, MText,
-    PatternLine, Point, Ray, Spline, Text,
+    PatternLine, Point, Quad, Ray, Spline, Text,
 };
 use arc_io_dxf::{Entity, EntityKind, Handle, PreservedRecord};
 
@@ -417,40 +417,7 @@ impl Exporter<'_> {
 
     fn curve(&mut self, r: &Reader<'_>, z: f64) -> Result<Option<EntityKind>> {
         let curve: Curve2 = self.geometry(r)?;
-        Ok(Some(match curve {
-            Curve2::Segment(s) => EntityKind::Line(Line {
-                start: p3(s.start(), z),
-                end: p3(s.end(), z),
-            }),
-            Curve2::Ray(ray) => EntityKind::Ray(Ray {
-                start: p3(ray.origin(), z),
-                direction: [ray.direction().x, ray.direction().y, 0.0],
-            }),
-            Curve2::Line(line) => EntityKind::ConstructionLine(Ray {
-                start: p3(line.point(), z),
-                direction: [line.direction().x, line.direction().y, 0.0],
-            }),
-            Curve2::Circle(c) => EntityKind::Circle(Circle {
-                center: p3(c.center(), z),
-                radius: c.radius(),
-            }),
-            Curve2::Arc(a) => {
-                let (start, end) = ccw_range(a.start_angle(), a.sweep());
-                EntityKind::Arc(Arc {
-                    center: p3(a.center(), z),
-                    radius: a.radius(),
-                    start_angle: start.to_degrees(),
-                    end_angle: end.to_degrees(),
-                })
-            }
-            Curve2::Ellipse(e) => EntityKind::Ellipse(ellipse(&e, z, 0.0, TAU)),
-            Curve2::EllipticalArc(a) => {
-                let (start, end) = ccw_range(a.start_parameter(), a.sweep());
-                EntityKind::Ellipse(ellipse(a.ellipse(), z, start, end))
-            }
-            Curve2::Polyline(p) => EntityKind::LwPolyline(lw_polyline(&p)),
-            Curve2::Nurbs(_) => return Ok(None),
-        }))
+        Ok(curve_kind(&curve, z))
     }
 
     fn spline(&mut self, r: &Reader<'_>, z: f64) -> Result<Spline> {
@@ -659,7 +626,60 @@ impl Exporter<'_> {
             d.text = Some(shown);
         }
         d.attachment = Some(5);
+        d.block = self.dimension_block(object, z);
+        if d.block.is_some() {
+            // The block belongs to this dimension only.
+            d.kind |= 32;
+        }
         Some(EntityKind::Dimension(d))
+    }
+
+    /// The anonymous block that draws the dimension, which programs show that do not draw dimensions
+    /// themselves; `None` when it draws nothing.
+    fn dimension_block(&mut self, object: ObjectId, z: f64) -> Option<String> {
+        let options = DisplayOptions::default();
+        let picture = arc_draft::dimension::picture(self.snapshot, object, &options).ok()?;
+        let strokes = picture.drawn.strokes.iter();
+        let mut kinds: Vec<_> = strokes.filter_map(|(_, c)| curve_kind(c, z)).collect();
+        for (_, fill) in &picture.drawn.fills {
+            let corner = |i: usize| fill.vertices().get(i).map(|v| p3(v.point, z));
+            // An arrowhead is a triangle; other filled shapes keep their outline.
+            kinds.push(match (corner(0), corner(1), corner(2), corner(3)) {
+                (Some(p1), Some(p2), Some(p3), None) => EntityKind::Solid(Quad {
+                    p1,
+                    p2,
+                    p3,
+                    p4: p3,
+                    edge_flags: None,
+                }),
+                _ => EntityKind::LwPolyline(lw_polyline(fill)),
+            });
+        }
+        if let Some(at) = picture.drawn.text
+            && !picture.text.is_empty()
+        {
+            kinds.push(EntityKind::MText(MText {
+                insert: p3(at.center, z),
+                height: picture.text_height,
+                attachment: Some(5),
+                style: Some(self.text_style_entry(picture.text_style).0),
+                text: escape(&picture.text),
+                rotation: Some(at.rotation.to_degrees()).filter(|a| *a != 0.0),
+                ..MText::default()
+            }));
+        }
+        if kinds.is_empty() {
+            return None;
+        }
+        let props = EntityProps {
+            layer: "0".to_owned(),
+            linetype: Some("ByBlock".to_owned()),
+            color: Some(0),
+            lineweight: Some(-2),
+            ..EntityProps::default()
+        };
+        let record = self.handle();
+        Some(self.drawn_block('D', record, kinds, &props))
     }
 
     fn hatch(&mut self, r: &Reader<'_>, z: f64, id: ObjectId) -> Result<Option<EntityKind>> {
@@ -1103,6 +1123,44 @@ fn final_line(family: &Value, scale: f64, angle: f64, origin: Point2) -> Pattern
 
 /// The DXF dimension of a drafting dimension, `None` for the kinds the format has no
 /// counterpart for here.
+/// The entity of a curve at the elevation `z`; none for a free-form curve, which has a type of its own.
+fn curve_kind(curve: &Curve2, z: f64) -> Option<EntityKind> {
+    Some(match curve {
+        Curve2::Segment(s) => EntityKind::Line(Line {
+            start: p3(s.start(), z),
+            end: p3(s.end(), z),
+        }),
+        Curve2::Ray(ray) => EntityKind::Ray(Ray {
+            start: p3(ray.origin(), z),
+            direction: [ray.direction().x, ray.direction().y, 0.0],
+        }),
+        Curve2::Line(line) => EntityKind::ConstructionLine(Ray {
+            start: p3(line.point(), z),
+            direction: [line.direction().x, line.direction().y, 0.0],
+        }),
+        Curve2::Circle(c) => EntityKind::Circle(Circle {
+            center: p3(c.center(), z),
+            radius: c.radius(),
+        }),
+        Curve2::Arc(a) => {
+            let (start, end) = ccw_range(a.start_angle(), a.sweep());
+            EntityKind::Arc(Arc {
+                center: p3(a.center(), z),
+                radius: a.radius(),
+                start_angle: start.to_degrees(),
+                end_angle: end.to_degrees(),
+            })
+        }
+        Curve2::Ellipse(e) => EntityKind::Ellipse(ellipse(e, z, 0.0, TAU)),
+        Curve2::EllipticalArc(a) => {
+            let (start, end) = ccw_range(a.start_parameter(), a.sweep());
+            EntityKind::Ellipse(ellipse(a.ellipse(), z, start, end))
+        }
+        Curve2::Polyline(p) => EntityKind::LwPolyline(lw_polyline(p)),
+        Curve2::Nurbs(_) => return None,
+    })
+}
+
 fn dimension_data(
     kind: DimensionKind,
     pts: &[Point2],

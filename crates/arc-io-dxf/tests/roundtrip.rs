@@ -1229,3 +1229,13 @@ fn written_drawings_read_back_equal() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn a_wipeout_names_its_own_class_only() {
+    let wipeout = Entity::new(EntityKind::Wipeout(Image::default()));
+    let records = arc_io_dxf::entity_records(&wipeout).unwrap();
+    let markers = records[0].groups.iter().filter(|g| g.code == 100);
+    let markers: Vec<_> = markers.map(|g| g.value.clone()).collect();
+    assert_eq!(markers.last(), Some(&Value::Text("AcDbWipeout".into())));
+    assert!(!markers.contains(&Value::Text("AcDbRasterImage".into())));
+}

@@ -776,7 +776,7 @@ impl EntityKind {
             Self::BlockEnd(_) => &["AcDbBlockEnd"],
             Self::Solid(_) | Self::Trace(_) => &["AcDbTrace"],
             Self::Face(_) => &["AcDbFace"],
-            Self::Wipeout(_) => &["AcDbRasterImage", "AcDbWipeout"],
+            Self::Wipeout(_) => &["AcDbWipeout"],
             Self::Image(_) => &["AcDbRasterImage"],
             Self::Ray(_) => &["AcDbRay"],
             Self::ConstructionLine(_) => &["AcDbXline"],
