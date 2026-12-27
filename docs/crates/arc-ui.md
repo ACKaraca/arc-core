@@ -814,8 +814,10 @@ added: picking and navigation errors keep their `arc-gpu` and `arc-geom` codes.
   count, tolerance and a `ViewPicker` (the identifier pass of `arc-gpu` over the shown scene and
   the scene's bounding sphere). `ScenePicker` implements it with an `arc_gpu::Renderer` and
   `Scene`; tests use a fake. The pre-selection under a moving pointer asks `ViewPicker::hover`,
-  which by default is `pick`; a picker whose picks wait for another thread returns no hits instead
-  of waiting long.
+  which by default is `pick`; a picker whose picks run on another thread returns the last hits at
+  once and says so with `hover_waits`, and `Gestures::settle`, called each frame, takes the late hits
+  when they come, also when the pointer rests. The moves of one frame are handled as one, to where
+  the pointer stopped.
 - Thresholds are logical points multiplied by the pixels-per-point factor and the UI scale:
   drag distance 4, cycle radius 3, pick square half side 4 (also the line pick tolerance).
   Double-click time is 0.4 s on the caller's clock; a clock running backwards counts as no time

@@ -477,7 +477,9 @@ the thread, which draws the first frame.
 - **Frames.** Each frame renders into its own `Rgba8UnormSrgb` texture usable as a texture
   binding and copy source; the `Frame` holds the camera it was drawn for, the texture and a view for a compositor on the same
   device and, when `ViewportConfig::readback` is set, the read-back `Image`. Without readback the
-  thread waits for the device to finish each frame, so at most one frame is in flight.
+  thread waits for the device to finish each frame, so at most one frame is in flight. It waits by
+  asking and sleeping in short steps, because a blocking wait holds a lock of the device that the
+  window needs to present.
   `latest_frame` returns the newest frame without waiting; `wait_frame` and `sync` (every
   earlier call handled) wait with a caller-given bound and fail with `gpu.timeout`; `caught_up`
   says without waiting whether every call so far is handled (false while a frame is drawn, when
@@ -489,7 +491,7 @@ the thread, which draws the first frame.
   for its result
   (`gpu.timeout` otherwise; the job still runs later and its result is dropped). Picking a
   viewport's scene and reading its bounding sphere go through it. A job draws nothing by
-  itself.
+  itself. `queue(job)` does the same without waiting for a result.
 - **Errors.** An error on the thread (a rejected extraction result, a device error) is returned
   by the next call, which still records its input. After `gpu.device.lost` the thread stops and
   every call returns that code; a thread that ends otherwise makes calls return

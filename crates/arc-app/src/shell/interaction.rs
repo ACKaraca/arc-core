@@ -114,6 +114,13 @@ pub trait Interaction: Send {
     /// What the shell shows this frame.
     fn output(&self) -> InteractionOutput;
 
+    /// [`Self::output`] without its overlays. The shell reads the prompt, the options and the
+    /// status many times a frame and the overlays once: a controller with many overlays leaves
+    /// them out here, so that they are not copied each time.
+    fn state(&self) -> InteractionOutput {
+        self.output()
+    }
+
     /// A change of the view the controller asked for since the last call (a zoom command), taken
     /// once. It changes the camera only, never the document.
     fn take_view(&mut self) -> Option<ViewRequest> {

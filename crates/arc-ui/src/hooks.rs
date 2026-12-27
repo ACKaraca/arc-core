@@ -409,15 +409,16 @@ fn screen(projection: &ViewProjection, rect: Rect, ppp: f64, p: &Point3) -> Opti
 /// path and [`MAX_FRAME_POINTS`] projected points in all are drawn; the rest is skipped. All fills
 /// are painted first as one batch of triangles, then the other primitives in order.
 #[allow(clippy::too_many_lines, reason = "one arm for each kind of overlay")]
-pub fn paint_overlays(
+pub fn paint_overlays<'a>(
     ui: &Ui,
     localize: &dyn Localize,
     colors: &Colors,
     rect: Rect,
     ppp: f64,
     projection: &ViewProjection,
-    overlays: &[ProductOverlay],
+    overlays: impl IntoIterator<Item = &'a ProductOverlay, IntoIter: Clone>,
 ) {
+    let overlays = overlays.into_iter().take(MAX_OVERLAYS);
     let painter = ui.painter_at(rect);
     let at = |p: &Point3| screen(projection, rect, ppp, p);
     let style = |kind: BandKind| match kind {
@@ -426,7 +427,7 @@ pub fn paint_overlays(
     };
     let mut budget = MAX_FRAME_POINTS;
     let mut mesh = egui::Mesh::default();
-    for overlay in overlays.iter().take(MAX_OVERLAYS) {
+    for overlay in overlays.clone() {
         let (color, item) = unstyled(overlay);
         if let Some(ProductOverlay::Fill { rings }) = item {
             let color = color.unwrap_or_default().resolve(colors, true);
@@ -440,7 +441,7 @@ pub fn paint_overlays(
     let label_size = crate::theme::tokens(ui).metrics.text_small;
     let plate_fill = colors.surface_raised.gamma_multiply(LABEL_PLATE_ALPHA);
     let mut labels = 0_usize;
-    for overlay in overlays.iter().take(MAX_OVERLAYS) {
+    for overlay in overlays.clone() {
         let (color, Some(item)) = unstyled(overlay) else {
             continue;
         };
@@ -843,7 +844,7 @@ mod tests {
                             Some(h) => Some(&mut **h as &mut dyn PointerHandler),
                             None => None,
                         },
-                        overlays,
+                        overlays: [overlays, &[]],
                         dynamic,
                         work_plane: None,
                     }),
@@ -1099,6 +1100,32 @@ mod tests {
             None,
         );
         assert!(widget.gestures().band().is_some());
+    }
+
+    #[test]
+    fn the_moves_of_one_frame_are_one_move_to_where_the_pointer_stopped() {
+        let ctx = egui::Context::default();
+        let mut recorder = Recorder {
+            consume: false,
+            seen: Vec::new(),
+        };
+        let mut picker = object_at_center();
+        let events = (0..8_u8).flat_map(|k| {
+            let at = Pos2::new(40.0 + f32::from(k), 50.0);
+            [Event::PointerMoved(at), Event::MouseMoved(egui::Vec2::X)]
+        });
+        let (_, _) = frame_with(
+            &ctx,
+            events.collect(),
+            &mut ViewportWidget::new(),
+            &mut picker,
+            Some(&mut recorder),
+            &[],
+            None,
+        );
+        assert_eq!(picker.picks, 1);
+        let moves: Vec<f64> = recorder.seen.iter().map(|e| e.pixel[0]).collect();
+        assert_eq!(moves, [47.0]);
     }
 
     #[test]

@@ -539,6 +539,21 @@ impl Viewport {
         })
     }
 
+    /// Runs `job` on the render thread as [`Self::with_scene`] does, without waiting for it.
+    ///
+    /// # Errors
+    ///
+    /// An earlier error of the render thread; the job does not run then.
+    pub fn queue(
+        &self,
+        job: impl FnOnce(&mut Renderer, &mut Scene, &RenderSettings) + Send + 'static,
+    ) -> Result<()> {
+        self.send(|s| {
+            s.jobs.push(Box::new(job));
+            true
+        })
+    }
+
     /// The number of frames drawn.
     #[must_use]
     pub fn frames(&self) -> u64 {
