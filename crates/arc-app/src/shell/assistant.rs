@@ -233,7 +233,11 @@ impl Panel for AssistantPanel {
             self.settings = Some((chat.address.clone(), chat.model.clone()));
         }
         if self.settings.is_some() {
-            self.show_settings(ui, chat, l, cx.actions);
+            // The key and the way on to the conversation stay in reach in a low panel.
+            egui::ScrollArea::vertical()
+                .id_salt("arc-app-assistant-settings")
+                .auto_shrink(false)
+                .show(ui, |ui| self.show_settings(ui, chat, l, cx.actions));
         } else {
             self.show_chat(ui, chat, cx.tab.is_some(), l, cx.actions);
         }
