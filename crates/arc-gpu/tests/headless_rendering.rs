@@ -247,9 +247,9 @@ fn frames_are_drawn_while_another_thread_uses_the_device() {
         let _stop = stop;
         let frame = support::top_view(Point3::origin(), 64.0);
         for _ in 0..500 {
-            let image =
-                renderer.render_to_image(&mut scene, &frame, 64, 64, &RenderSettings::DEFAULT);
-            assert!(image.is_ok());
+            renderer
+                .render_to_image(&mut scene, &frame, 64, 64, &RenderSettings::DEFAULT)
+                .unwrap();
         }
     });
 }

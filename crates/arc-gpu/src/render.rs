@@ -13,8 +13,7 @@
 //! changing them writes no scene buffer.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use arc_base::math::Matrix4;
@@ -1142,7 +1141,12 @@ impl Renderer {
                 return Ok((texture, Some(rgba8)));
             }
             self.gpu.queue().submit([encoder.finish()]);
-            wait(&self.gpu)?;
+            let done = Arc::new(OnceLock::new());
+            let signal = Arc::clone(&done);
+            self.gpu.queue().on_submitted_work_done(move || {
+                let _ = signal.set(());
+            });
+            wait(&self.gpu, &done)?;
             Ok((texture, None))
         })
     }
@@ -2682,25 +2686,22 @@ fn texture(
 /// How long a wait for the device sleeps between two looks.
 const WAIT_STEP: Duration = Duration::from_micros(250);
 
-/// Waits until the device has finished what was submitted so far, at most [`READBACK_TIMEOUT`].
+/// Waits until a callback of the device has set `answer`, at most [`READBACK_TIMEOUT`].
 ///
 /// It looks and sleeps instead of one long wait: `wgpu` holds a lock of the device during a wait,
 /// and a window on another thread could not show its next frame until the drawing here is done.
-/// The device says itself when the work is done. A `PollType::Wait` that times out panics inside
-/// `wgpu` 30 when the other thread polls the end of the work at the same moment.
-fn wait(gpu: &Gpu) -> Result<()> {
+/// A `PollType::Wait` that times out panics inside `wgpu` 30 when the other thread polls the end of
+/// the work at the same moment. That thread may also run the callback, so only the callback itself
+/// tells that it has run, not the end of the work.
+fn wait<T: Copy>(gpu: &Gpu, answer: &OnceLock<T>) -> Result<T> {
     let start = Instant::now();
-    let done = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&done);
-    gpu.queue()
-        .on_submitted_work_done(move || signal.store(true, Ordering::Release));
     loop {
         if let Err(error) = gpu.device().poll(wgpu::PollType::Poll) {
             gpu.check()?;
             return Err(Error::new(codes::VALIDATION).with_source(error));
         }
-        if done.load(Ordering::Acquire) {
-            return Ok(());
+        if let Some(answer) = answer.get() {
+            return Ok(*answer);
         }
         if gpu.is_lost() {
             return Err(Error::new(codes::DEVICE_LOST));
@@ -2755,13 +2756,12 @@ fn read_texture(
         },
     );
     gpu.queue().submit([encoder.finish()]);
-    let mapped: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+    let mapped = Arc::new(OnceLock::new());
     let signal = Arc::clone(&mapped);
     readback.map_async(wgpu::MapMode::Read, .., move |result| {
-        *signal.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.is_ok());
+        let _ = signal.set(result.is_ok());
     });
-    wait(gpu)?;
-    if *mapped.lock().unwrap_or_else(PoisonError::into_inner) != Some(true) {
+    if !wait(gpu, &mapped)? {
         gpu.check()?;
         return Err(Error::new(codes::READBACK_FAILED));
     }
