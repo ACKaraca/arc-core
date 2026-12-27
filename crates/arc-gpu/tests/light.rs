@@ -228,8 +228,9 @@ fn corners_are_darker_than_open_places() {
             let count = u32::try_from(light.len()).unwrap();
             light.iter().sum::<f64>() / f64::from(count)
         };
-        // Rows just below the foot of the cube, and far down the floor.
-        let foot = mean(&dark, 60..63) / mean(&plain, 60..63);
+        // Rows of the floor at the foot of the cube, not where the dark ends: there a part of a
+        // pixel decides, which differs between adapters. And rows far down the floor.
+        let foot = mean(&dark, 59..62) / mean(&plain, 59..62);
         let open = mean(&dark, 78..84) / mean(&plain, 78..84);
         assert!(foot < 0.92, "{projection:?}: {foot}");
         assert!(open > 0.97, "{projection:?}: {open}");
