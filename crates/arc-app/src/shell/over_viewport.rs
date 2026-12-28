@@ -66,20 +66,23 @@ impl DisplayState {
             return None;
         }
         self.applied = true;
-        Some(self.active().then(|| {
-            DisplayOverrides {
-                objects: self
-                    .hidden
-                    .iter()
-                    .map(|id| (*id, OverrideStyle::hidden()))
-                    .collect(),
-                isolation: self.isolated.as_ref().map(|set| Isolation {
-                    objects: set.iter().copied().collect(),
-                    others: Others::Hide,
-                }),
-                ..DisplayOverrides::default()
-            }
-        }))
+        Some(self.overrides())
+    }
+
+    /// The overrides that show this state.
+    pub(super) fn overrides(&self) -> Option<DisplayOverrides> {
+        self.active().then(|| DisplayOverrides {
+            objects: self
+                .hidden
+                .iter()
+                .map(|id| (*id, OverrideStyle::hidden()))
+                .collect(),
+            isolation: self.isolated.as_ref().map(|set| Isolation {
+                objects: set.iter().copied().collect(),
+                others: Others::Hide,
+            }),
+            ..DisplayOverrides::default()
+        })
     }
 }
 

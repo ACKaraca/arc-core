@@ -39,7 +39,7 @@ pub use chrome::{
 };
 pub use interaction::{
     ContextEntry, DynamicOutput, Interaction, InteractionContext, InteractionOutput, KeyInput,
-    KeyReply, ViewRequest,
+    KeyReply, PictureRequest, ViewRequest,
 };
 
 use std::collections::BTreeMap;
@@ -3708,13 +3708,18 @@ fn apply_view(
         }
         return;
     }
+    if let ViewRequest::Follow(next) = request {
+        *locked = false;
+        *camera = next;
+        return;
+    }
     if previous.len() >= KEPT {
         previous.remove(0);
     }
     previous.push(*camera);
     let aspect = f64::from(size[0].max(1)) / f64::from(size[1].max(1));
     let next = match request {
-        ViewRequest::Extents | ViewRequest::Previous => {
+        ViewRequest::Extents | ViewRequest::Previous | ViewRequest::Follow(_) => {
             *zoom_extents = true;
             return;
         }
@@ -4101,6 +4106,18 @@ impl Panel for ViewportPanel {
             *navigated = true;
             ui.ctx().request_repaint();
         }
+        if let Some(picture) = interaction.as_deref_mut().and_then(|c| c.take_picture()) {
+            draw_picture(
+                viewport.as_ref(),
+                picture,
+                render_settings(cx.colors, display.shading, display.look),
+                (
+                    display.overrides(),
+                    frame.as_ref().and_then(|f| f.section.clone()),
+                ),
+                cx.actions,
+            );
+        }
         // The pointer the controller resolved (snap step, ortho, object snap) is where the
         // crosshair sits and what the status bar reads.
         let resolved = frame.as_ref().and_then(|f| f.cursor);
@@ -4237,6 +4254,48 @@ fn cube_and_crosshair(
         }
     }
     home.is_some()
+}
+
+/// Draws `picture` on the render thread between two frames of the viewport.
+fn draw_picture(
+    viewport: Option<&Viewport>,
+    picture: PictureRequest,
+    settings: arc_gpu::RenderSettings,
+    (overrides, section): (Option<arc_gpu::DisplayOverrides>, Option<arc_gpu::Section>),
+    actions: &mut Vec<Action>,
+) {
+    let PictureRequest {
+        frame,
+        width,
+        height,
+        background,
+        done,
+    } = picture;
+    let Some(viewport) = viewport else {
+        done(Err(Error::new(arc_gpu::error::codes::DEVICE_LOST)));
+        return;
+    };
+    let dark = background.a >= 1.0 && background.r.max(background.g).max(background.b) < 0.2;
+    let settings = arc_gpu::RenderSettings {
+        background,
+        ink: if dark {
+            arc_gpu::Ink::OnDark
+        } else {
+            arc_gpu::Ink::OnLight
+        },
+        ..settings
+    };
+    let queued = viewport.queue(move |renderer, scene, _| {
+        let extras = arc_gpu::FrameExtras {
+            overrides: overrides.as_ref(),
+            section: section.as_ref(),
+            ..arc_gpu::FrameExtras::default()
+        };
+        done(renderer.render_with(scene, &frame, width, height, &settings, &extras));
+    });
+    if let Err(e) = queued {
+        actions.push(Action::Error(e));
+    }
 }
 
 /// Hands the frame's size, camera, highlight and overlay to the viewport; failures become
