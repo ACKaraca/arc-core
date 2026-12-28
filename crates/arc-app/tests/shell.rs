@@ -699,6 +699,8 @@ struct Seen {
     menu: Vec<String>,
     /// The camera change the controller asks for next.
     view: Option<shell::ViewRequest>,
+    /// The picture the controller asks for next.
+    picture: Option<shell::PictureRequest>,
     /// The selection the controller reports as its own.
     selection: Option<Vec<arc_base::ObjectId>>,
     /// `InteractionOutput::plain`.
@@ -786,6 +788,10 @@ impl shell::Interaction for FakeController {
 
     fn take_view(&mut self) -> Option<shell::ViewRequest> {
         self.seen.lock().unwrap().view.take()
+    }
+
+    fn take_picture(&mut self) -> Option<shell::PictureRequest> {
+        self.seen.lock().unwrap().picture.take()
     }
 
     fn handles(&self, command: &str) -> bool {
@@ -2272,6 +2278,50 @@ fn a_request_for_the_extents_waits_for_the_first_object_to_be_drawn() {
     seen.lock().unwrap().view = Some(shell::ViewRequest::Extents);
     let framed = (0..500).any(|_| step(&mut app).1.norm() < 1e-6);
     assert!(framed, "the request ended before the object was drawn");
+}
+
+#[test]
+fn a_controller_gets_a_picture_of_the_view_in_its_own_size() {
+    let gpu = arc_gpu::Gpu::new(&arc_gpu::GpuSettings::default()).unwrap();
+    let dir = TempDir::new("picture");
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut app = app_with(&dir.0.join("data"), false, Some(seen.clone()));
+    let mut shell = Shell::new(&app, config(), Some(gpu));
+    let ctx = egui::Context::default();
+    let tab = app.new_document().unwrap();
+    let create = arc_command::Invocation::new(
+        "shell.point.create",
+        serde_json::json!({"position": [5.0, 0.0, 0.0]}),
+    );
+    let session = Session::new(Surface::Ui, [Permission::Edit]);
+    app.invoke(tab, &session, create).unwrap();
+    seen.lock().unwrap().view = Some(shell::ViewRequest::Extents);
+    for _ in 0..200 {
+        frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+        shell.settle(&app, shell::WAIT);
+        if !shell.busy() {
+            break;
+        }
+    }
+    let camera = *shell.view(tab).unwrap().camera();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    seen.lock().unwrap().picture = Some(shell::PictureRequest {
+        frame: camera,
+        width: 90,
+        height: 40,
+        background: arc_base::Color::new(0.0, 0.0, 1.0, 1.0),
+        done: Box::new(move |image| sender.send(image).unwrap()),
+    });
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    let image = receiver.recv_timeout(shell::WAIT).unwrap().unwrap();
+    assert_eq!((image.width, image.height), (90, 40));
+    assert_eq!(image.pixel(0, 0), Some([0, 0, 255, 255]));
+    assert!(image.rgba8.chunks(4).any(|p| p != [0, 0, 255, 255]));
+    // A camera that moves by itself leaves the one before it to return to.
+    let moved = arc_gpu::navigation::zoom_at(&camera, 0.5, &camera.target()).unwrap();
+    seen.lock().unwrap().view = Some(shell::ViewRequest::Follow(moved));
+    frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
+    assert_eq!(*shell.view(tab).unwrap().camera(), moved);
 }
 
 #[test]

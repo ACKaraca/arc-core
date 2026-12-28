@@ -127,6 +127,12 @@ pub trait Interaction: Send {
         None
     }
 
+    /// A picture of the scene the controller wants since the last call, taken once: a view saved as
+    /// an image, a frame of a video. It is drawn off screen, and nothing on the screen changes.
+    fn take_picture(&mut self) -> Option<PictureRequest> {
+        None
+    }
+
     /// The tab of the controller is closing: the shell calls this once, before the tab's
     /// document is closed and the controller is dropped. It is the last call of the controller,
     /// so an undo group it began or a prompt it left open is ended here. The context's
@@ -273,6 +279,9 @@ pub enum ViewRequest {
     /// Use this camera (one the controller read from [`InteractionContext::camera`] earlier) and
     /// release the orientation lock of [`ViewRequest::Plan`] and [`ViewRequest::Facing`].
     Camera(ViewFrame),
+    /// Use this camera as [`ViewRequest::Camera`] does without keeping the one before for
+    /// [`ViewRequest::Previous`]: one step of a camera that moves by itself.
+    Follow(ViewFrame),
     /// Look along `forward` with `up` on the screen with an orthographic camera framed on the
     /// rectangle of `size` (width along the screen's x, height along its y) centered at `center`,
     /// and lock the orientation as [`ViewRequest::Plan`] does. A product shows a rotated plan, a
@@ -288,6 +297,30 @@ pub enum ViewRequest {
         /// The width and height of the rectangle.
         size: [f64; 2],
     },
+}
+
+/// A picture of the scene of the viewport, drawn off screen in any size with the shading, the
+/// look, the section and the hidden objects of the view. Highlights and overlays are not in it.
+pub struct PictureRequest {
+    /// The camera.
+    pub frame: ViewFrame,
+    /// The width in pixels.
+    pub width: u32,
+    /// The height in pixels; a side is at most [`arc_gpu::SceneLimits::max_image_side`].
+    pub height: u32,
+    /// The background; with an alpha below 1 the picture is premultiplied.
+    pub background: arc_base::Color,
+    /// Receives the picture on the render thread.
+    pub done: Box<dyn FnOnce(Result<arc_gpu::Image>) + Send>,
+}
+
+impl std::fmt::Debug for PictureRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PictureRequest")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The dynamic input panel a controller asks for: its prompt message and fields.

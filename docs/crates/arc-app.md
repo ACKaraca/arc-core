@@ -1047,7 +1047,13 @@ it is registered. Without a registration the shell behaves as before.
   screen, framed on a rectangle of `size` around `center`: a rotated plan, a section or an
   elevation. `Camera(frame)` sets a camera the controller read from
   `InteractionContext::camera` earlier and releases the lock, so a product returns to the camera
-  it left.
+  it left. `Follow(frame)` does the same without keeping the camera before it for `Previous`: one
+  step of a camera that moves by itself, such as a walk through a building.
+- Pictures. `Interaction::take_picture` (default `None`) returns a `PictureRequest`, taken once per
+  frame: a camera, a size in pixels, a background and the function that receives the picture. The
+  scene is drawn off screen on the render thread with the shading, the look, the section and the
+  hidden objects of the view, without highlights and overlays, so a product saves a view larger
+  than the screen shows it. The function is dropped without a call when the render thread stopped.
 - Extraction on request. `InteractionContext::ask_extraction(objects)` (at most 10 000 per call,
   from `frame`, `line` and `key`) queues the objects for extraction from the tab's current snapshot
   on the extraction workers, as a commit that changed them would. A product uses it when what an
