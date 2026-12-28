@@ -525,6 +525,8 @@ struct Shared {
     contour: wgpu::ShaderModule,
     /// Stands for a depth image that a view does not use.
     no_depth: wgpu::TextureView,
+    /// Stands for the image of faces that no image covers.
+    no_image: wgpu::BindGroup,
     shadow_sampler: wgpu::Sampler,
 }
 
@@ -757,7 +759,9 @@ impl Renderer {
             self.pipelines.clear();
             self.key = (samples, cull);
         }
-        let shared = self.shared.get_or_insert_with(|| build_shared(device));
+        let shared = self
+            .shared
+            .get_or_insert_with(|| build_shared(device, self.gpu.queue()));
         for kind in kinds {
             for fragment in [false, true] {
                 if fragment && !(cull && culls_mesh(*kind)) {
@@ -793,6 +797,11 @@ impl Renderer {
             kind,
             Kind::Mesh | Kind::MeshDepth | Kind::MeshFade | Kind::MeshXray
         );
+        let no_image = &self
+            .shared
+            .as_ref()
+            .ok_or_else(|| Error::new(codes::VALIDATION))?
+            .no_image;
         let (mut plain, mut mirrored) = (Vec::new(), Vec::new());
         // The faces of images are drawn by `draw_images`.
         for item in items.filter(|i| !(painted && i.image.is_some())) {
@@ -807,7 +816,20 @@ impl Renderer {
                 continue;
             }
             pass.set_pipeline(self.pipeline(kind, fragment)?);
-            draw_meshes(pass, scene, group.into_iter(), edges)?;
+            if !painted {
+                draw_meshes(pass, scene, group.into_iter(), edges)?;
+                continue;
+            }
+            let (covered, bare): (Vec<_>, Vec<_>) =
+                group.into_iter().partition(|i| i.surface.is_some());
+            pass.set_bind_group(1, no_image, &[]);
+            draw_meshes(pass, scene, bare.into_iter(), edges)?;
+            for item in covered {
+                if let Some(image) = &item.surface {
+                    pass.set_bind_group(1, &image.group, &[]);
+                    draw_meshes(pass, scene, std::iter::once(item), edges)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2169,7 +2191,21 @@ fn depth_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn build_shared(device: &wgpu::Device) -> Shared {
+/// What faces bind that no image covers.
+fn no_image(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::BindGroup {
+    let one = texture(
+        device,
+        "arc-gpu no image",
+        (1, 1),
+        1,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+    )
+    .create_view(&wgpu::TextureViewDescriptor::default());
+    crate::image::bind(device, queue, &one, [[0.0; 3]; 2], false)
+}
+
+fn build_shared(device: &wgpu::Device, queue: &wgpu::Queue) -> Shared {
     let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("arc-gpu view"),
         entries: &[
@@ -2222,18 +2258,14 @@ fn build_shared(device: &wgpu::Device) -> Shared {
         label: Some("arc-gpu contour"),
         entries: &[depth_entry(0)],
     });
-    let pipeline_layout = |label, layout: &wgpu::BindGroupLayout| {
+    let pipeline_layout = |label, layouts: &[Option<&wgpu::BindGroupLayout>]| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[Some(layout)],
+            bind_group_layouts: layouts,
             immediate_size: 0,
         })
     };
-    let image_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("arc-gpu image"),
-        bind_group_layouts: &[Some(&view_layout), Some(&crate::image::layout(device))],
-        immediate_size: 0,
-    });
+    let image = crate::image::layout(device);
     let module = |label, source: &'static str| {
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
@@ -2241,10 +2273,10 @@ fn build_shared(device: &wgpu::Device) -> Shared {
         })
     };
     Shared {
-        view_pipeline: pipeline_layout("arc-gpu view", &view_layout),
-        image_pipeline,
-        outline_pipeline: pipeline_layout("arc-gpu outline", &outline_layout),
-        contour_pipeline: pipeline_layout("arc-gpu contour", &contour_layout),
+        view_pipeline: pipeline_layout("arc-gpu view", &[Some(&view_layout)]),
+        image_pipeline: pipeline_layout("arc-gpu image", &[Some(&view_layout), Some(&image)]),
+        outline_pipeline: pipeline_layout("arc-gpu outline", &[Some(&outline_layout)]),
+        contour_pipeline: pipeline_layout("arc-gpu contour", &[Some(&contour_layout)]),
         view_layout,
         outline_layout,
         contour_layout,
@@ -2262,6 +2294,7 @@ fn build_shared(device: &wgpu::Device) -> Shared {
             wgpu::TextureUsages::TEXTURE_BINDING,
         )
         .create_view(&wgpu::TextureViewDescriptor::default()),
+        no_image: no_image(device, queue),
         shadow_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("arc-gpu shadows"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -2611,7 +2644,9 @@ fn build_pipeline(
     let layout = match kind {
         Kind::Outline | Kind::Contour => &shared.outline_pipeline,
         Kind::ContourMask => &shared.contour_pipeline,
-        Kind::Image => &shared.image_pipeline,
+        Kind::Image | Kind::Mesh | Kind::MeshDepth | Kind::MeshFade | Kind::MeshXray => {
+            &shared.image_pipeline
+        }
         _ => &shared.view_pipeline,
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

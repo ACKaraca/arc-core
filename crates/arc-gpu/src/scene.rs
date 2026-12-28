@@ -257,6 +257,11 @@ pub enum RenderItem {
     Curves(CurveItem),
     /// A flat mesh painted with an image.
     Image(ImageItem),
+    /// A mesh whose faces an image covers again and again in place of its color, lit like any
+    /// mesh. The place maps `(along, up, 1)` on the face, in the units of the geometry: along runs
+    /// level to the right as seen from outside and up runs up the slope; on level faces they are x
+    /// and y. A curved face takes the direction of each of its triangles.
+    Surface(ImageItem),
 }
 
 /// Bytes written to GPU buffers per category.
@@ -510,6 +515,8 @@ pub(crate) struct ItemEntry {
     pub(crate) curve: Option<Box<CurveState>>,
     /// The texture that paints a mesh item instead of its color.
     pub(crate) image: Option<Painted>,
+    /// The texture that covers the faces of a mesh item.
+    pub(crate) surface: Option<Painted>,
 }
 
 #[derive(Debug)]
@@ -1434,11 +1441,13 @@ impl Scene {
                 return Err(limit("max_items_per_object"));
             }
             for item in items {
-                if let RenderItem::Image(image) = item {
+                if let RenderItem::Image(image) | RenderItem::Surface(image) = item {
                     crate::image::validate(image)?;
                 }
                 match item {
-                    RenderItem::Mesh(mesh) | RenderItem::Image(ImageItem { mesh, .. }) => {
+                    RenderItem::Mesh(mesh)
+                    | RenderItem::Image(ImageItem { mesh, .. })
+                    | RenderItem::Surface(ImageItem { mesh, .. }) => {
                         finite_point(&mesh.origin)?;
                         if !self.geometries.contains_key(&mesh.geometry) {
                             return Err(Error::new(codes::GEOMETRY_NOT_FOUND));
@@ -1508,9 +1517,17 @@ impl Scene {
                 RenderItem::Mesh(mesh) => self.mesh_entry(mesh, slot)?,
                 RenderItem::Image(image) => {
                     let gpu = self.gpu.clone();
-                    let painted = self.textures.paint(&gpu, image);
+                    let painted = self.textures.paint(&gpu, image, false);
                     ItemEntry {
                         image: Some(painted),
+                        ..self.mesh_entry(&image.mesh, slot)?
+                    }
+                }
+                RenderItem::Surface(image) => {
+                    let gpu = self.gpu.clone();
+                    let painted = self.textures.paint(&gpu, image, true);
+                    ItemEntry {
+                        surface: Some(painted),
                         ..self.mesh_entry(&image.mesh, slot)?
                     }
                 }
@@ -1616,6 +1633,7 @@ impl Scene {
             path_ends: Vec::new(),
             curve: None,
             image: None,
+            surface: None,
         })
     }
 
@@ -1651,6 +1669,7 @@ impl Scene {
             path_ends: encoded.path_ends,
             curve,
             image: None,
+            surface: None,
         })
     }
 

@@ -346,6 +346,10 @@ fn local_to_scene(item: RenderItem, added: &[GeometryId]) -> Result<RenderItem> 
             RenderItem::Mesh(mesh) => Ok(RenderItem::Image(ImageItem { mesh, ..image })),
             other => Ok(other),
         },
+        RenderItem::Surface(image) => match local_to_scene(RenderItem::Mesh(image.mesh), added)? {
+            RenderItem::Mesh(mesh) => Ok(RenderItem::Surface(ImageItem { mesh, ..image })),
+            other => Ok(other),
+        },
         other => Ok(other),
     }
 }

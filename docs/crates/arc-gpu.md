@@ -345,6 +345,12 @@ therefore no contours. The marked pixels are widened and drawn over faces and ed
 of drawings, in `edge_color` (light in `HiddenLine` with `Ink::OnDark`). They need no data in the
 scene and are left out while the camera moves. A step smaller than 2·10⁻⁴ of the depth is not marked.
 
+**Covered faces** (`RenderItem::Surface`, part of CORE-GPU-015). An image repeats over the faces of a
+mesh in place of its color, with every light, section and shading mode of a mesh. It runs level along a
+face and up its slope, whichever way the face is turned; on level faces it runs along x and y of the
+geometry. No texture coordinates are needed. A curved face takes the direction of each of its triangles,
+so the image is not continuous from one to the next. A color override replaces the image.
+
 **Light** (`Look::light`, part of CORE-GPU-015; the default `Light::DEFAULT` changes nothing). It applies
 to the faces of the modes with colored faces.
 
