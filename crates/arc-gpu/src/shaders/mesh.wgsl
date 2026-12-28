@@ -104,6 +104,8 @@ struct VertexOut {
     @location(7) @interpolate(flat) det: f32,
     // The position in the geometry.
     @location(8) local: vec3<f32>,
+    // The normal in the geometry; w: 1 when a display style replaces the color.
+    @location(9) face: vec4<f32>,
 };
 
 fn transform(in: VertexIn) -> VertexOut {
@@ -119,6 +121,7 @@ fn transform(in: VertexIn) -> VertexOut {
     out.clip = view.view_proj * vec4<f32>(relative, 1.0);
     out.relative = relative;
     out.local = in.position;
+    out.face = vec4<f32>(in.normal, 0.0);
     out.normal = normal;
     out.color = in.color;
     out.misc = in.misc;
@@ -135,6 +138,7 @@ fn transform(in: VertexIn) -> VertexOut {
     }
     if (style_color.w > 0.5) {
         out.color = vec4<f32>(style_color.rgb, in.color.a);
+        out.face.w = 1.0;
     }
     out.fade = style_params.x;
     // An instance is hidden when its category or the object's style hides it; a ghost is hidden
@@ -410,12 +414,49 @@ fn opacity(in: VertexOut) -> f32 {
     return select(in.color.a, 1.0, drawing) * in.fade;
 }
 
+// The place of an image on its geometry: the rows of the map to texture coordinates. `across.w` is
+// 1 for an image that covers faces.
+struct ImagePlace {
+    across: vec4<f32>,
+    down: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> image_place: ImagePlace;
+@group(1) @binding(1) var image_pixels: texture_2d<f32>;
+@group(1) @binding(2) var image_sampler: sampler;
+
+// The base color of a face: the image that covers it, or the color of the instance. The image runs
+// level along the face and up its slope, on level faces along x and y.
+fn covered(in: VertexOut) -> vec4<f32> {
+    if (image_place.across.w < 0.5) {
+        return in.color;
+    }
+    // A flat face has one normal; a curved one takes that of its triangle, or the image would
+    // stand still along the curve.
+    let bend = fwidth(in.face.xyz);
+    var n = in.face.xyz;
+    if (dot(n, n) < 1e-12 || dot(bend, bend) > 1e-10 * dot(n, n)) {
+        let triangle = cross(dpdyCoarse(in.local), dpdxCoarse(in.local));
+        n = select(triangle, -triangle, dot(triangle, in.face.xyz) < 0.0);
+    }
+    n /= max(length(n), 1e-30);
+    var at = vec3<f32>(in.local.xy, 1.0);
+    let level = length(n.xy);
+    if (level > 0.03) {
+        let along = vec3<f32>(-n.y, n.x, 0.0) / level;
+        at = vec3<f32>(dot(in.local, along), dot(in.local, cross(n, along)), 1.0);
+    }
+    let place = vec2<f32>(dot(image_place.across.xyz, at), dot(image_place.down.xyz, at));
+    let color = textureSample(image_pixels, image_sampler, place);
+    return vec4<f32>(select(color.rgb, in.color.rgb, in.face.w > 0.5), in.color.a);
+}
+
 // The face color: the section cap color for a back face of a closed solid that the section
 // cut open, otherwise the shaded color. `faded` selects the pass of faces with an
 // opacity below 1.
 fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
     // Derivatives are taken before any discard, in uniform control flow.
     let face = cross(dpdx(in.relative), dpdy(in.relative));
+    let base = covered(in);
     if (clipped(in.relative) || (fragment_cull && !front)) {
         discard;
     }
@@ -447,7 +488,7 @@ fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
         if (smooth_length > 1e-12) {
             normal = in.normal / smooth_length;
         }
-        result = shade(in.color, normal, in.relative, in.clip.xy);
+        result = shade(base, normal, in.relative, in.clip.xy);
     }
     return vec4<f32>(faded_by_depth(result.rgb, in.relative), result.a * in.fade);
 }
@@ -464,15 +505,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) v
 fn fs_fade(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
     return face_color(in, facing == (in.det > 0.0), true);
 }
-
-// The place of an image on its geometry: the rows of the map to texture coordinates.
-struct ImagePlace {
-    across: vec4<f32>,
-    down: vec4<f32>,
-};
-@group(1) @binding(0) var<uniform> image_place: ImagePlace;
-@group(1) @binding(1) var image_pixels: texture_2d<f32>;
-@group(1) @binding(2) var image_sampler: sampler;
 
 @fragment
 fn fs_image(in: VertexOut) -> @location(0) vec4<f32> {

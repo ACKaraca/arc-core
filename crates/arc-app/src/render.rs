@@ -93,7 +93,7 @@ fn extents(objects: &[(ObjectId, Extraction)]) -> Option<(Point3, Point3)> {
                         }
                     }
                 }
-                RenderItem::Mesh(_) | RenderItem::Image(_) => {}
+                RenderItem::Mesh(_) | RenderItem::Image(_) | RenderItem::Surface(_) => {}
             }
         }
     }
@@ -218,7 +218,7 @@ fn darken_white(objects: &mut [(ObjectId, Extraction)]) {
                 .iter_mut()
                 .filter(|i| i.flags & (DRAFT_FILL | DRAFT_TEXT) != 0)
                 .for_each(|i| darken(&mut i.color)),
-            RenderItem::Image(_) => {}
+            RenderItem::Image(_) | RenderItem::Surface(_) => {}
         }
     }
 }
@@ -238,7 +238,7 @@ fn paint(
         .filter(|(_, e)| {
             e.items
                 .iter()
-                .any(|i| matches!(i, RenderItem::Mesh(_) | RenderItem::Image(_)))
+                .any(|i| !matches!(i, RenderItem::Lines(_) | RenderItem::Curves(_)))
         })
         .map(|(id, _)| *id)
         .collect();

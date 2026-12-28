@@ -125,8 +125,9 @@ fn upload(gpu: &Gpu, pixels: &Bitmap) -> wgpu::TextureView {
 }
 
 impl Textures {
-    /// The texture and bind group of `item`, uploaded when no item has its pixels yet.
-    pub(crate) fn paint(&mut self, gpu: &Gpu, item: &ImageItem) -> Painted {
+    /// The texture and bind group of `item`, uploaded when no item has its pixels yet. With
+    /// `covers` the image repeats over the faces of the item.
+    pub(crate) fn paint(&mut self, gpu: &Gpu, item: &ImageItem, covers: bool) -> Painted {
         let texture = Arc::clone(
             self.by_pixels
                 .entry(Arc::as_ptr(&item.pixels) as usize)
@@ -137,48 +138,8 @@ impl Textures {
                     })
                 }),
         );
-        let device = gpu.device();
-        let mut bytes = Vec::with_capacity(32);
-        for [x, y, one] in item.place {
-            for v in [x, y, one, 0.0] {
-                bytes.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        let place = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("arc-gpu image place"),
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        gpu.queue().write_buffer(&place, 0, &bytes);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("arc-gpu image"),
-            // Close up, the pixels of the image are shown as they are.
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..wgpu::SamplerDescriptor::default()
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("arc-gpu image"),
-            layout: &layout(device),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: place.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&texture.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
         Painted {
-            group,
+            group: bind(gpu.device(), gpu.queue(), &texture.view, item.place, covers),
             _texture: texture,
         }
     }
@@ -191,6 +152,68 @@ impl Textures {
     pub(crate) fn is_empty(&self) -> bool {
         self.by_pixels.is_empty()
     }
+}
+
+/// The bind group of an image at `place`; with `covers` it repeats over faces.
+pub(crate) fn bind(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    view: &wgpu::TextureView,
+    place: [[f32; 3]; 2],
+    covers: bool,
+) -> wgpu::BindGroup {
+    let mut bytes = Vec::with_capacity(32);
+    for [x, y, one] in place {
+        for v in [x, y, one, f32::from(u8::from(covers))] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let place = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("arc-gpu image place"),
+        size: bytes.len() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&place, 0, &bytes);
+    let address = if covers {
+        wgpu::AddressMode::Repeat
+    } else {
+        wgpu::AddressMode::ClampToEdge
+    };
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("arc-gpu image"),
+        // Close up, the pixels of a placed image are shown as they are.
+        mag_filter: if covers {
+            wgpu::FilterMode::Linear
+        } else {
+            wgpu::FilterMode::Nearest
+        },
+        address_mode_u: address,
+        address_mode_v: address,
+        // Faces are seen at a slant, where one mip level is too coarse along them.
+        anisotropy_clamp: if covers { 8 } else { 1 },
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..wgpu::SamplerDescriptor::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("arc-gpu image"),
+        layout: &layout(device),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: place.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    })
 }
 
 /// Whether the place of `item` is a number everywhere.
