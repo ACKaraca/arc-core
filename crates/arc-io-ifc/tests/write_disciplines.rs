@@ -20,7 +20,7 @@ use arc_io_ifc::{IfcFile, Parameter, ReadOptions, WriteModel, WriteOptions, code
 const STOREY: u128 = 0x100;
 
 /// Every new kind with its IFC entity and one predefined value (none for a mesh).
-const KINDS: [(ElementKind, &str, Option<&str>); 24] = [
+const KINDS: [(ElementKind, &str, Option<&str>); 32] = [
     (ElementKind::Footing, "IFCFOOTING", Some("PAD_FOOTING")),
     (ElementKind::Pile, "IFCPILE", Some("BORED")),
     (
@@ -84,6 +84,30 @@ const KINDS: [(ElementKind, &str, Option<&str>); 24] = [
     ),
     (ElementKind::Pump, "IFCPUMP", Some("CIRCULATOR")),
     (ElementKind::Boiler, "IFCBOILER", Some("WATER")),
+    (
+        ElementKind::AudioVisualAppliance,
+        "IFCAUDIOVISUALAPPLIANCE",
+        Some("AMPLIFIER"),
+    ),
+    (ElementKind::Coil, "IFCCOIL", Some("DXCOOLINGCOIL")),
+    (
+        ElementKind::CommunicationsAppliance,
+        "IFCCOMMUNICATIONSAPPLIANCE",
+        Some("ANTENNA"),
+    ),
+    (
+        ElementKind::DuctSilencer,
+        "IFCDUCTSILENCER",
+        Some("FLATOVAL"),
+    ),
+    (ElementKind::Fan, "IFCFAN", Some("CENTRIFUGALAIRFOIL")),
+    (ElementKind::Filter, "IFCFILTER", Some("AIRPARTICLEFILTER")),
+    (ElementKind::FlowMeter, "IFCFLOWMETER", Some("ENERGYMETER")),
+    (
+        ElementKind::UnitaryControlElement,
+        "IFCUNITARYCONTROLELEMENT",
+        Some("ALARMPANEL"),
+    ),
     (
         ElementKind::GeographicElement,
         "IFCGEOGRAPHICELEMENT",

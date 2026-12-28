@@ -364,6 +364,22 @@ pub enum ElementKind {
     Pump,
     /// `IfcBoiler`.
     Boiler,
+    /// `IfcAudioVisualAppliance`.
+    AudioVisualAppliance,
+    /// `IfcCoil`.
+    Coil,
+    /// `IfcCommunicationsAppliance`.
+    CommunicationsAppliance,
+    /// `IfcDuctSilencer`.
+    DuctSilencer,
+    /// `IfcFan`.
+    Fan,
+    /// `IfcFilter`.
+    Filter,
+    /// `IfcFlowMeter`.
+    FlowMeter,
+    /// `IfcUnitaryControlElement`.
+    UnitaryControlElement,
     /// `IfcGeographicElement` (`PredefinedType` `TERRAIN`).
     GeographicElement,
 }
@@ -422,6 +438,14 @@ impl ElementKind {
             Self::FireSuppressionTerminal => "IFCFIRESUPPRESSIONTERMINAL",
             Self::Pump => "IFCPUMP",
             Self::Boiler => "IFCBOILER",
+            Self::AudioVisualAppliance => "IFCAUDIOVISUALAPPLIANCE",
+            Self::Coil => "IFCCOIL",
+            Self::CommunicationsAppliance => "IFCCOMMUNICATIONSAPPLIANCE",
+            Self::DuctSilencer => "IFCDUCTSILENCER",
+            Self::Fan => "IFCFAN",
+            Self::Filter => "IFCFILTER",
+            Self::FlowMeter => "IFCFLOWMETER",
+            Self::UnitaryControlElement => "IFCUNITARYCONTROLELEMENT",
             Self::GeographicElement => "IFCGEOGRAPHICELEMENT",
         }
     }
@@ -670,6 +694,71 @@ impl ElementKind {
                 "VERTICALTURBINE",
             ],
             Self::Boiler => &["WATER", "STEAM"],
+            Self::AudioVisualAppliance => &[
+                "AMPLIFIER",
+                "CAMERA",
+                "DISPLAY",
+                "MICROPHONE",
+                "PLAYER",
+                "PROJECTOR",
+                "RECEIVER",
+                "SPEAKER",
+                "SWITCHER",
+                "TELEPHONE",
+                "TUNER",
+            ],
+            Self::Coil => &[
+                "DXCOOLINGCOIL",
+                "ELECTRICHEATINGCOIL",
+                "GASHEATINGCOIL",
+                "HYDRONICCOIL",
+                "STEAMHEATINGCOIL",
+                "WATERCOOLINGCOIL",
+                "WATERHEATINGCOIL",
+            ],
+            Self::CommunicationsAppliance => &[
+                "ANTENNA",
+                "COMPUTER",
+                "FAX",
+                "GATEWAY",
+                "MODEM",
+                "NETWORKAPPLIANCE",
+                "NETWORKBRIDGE",
+                "NETWORKHUB",
+                "PRINTER",
+                "REPEATER",
+                "ROUTER",
+                "SCANNER",
+            ],
+            Self::DuctSilencer => &["FLATOVAL", "RECTANGULAR", "ROUND"],
+            Self::Fan => &[
+                "CENTRIFUGALAIRFOIL",
+                "CENTRIFUGALBACKWARDINCLINEDCURVED",
+                "CENTRIFUGALFORWARDCURVED",
+                "CENTRIFUGALRADIAL",
+                "PROPELLORAXIAL",
+                "TUBEAXIAL",
+                "VANEAXIAL",
+            ],
+            Self::Filter => &[
+                "AIRPARTICLEFILTER",
+                "COMPRESSEDAIRFILTER",
+                "ODORFILTER",
+                "OILFILTER",
+                "STRAINER",
+                "WATERFILTER",
+            ],
+            Self::FlowMeter => &["ENERGYMETER", "GASMETER", "OILMETER", "WATERMETER"],
+            Self::UnitaryControlElement => &[
+                "ALARMPANEL",
+                "CONTROLPANEL",
+                "GASDETECTIONPANEL",
+                "HUMIDISTAT",
+                "INDICATORPANEL",
+                "MIMICPANEL",
+                "THERMOSTAT",
+                "WEATHERSTATION",
+            ],
             Self::GeographicElement => &["TERRAIN"],
             Self::Plate => &["CURTAIN_PANEL", "SHEET"],
             Self::Member => &[
@@ -1054,6 +1143,14 @@ impl ElementType {
             ElementKind::FireSuppressionTerminal => Some("IFCFIRESUPPRESSIONTERMINALTYPE"),
             ElementKind::Pump => Some("IFCPUMPTYPE"),
             ElementKind::Boiler => Some("IFCBOILERTYPE"),
+            ElementKind::AudioVisualAppliance => Some("IFCAUDIOVISUALAPPLIANCETYPE"),
+            ElementKind::Coil => Some("IFCCOILTYPE"),
+            ElementKind::CommunicationsAppliance => Some("IFCCOMMUNICATIONSAPPLIANCETYPE"),
+            ElementKind::DuctSilencer => Some("IFCDUCTSILENCERTYPE"),
+            ElementKind::Fan => Some("IFCFANTYPE"),
+            ElementKind::Filter => Some("IFCFILTERTYPE"),
+            ElementKind::FlowMeter => Some("IFCFLOWMETERTYPE"),
+            ElementKind::UnitaryControlElement => Some("IFCUNITARYCONTROLELEMENTTYPE"),
             ElementKind::GeographicElement => Some("IFCGEOGRAPHICELEMENTTYPE"),
             ElementKind::Opening
             | ElementKind::Space
@@ -1768,6 +1865,14 @@ fn is_generic_part(kind: ElementKind) -> bool {
             | ElementKind::FireSuppressionTerminal
             | ElementKind::Pump
             | ElementKind::Boiler
+            | ElementKind::AudioVisualAppliance
+            | ElementKind::Coil
+            | ElementKind::CommunicationsAppliance
+            | ElementKind::DuctSilencer
+            | ElementKind::Fan
+            | ElementKind::Filter
+            | ElementKind::FlowMeter
+            | ElementKind::UnitaryControlElement
             | ElementKind::GeographicElement
     )
 }
