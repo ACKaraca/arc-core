@@ -107,7 +107,8 @@ pub use secret::{SecretAction, SecretField};
 pub use snap::{MarkerShape, Snap, SnapKind};
 pub use style::{Preview, StyleEntry, StyleKind, StylePicker};
 pub use table::{
-    CellRef, ColumnInfo, Selection, Sort, SortDirection, TableCommands, TableSource, TableView,
+    CellLook, CellRef, ColumnInfo, Selection, Sort, SortDirection, TableCommands, TableSource,
+    TableView,
 };
 pub use text::{
     Direction, Fallback, Localize, Message, decimal_separator, fold_case, matches_filter, resolve,

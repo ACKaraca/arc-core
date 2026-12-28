@@ -37,15 +37,15 @@ use std::ops::Range;
 use arc_base::error::Value;
 use arc_base::{Error, Result};
 use egui::{
-    CursorIcon, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, Rect, Role, Sense, Stroke,
-    StrokeKind, TextEdit, TextStyle, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Color32, CursorIcon, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, Rect, Role, Sense,
+    Stroke, StrokeKind, TextEdit, TextStyle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::command::Intent;
 use crate::error::codes;
 use crate::table_model::{self, MAX_SORT_KEYS};
 use crate::text::{Direction, Localize, Message, messages, resolve};
-use crate::theme::tokens;
+use crate::theme::{Theme, tokens};
 use crate::{controls, fonts};
 
 /// The most columns shown; the columns beyond are not drawn.
@@ -117,6 +117,29 @@ pub struct ColumnInfo {
     pub sortable: bool,
 }
 
+/// How a source wants one cell to stand out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CellLook {
+    /// The color of the text; without it the theme's, or on a `background` black or white,
+    /// whichever reads better.
+    pub text: Option<Color32>,
+    /// The color behind the text.
+    pub background: Option<Color32>,
+    /// Bold text.
+    pub strong: bool,
+}
+
+impl CellLook {
+    /// The color of the text where the theme's is `usual`.
+    fn text_color(self, usual: Color32) -> Color32 {
+        self.text.unwrap_or_else(|| match self.background {
+            Some(c) if c.intensity() > 0.5 => Color32::BLACK,
+            Some(_) => Color32::WHITE,
+            None => usual,
+        })
+    }
+}
+
 /// A table's data, read by the view for the rows and columns it draws.
 pub trait TableSource {
     /// The number of rows.
@@ -144,6 +167,10 @@ pub trait TableSource {
     fn editable(&self, _row: usize, _column: usize) -> bool {
         false
     }
+    /// How cell (`row`, `column`) stands out. The default is like every other cell.
+    fn look(&self, _row: usize, _column: usize) -> CellLook {
+        CellLook::default()
+    }
     /// An opaque key of row `row` (a product's own row identifier), copied as `row_key` into the
     /// edit intent and into each pasted cell, so the product need not map indices back. The
     /// view never reads it. The default is no key.
@@ -154,6 +181,29 @@ pub trait TableSource {
     /// [`TableSource::row_key`]. The default is no key.
     fn column_key(&self, _column: usize) -> Option<String> {
         None
+    }
+}
+
+/// Paints what is behind the text of `cell`. A colored cell keeps its color under the mark of the
+/// selection.
+fn ground(
+    painter: &egui::Painter,
+    cell: Rect,
+    background: Option<Color32>,
+    selected: bool,
+    t: &Theme,
+) {
+    if let Some(color) = background {
+        // Above the line below the row.
+        let inside = cell.with_max_y(cell.bottom() - t.metrics.stroke);
+        painter.rect_filled(inside, 0.0, color);
+    }
+    if selected {
+        let mark = match background {
+            Some(_) => t.colors.accent.gamma_multiply(0.25),
+            None => t.colors.accent_subtle,
+        };
+        painter.rect_filled(cell, 0.0, mark);
     }
 }
 
@@ -969,6 +1019,7 @@ impl TableView {
             Vec::new()
         };
         let font: FontId = TextStyle::Body.resolve(ui.style());
+        let bold = FontId::new(font.size, fonts::semibold());
         let selection = self.selection();
         let cursor = self.cursor;
         let t = tokens(ui);
@@ -1017,13 +1068,14 @@ impl TableView {
                     double = Some(target);
                 }
                 let painter = ui.painter().with_clip_rect(visible);
-                if selection.as_ref().is_some_and(|s| s.contains(target)) {
-                    painter.rect_filled(cell, 0.0, t.colors.accent_subtle);
-                }
+                let look = source.look(row, column);
+                let selected = selection.as_ref().is_some_and(|s| s.contains(target));
+                ground(&painter, cell, look.background, selected, &t);
                 let shown: String = text.chars().take(MAX_CELL_CHARS).collect();
                 let area = cell.shrink2(vec2(t.metrics.padding_x, 0.0));
-                let galley =
-                    controls::elided(&painter, shown, font.clone(), t.colors.text, area.width());
+                let font = if look.strong { &bold } else { &font }.clone();
+                let color = look.text_color(t.colors.text);
+                let galley = controls::elided(&painter, shown, font, color, area.width());
                 controls::text_at_start(&painter, area, galley, g.rtl);
                 if cursor == Some(target) {
                     // The cursor cell is outlined; the ring is strong while the table has the keys.
@@ -1891,6 +1943,23 @@ pub fn parse_grid(text: &str) -> Result<Vec<Vec<String>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_on_a_colored_cell_reads_unless_the_source_colors_it() {
+        let usual = Color32::GRAY;
+        let on = |background| CellLook {
+            background: Some(background),
+            ..CellLook::default()
+        };
+        assert_eq!(CellLook::default().text_color(usual), usual);
+        assert_eq!(on(Color32::YELLOW).text_color(usual), Color32::BLACK);
+        assert_eq!(on(Color32::DARK_BLUE).text_color(usual), Color32::WHITE);
+        let red = CellLook {
+            text: Some(Color32::RED),
+            ..on(Color32::YELLOW)
+        };
+        assert_eq!(red.text_color(usual), Color32::RED);
+    }
     use proptest::prelude::*;
 
     #[test]
