@@ -17,7 +17,7 @@ use crate::error::codes;
 /// The largest SVG source accepted, in bytes.
 pub const MAX_SVG_BYTES: usize = 16 * 1024;
 /// The most icons one atlas holds.
-pub const MAX_ICONS: usize = 256;
+pub const MAX_ICONS: usize = 1024;
 /// The largest icon edge, in pixels.
 pub const MAX_EDGE_PX: u32 = 128;
 /// The longest icon name, in bytes.
@@ -139,9 +139,9 @@ impl IconAtlas {
         if !(1..=MAX_EDGE_PX).contains(&edge) {
             return Err(invalid("", "edge"));
         }
-        // At most 16 cells per row and column (MAX_ICONS = 256).
+        // At most 32 cells per row and column (MAX_ICONS = 1024).
         let count = u32::try_from(icons.len()).unwrap_or(1).max(1);
-        let columns = (1..=16).find(|c| c * c >= count).unwrap_or(16);
+        let columns = (1..=32).find(|c| c * c >= count).unwrap_or(32);
         let rows = count.div_ceil(columns);
         let cell = edge + 2 * PAD;
         let (width, height) = (columns * cell, rows * cell);
@@ -166,7 +166,7 @@ impl IconAtlas {
                     *texel = Color32::from_white_alpha(alpha);
                 }
             }
-            #[expect(clippy::cast_precision_loss, reason = "atlas sides are below 2^12")]
+            #[expect(clippy::cast_precision_loss, reason = "atlas sides are below 2^14")]
             let (w, h, x, y, e) = (
                 width as f32,
                 height as f32,
