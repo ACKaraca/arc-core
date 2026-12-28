@@ -131,8 +131,8 @@ return an `Intent` naming a command and never run one. Fallible functions return
   only for small details, geometry at least 2 units inside the box. Context that is not the subject
   is drawn at half opacity. Straight strokes lie on 0.75 + 1.5 n, so that they fall on whole pixels
   at 16 and 32 pixels.
-- `IconAtlas::build` rasterizes up to 256 icons, each source at most 16 KiB, at an edge of 1 to
-  128 pixels into square cells with one pixel of padding, at most 16 per row. Names are 1 to 64
+- `IconAtlas::build` rasterizes up to 1024 icons, each source at most 16 KiB, at an edge of 1 to
+  128 pixels into square cells with one pixel of padding, at most 32 per row. Names are 1 to 64
   lowercase letters, digits and `-`. Only coverage is kept: every texel is white with the icon's
   alpha. Drawing multiplies by a color token, so one atlas serves every theme. `edge_for` turns
   the icon token size and the pixels-per-point factor into the pixel edge.
@@ -233,7 +233,7 @@ The codes `arc-ui` owns; messages are in `locales/en-US/arc-ui.ftl`.
 | `ui.scale.out_of_range` | `invalid_input` | A UI scale is outside 75 % to 300 % |
 | `ui.icon.invalid` | `invalid_input` | An icon name or pixel edge is out of range, or its SVG source does not parse or has no size |
 | `ui.icon.too_large` | `limit_exceeded` | An SVG source exceeds 16 KiB |
-| `ui.icon.too_many` | `limit_exceeded` | An atlas would hold more than 256 icons |
+| `ui.icon.too_many` | `limit_exceeded` | An atlas would hold more than 1024 icons |
 | `ui.icon.duplicate` | `conflict` | An icon name occurs twice in one set |
 | `ui.menu.invalid` | `invalid_input` | A menu or toolbar has a malformed command identifier, label identifier or icon name |
 | `ui.menu.too_deep` | `limit_exceeded` | A menu nests more than 8 levels |
