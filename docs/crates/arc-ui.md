@@ -502,6 +502,8 @@ Objects are listed as hyphenated identifier texts.
 - The view never sorts data: the source applies the keys. `table_model::sort_rows` is a helper for
   a source. It orders row indices by a comparison of two rows in one column that the caller
   supplies, stable for ties and without copying cell data.
+- `TableSource::look(row, column)` colors the text and the ground of a cell and makes it bold
+  (`CellLook`), by default none. Text on a colored ground without a color of its own is black or white.
 - Edit keys: `TableSource::row_key(row)` and `column_key(column)` return an opaque text of the
   product's own (for example an object identifier and a field name), by default none. The edit
   intent and each cell of a paste intent carry them as `row_key` and `column_key` next to the
