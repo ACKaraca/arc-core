@@ -2166,7 +2166,9 @@ fn product_icons_are_checked_with_the_starter_set() {
     assert_eq!(code(&[icon("wall", "not svg")]), "ui.icon.invalid");
     assert_eq!(code(&[icon("Wall", svg)]), "ui.icon.invalid");
     assert_eq!(code(&[icon("check", svg)]), "ui.icon.duplicate");
-    let many: Vec<(String, String)> = (0..300).map(|i| icon(&format!("i{i}"), svg)).collect();
+    let many: Vec<(String, String)> = (0..=arc_ui::icons::MAX_ICONS)
+        .map(|i| icon(&format!("i{i}"), svg))
+        .collect();
     assert_eq!(code(&many), "ui.icon.too_many");
 }
 
