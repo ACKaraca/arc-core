@@ -106,6 +106,9 @@ pub fn encode(schema: &Schema, values: &[Option<Value>], limits: &Limits) -> Res
 ///
 /// - An older minor version holds a prefix of the fields; the fields appended since get their
 ///   default, or stay absent.
+/// - The same minor version may come from a build that did not have its last fields yet: a payload
+///   that ends before optional fields or fields with a default that `written_minor` appended gets
+///   those as an older one would.
 /// - A newer minor version holds the known fields followed by fields this schema does not know;
 ///   their bytes are returned in [`Decoded::trailing`]. The caller checks `written_minor`
 ///   against the versions the package declares.
@@ -127,7 +130,34 @@ pub fn decode(
             .with_detail("encoding", i64::from(encoding.code())));
     }
     input_within(bytes.len(), limits)?;
-    let known = schema.fields_at(written_minor);
+    let mut known = schema.fields_at(written_minor);
+    let failed = match decode_fields(schema, known, written_minor, bytes, limits) {
+        Err(error) if error.code() == codes::PAYLOAD_INVALID.code => error,
+        decoded => return decoded,
+    };
+    while let Some((last, rest)) = known.split_last()
+        && written_minor > 0
+        && last.since_minor == written_minor
+        && (last.optional || last.default.is_some())
+    {
+        known = rest;
+        if let Ok(decoded) = decode_fields(schema, known, written_minor, bytes, limits)
+            && decoded.trailing.is_empty()
+        {
+            return Ok(decoded);
+        }
+    }
+    Err(failed)
+}
+
+/// Decodes the payload as the fields `known`, the first ones of `schema`.
+fn decode_fields(
+    schema: &Schema,
+    known: &[FieldDecl],
+    written_minor: u32,
+    bytes: &[u8],
+    limits: &Limits,
+) -> Result<Decoded> {
     let context = Context::new(limits);
     let mut deserializer = postcard::Deserializer::from_bytes(bytes);
     let seed = FieldsSeed {
@@ -1034,6 +1064,36 @@ mod tests {
             .bytes;
         written_back.extend_from_slice(&read_by_old.trailing);
         assert_eq!(written_back, new_bytes);
+    }
+
+    #[test]
+    fn fields_a_minor_version_got_later_are_filled() {
+        let field = |name: &str| {
+            FieldDecl::new(name, ValueType::I64)
+                .optional()
+                .since_minor(1)
+        };
+        let base = FieldDecl::new("a", ValueType::I64);
+        let version = SchemaVersion::new(1, 1);
+        let first = Schema::new(version, vec![base.clone(), field("b")]);
+        let later = Schema::new(
+            version,
+            vec![base.clone(), field("b"), field("c"), field("d")],
+        );
+        let values = [Some(Value::I64(7)), Some(Value::I64(8))];
+        let bytes = encode(&first, &values, &Limits::DEFAULT).unwrap().bytes;
+        let read = |schema: &Schema, bytes: &[u8]| {
+            decode(schema, 1, Encoding::Postcard, bytes, &Limits::DEFAULT)
+        };
+        assert_eq!(
+            read(&later, &bytes).unwrap().values,
+            [Some(Value::I64(7)), Some(Value::I64(8)), None, None]
+        );
+        // One that ends inside of a field, or before a field it needs, is still broken.
+        assert_eq!(code(read(&later, &[0x80])), "doc.payload.invalid");
+        let needed = FieldDecl::new("c", ValueType::I64).since_minor(1);
+        let strict = Schema::new(version, vec![base, field("b"), needed]);
+        assert_eq!(code(read(&strict, &bytes)), "doc.payload.invalid");
     }
 
     #[test]
