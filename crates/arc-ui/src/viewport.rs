@@ -797,6 +797,13 @@ fn paint_grid(
     }
 }
 
+/// Whether a floating window lies between the viewport of `ui` and the point `p`. The input
+/// beside the pointer does not count: a fast move would take the drawing away for a frame.
+fn under_window(ui: &Ui, p: Pos2) -> bool {
+    let top = ui.ctx().layer_id_at(p);
+    top.is_some_and(|top| top != ui.layer_id() && top.order == egui::Order::Middle)
+}
+
 /// Paints the crosshair at `pointer`: two lines across `rect` with a small gap at the pointer,
 /// in the text color. The pointer itself is hidden while it is over the viewport.
 pub fn paint_crosshair(ui: &Ui, rect: Rect, colors: &Colors, pointer: Pos2) {
@@ -945,7 +952,7 @@ fn collect_events(
             .filter(|(e, next)| !(passing(e) && next.is_some_and(passing)))
             .map(|(e, _)| e)
             .filter_map(|e| match *e {
-                Event::PointerMoved(p) if pressed || rect.contains(p) => {
+                Event::PointerMoved(p) if pressed || (rect.contains(p) && !under_window(ui, p)) => {
                     Some(ViewEvent::Moved(to_px(p)))
                 }
                 Event::PointerMoved(_) => Some(ViewEvent::Left),

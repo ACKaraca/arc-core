@@ -4246,6 +4246,8 @@ fn cube_and_crosshair(
     if !out.over
         && let Some(pointer) = ui.input(|i| i.pointer.latest_pos())
         && rect.contains(pointer)
+        // Over a window, menu or input the pointer itself stays visible.
+        && ui.ctx().layer_id_at(pointer).is_none_or(|top| top == ui.layer_id())
     {
         let pointer = at.filter(|p| rect.contains(*p)).unwrap_or(pointer);
         match icon {
