@@ -380,6 +380,16 @@ impl Handler {
         }
         let ctx = egui::Context::default();
         platform::install_fonts(&ctx);
+        // Work on another thread that finishes wakes the sleeping window. A weak reference: the
+        // thread may outlive the window.
+        let sleeping = Arc::downgrade(&window);
+        ctx.set_request_repaint_callback(move |info| {
+            if info.delay.is_zero()
+                && let Some(window) = sleeping.upgrade()
+            {
+                window.request_redraw();
+            }
+        });
         #[allow(clippy::cast_possible_truncation, reason = "a scale factor")]
         let scale = window.scale_factor() as f32;
         let max_side = usize::try_from(self.gpu.device().limits().max_texture_dimension_2d).ok();

@@ -299,6 +299,8 @@ impl ViewPicker for Fake {
 struct Two {
     widgets: [ViewportWidget; 3],
     frames: [ViewFrame; 3],
+    /// Whether a floating window lies over the first viewport.
+    covered: bool,
 }
 
 impl Two {
@@ -308,7 +310,13 @@ impl Two {
         let commands = ViewportCommands::default();
         let tolerance = Tolerance::DEFAULT;
         let frames = self.frames;
+        let covered = self.covered;
         let outs = pass(ctx, events, |ui| {
+            if covered {
+                egui::Window::new("Figures")
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| ui.allocate_space(egui::vec2(100.0, 100.0)));
+            }
             let mut outs = Vec::new();
             ui.columns(3, |cols| {
                 for ((col, widget), frame) in cols.iter_mut().zip(&mut self.widgets).zip(&frames) {
@@ -354,6 +362,7 @@ fn several_viewports_select_identically_with_independent_or_linked_cameras() {
             ViewportWidget::new(),
         ],
         frames: [top(100.0), top(100.0), top(100.0)],
+        covered: false,
     };
     let ctx = egui::Context::default();
     let outs = views.show(&ctx, vec![]);
@@ -610,6 +619,31 @@ fn the_viewport_exposes_its_name_role_selection_and_prompt() {
 }
 
 #[test]
+fn the_pointer_over_a_window_highlights_nothing_under_it() {
+    let mut views = Two {
+        widgets: [
+            ViewportWidget::new(),
+            ViewportWidget::new(),
+            ViewportWidget::new(),
+        ],
+        frames: [top(100.0), top(100.0), top(100.0)],
+        covered: false,
+    };
+    let ctx = egui::Context::default();
+    let on = views.show(&ctx, vec![])[0].response.rect.min + egui::vec2(20.0, 20.0);
+    let mut moved = |covered, by| {
+        views.covered = covered;
+        views.show(&ctx, vec![]);
+        let to = on + egui::vec2(by, 0.0);
+        let events = vec![egui::Event::PointerMoved(to)];
+        views.show(&ctx, events)[0].hover
+    };
+    assert_eq!(moved(false, 0.0), Some(ObjectId::from_u128(1)));
+    assert_eq!(moved(true, 1.0), None);
+    assert_eq!(moved(false, 2.0), Some(ObjectId::from_u128(1)));
+}
+
+#[test]
 fn a_touchpad_scroll_pans_both_ways_and_a_wheel_zooms() {
     let link = ViewLink::new();
     let mut views = Two {
@@ -619,6 +653,7 @@ fn a_touchpad_scroll_pans_both_ways_and_a_wheel_zooms() {
             ViewportWidget::new(),
         ],
         frames: [top(100.0), top(100.0), top(100.0)],
+        covered: false,
     };
     let ctx = egui::Context::default();
     let origin = views.show(&ctx, vec![])[2].response.rect.min;
