@@ -289,14 +289,24 @@ pub fn banners(
 
 /// Draws the question about closing the document `name` with unsaved changes as a modal: Save,
 /// Discard or Cancel (Escape cancels). The shell asks it when the platform has no native dialog.
-pub fn close_question(ui: &Ui, name: &str, localize: &dyn Localize, choices: &mut Vec<Choice>) {
+/// `draft` is the message of unfinished work ([`super::Interaction::unfinished`]), asked instead.
+pub fn close_question(
+    ui: &Ui,
+    name: &str,
+    draft: Option<&str>,
+    localize: &dyn Localize,
+    choices: &mut Vec<Choice>,
+) {
     use crate::application::CloseAnswer;
     let modal = dialog(ui, "arc-app-close").show(ui.ctx(), |ui| {
         let m = tokens(ui).metrics;
         ui.set_width(m.row_height * 16.0);
         ui.heading(name);
         ui.add_space(m.spacing);
-        ui.label(UNSAVED.text(localize));
+        match draft {
+            Some(id) => ui.label(arc_ui::resolve(localize, id, &[])),
+            None => ui.label(UNSAVED.text(localize)),
+        };
         ui.add_space(m.margin);
         ends_row(ui, |ui| {
             let save = controls::primary_button(CLOSE_SAVE.text(localize));

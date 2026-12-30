@@ -709,6 +709,8 @@ struct Seen {
     tab_selection: Vec<arc_base::ObjectId>,
     /// The pieces of work the controller has left.
     work: usize,
+    /// The question of `Interaction::unfinished`.
+    unfinished: Option<&'static str>,
 }
 
 /// A controller that keeps a prompt, one option and one history line, consumes viewport clicks
@@ -784,6 +786,10 @@ impl shell::Interaction for FakeController {
         menu.iter()
             .map(|label| shell::ContextEntry::command(label.clone(), "test.menu"))
             .collect()
+    }
+
+    fn unfinished(&self, _: &shell::InteractionContext<'_>) -> Option<&'static str> {
+        self.seen.lock().unwrap().unfinished
     }
 
     fn take_view(&mut self) -> Option<shell::ViewRequest> {
@@ -1895,6 +1901,25 @@ fn controlled(
     open_new_document(&mut shell, &mut app, &ctx);
     frame(&mut shell, &mut app, &ctx, Vec::new(), Vec::new(), false);
     (dir, seen, app, shell, ctx)
+}
+
+#[test]
+fn closing_a_tab_with_unfinished_work_asks_although_the_document_is_unchanged() {
+    let (_dir, seen, mut app, mut shell, _ctx) = controlled("unfinished", &[]);
+    seen.lock().unwrap().unfinished = Some("app-dialog-unsaved");
+    let tab = app.active().unwrap();
+    assert!(!app.tab(tab).unwrap().is_dirty());
+    let mut dialogs = FakeDialogs {
+        close: vec![CloseAnswer::Cancel, CloseAnswer::Discard],
+        ..FakeDialogs::default()
+    };
+    let close = Request::AskClose(tab);
+    let done = platform::carry_out(&mut shell, &mut app, &mut dialogs, &close).unwrap();
+    assert_eq!(done, Done::Closed(Closed::Cancelled));
+    assert_eq!(app.tabs().len(), 1);
+    let done = platform::carry_out(&mut shell, &mut app, &mut dialogs, &close).unwrap();
+    assert_eq!(done, Done::Closed(Closed::Closed));
+    assert!(app.tabs().is_empty());
 }
 
 #[test]

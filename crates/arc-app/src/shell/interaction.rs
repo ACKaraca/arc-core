@@ -133,6 +133,14 @@ pub trait Interaction: Send {
         None
     }
 
+    /// Work of the controller that is not in the document and is lost when the tab closes, such as
+    /// an editing session: the message identifier of the question the shell then asks before it
+    /// closes the tab (Save saves the document, Discard closes without saving, Cancel keeps the
+    /// tab). The default is none, so only a document with unsaved changes is asked about.
+    fn unfinished(&self, _cx: &InteractionContext<'_>) -> Option<&'static str> {
+        None
+    }
+
     /// The tab of the controller is closing: the shell calls this once, before the tab's
     /// document is closed and the controller is dropped. It is the last call of the controller,
     /// so an undo group it began or a prompt it left open is ended here. The context's
