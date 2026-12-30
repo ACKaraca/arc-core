@@ -30,6 +30,9 @@ pub enum ShellAction {
     ShowPanel(String),
     /// Hides a panel.
     HidePanel(String),
+    /// Moves a panel into a window of its own at `[x, y, width, height]`; a panel that is not in
+    /// the layout stays out.
+    FloatPanel(String, [f32; 4]),
     /// Shows the main window on the whole screen, or gives it its frame back.
     FullScreen,
     /// Puts the product's default layout back.

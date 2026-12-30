@@ -2878,6 +2878,7 @@ impl Shell {
                 chrome::show_panel(&mut self.layout, &self.default_layout, &panel)
             }
             ShellAction::HidePanel(panel) => self.layout.close(&panel),
+            ShellAction::FloatPanel(panel, rect) => self.layout.float(&panel, rect),
             ShellAction::Workspace(action) => self.workspace_action(action),
             ShellAction::FullScreen => {
                 self.shell_command(app, commands::FULL_SCREEN, Map::new(), requests)
