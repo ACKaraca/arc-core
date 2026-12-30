@@ -145,7 +145,13 @@ pub enum ToolItem {
 /// The drawing function of a [`ToolItem::Custom`]: it gets the active tab and returns what the
 /// user asked for, carried out like the reply of any other item.
 #[derive(Clone)]
-pub struct CustomItem(pub Arc<CustomFn>);
+pub struct CustomItem {
+    /// Draws the controls.
+    pub draw: Arc<CustomFn>,
+    /// Whether the controls stand for the options strip: it is not drawn while their tab is
+    /// current and unfolded, and the tab takes its room.
+    pub replaces_options: bool,
+}
 
 /// The function of a [`CustomItem`].
 pub type CustomFn = dyn Fn(&mut Ui, Option<TabId>) -> Option<ToolReply> + Send + Sync;
@@ -1406,7 +1412,7 @@ fn draw_wide(
             ui.separator();
         }
         ToolView::Custom { item, tab } => {
-            if let Some(asked) = (item.0)(ui, *tab) {
+            if let Some(asked) = (item.draw)(ui, *tab) {
                 *reply = Some(asked);
             }
         }
@@ -1445,6 +1451,8 @@ pub struct GroupView {
 
 /// The command tabs of a frame: the shown tabs and the groups of the current one.
 pub struct CommandBarView {
+    /// Whether the current tab stands for the options strip.
+    pub replaces_options: bool,
     /// Where the per-window state is kept.
     pub state_id: egui::Id,
     /// The shown tabs, in order.
@@ -1516,7 +1524,9 @@ pub fn command_bar(
             })
             .collect()
     });
+    let replaces_options = !collapsed && tabs.get(current).is_some_and(replaces_options);
     Some(CommandBarView {
+        replaces_options,
         state_id,
         heads,
         current,
@@ -1531,6 +1541,14 @@ fn draws_itself(tab: &CommandTab) -> bool {
         .iter()
         .flat_map(|g| &g.items)
         .any(|i| matches!(i, ToolItem::Custom(_)))
+}
+
+/// Whether the tab holds controls that stand for the options strip.
+fn replaces_options(tab: &CommandTab) -> bool {
+    tab.groups
+        .iter()
+        .flat_map(|g| &g.items)
+        .any(|i| matches!(i, ToolItem::Custom(c) if c.replaces_options))
 }
 
 fn edit_state(ctx: &egui::Context, id: egui::Id, edit: impl FnOnce(&mut CommandTabsState)) {
@@ -1738,8 +1756,16 @@ fn show_ribbon(ui: &mut Ui, bar: &CommandBarView, look: &Look<'_>, reply: &mut O
             }
             let shown = area.show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    // The same height for every tab: a group is a row and its label.
-                    ui.set_min_height(Sizes::of(ui).group());
+                    // The same height for every tab: a group is a row and its label. A tab that
+                    // stands for the options strip takes its room too, so the drawing under it
+                    // does not move.
+                    let strip = if bar.replaces_options {
+                        let m = tokens(ui).metrics;
+                        m.row_height + m.spacing * 2.0
+                    } else {
+                        0.0
+                    };
+                    ui.set_min_height(Sizes::of(ui).group() + strip);
                     for (n, group) in bar.groups.iter().enumerate() {
                         if n > 0 {
                             group_line(ui);
@@ -2072,6 +2098,7 @@ mod tests {
 
     fn ribbon_bar() -> CommandBarView {
         CommandBarView {
+            replaces_options: false,
             state_id: egui::Id::unique("ribbon-test"),
             heads: vec![TabHead {
                 index: 0,
@@ -2379,7 +2406,10 @@ mod tests {
 
     #[test]
     fn a_tab_with_its_own_controls_is_told_apart() {
-        let item = CustomItem(Arc::new(|_, _| None));
+        let item = CustomItem {
+            draw: Arc::new(|_, _| None),
+            replaces_options: true,
+        };
         let tab = |items| CommandTab {
             label: "t".to_owned(),
             groups: vec![CommandGroup {
@@ -2433,6 +2463,7 @@ mod tests {
             contextual: false,
         };
         let bar = CommandBarView {
+            replaces_options: false,
             state_id: egui::Id::NULL.with("tabs"),
             heads: vec![head(0, "Home"), head(1, "Draw")],
             current: 1,
@@ -2473,6 +2504,7 @@ mod tests {
         let id = egui::Id::NULL.with("tabs");
         for events in events {
             let bar = CommandBarView {
+                replaces_options: false,
                 state_id: id,
                 heads: ["Home", "Draw"]
                     .iter()

@@ -1152,7 +1152,9 @@ needs no window:
   the user chooses it. Labels and hints are message
   identifiers like `ToolItem::Button`, and a click submits the item's `line`.
   A tab may hold `ToolItem::Custom`, controls the product draws itself and answers with a
-  `ToolReply`; a contextual tab with one becomes current also while tabs are only offered.
+  `ToolReply`; a contextual tab with one becomes current also while tabs are only offered. With
+  `CustomItem::replaces_options` (off unless the product sets it) the options strip is not
+  drawn while the tab is current and unfolded, and the tab takes its room.
 - `ShellConfig::quick_access` items draw as icon-only buttons in the title row after the
   menus, with the label and hint as the tooltip.
 - The status bar shows the cursor coordinates (a pale placeholder while the pointer is outside a

@@ -2174,7 +2174,9 @@ impl Shell {
             ctx.run_ui(input.raw, |ui| {
                 if main {
                     chrome::show_frame(ui, &chrome_frame, &mut actions);
-                    if let Some(view) = view.as_deref_mut() {
+                    if let Some(view) = view.as_deref_mut()
+                        && !commands.as_ref().is_some_and(|c| c.replaces_options)
+                    {
                         show_options(ui, view, input.localize, &mut actions);
                     }
                 }
