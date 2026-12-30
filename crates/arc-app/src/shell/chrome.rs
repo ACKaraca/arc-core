@@ -137,11 +137,23 @@ pub enum ToolItem {
     },
     /// A gap between groups.
     Separator,
+    /// Controls the product draws itself. A contextual command tab that holds one becomes
+    /// current when it appears, also while contextual tabs are only offered.
+    Custom(CustomItem),
 }
+
+/// The drawing function of a [`ToolItem::Custom`]: it gets the active tab and returns what the
+/// user asked for, carried out like the reply of any other item.
+#[derive(Clone)]
+pub struct CustomItem(pub Arc<CustomFn>);
+
+/// The function of a [`CustomItem`].
+pub type CustomFn = dyn Fn(&mut Ui, Option<TabId>) -> Option<ToolReply> + Send + Sync;
 
 impl std::fmt::Debug for ToolItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Custom(_) => f.write_str("Custom"),
             Self::Button { label, line, .. } => write!(f, "Button({label}, {line})"),
             Self::IconButton {
                 label, line, icon, ..
@@ -1020,6 +1032,13 @@ pub enum ToolView {
     },
     /// A gap.
     Separator,
+    /// Controls the product draws itself.
+    Custom {
+        /// The drawing function.
+        item: CustomItem,
+        /// The active tab.
+        tab: Option<TabId>,
+    },
 }
 
 /// Reads the toolbar items for the active tab and localizes their labels; the button whose line is
@@ -1073,6 +1092,10 @@ pub fn tool_views(
                 size: *size,
             },
             ToolItem::Separator => ToolView::Separator,
+            ToolItem::Custom(item) => ToolView::Custom {
+                item: item.clone(),
+                tab,
+            },
         })
         .collect()
 }
@@ -1382,6 +1405,11 @@ fn draw_wide(
         ToolView::Separator => {
             ui.separator();
         }
+        ToolView::Custom { item, tab } => {
+            if let Some(asked) = (item.0)(ui, *tab) {
+                *reply = Some(asked);
+            }
+        }
     }
 }
 
@@ -1462,7 +1490,8 @@ pub fn command_bar(
     let mut state: CommandTabsState = ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
     // An offered tab is not one that takes over when it appears.
     state.update(&visible, &|i| {
-        !offer_contextual && tabs.get(i).is_some_and(|t| t.context.is_some())
+        tabs.get(i)
+            .is_some_and(|t| t.context.is_some() && (!offer_contextual || draws_itself(t)))
     });
     let current = state.current(&visible)?;
     let collapsed = state.collapsed;
@@ -1494,6 +1523,14 @@ pub fn command_bar(
         collapsed,
         groups,
     })
+}
+
+/// Whether the tab holds controls the product draws itself.
+fn draws_itself(tab: &CommandTab) -> bool {
+    tab.groups
+        .iter()
+        .flat_map(|g| &g.items)
+        .any(|i| matches!(i, ToolItem::Custom(_)))
 }
 
 fn edit_state(ctx: &egui::Context, id: egui::Id, edit: impl FnOnce(&mut CommandTabsState)) {
@@ -2338,6 +2375,21 @@ mod tests {
         assert_eq!(*axis, Axis::Horizontal);
         assert!((fraction - (1.0 - UNPLACED_SHARE)).abs() < 1e-6);
         assert!(first_present(second, &|p| p == "log").is_some());
+    }
+
+    #[test]
+    fn a_tab_with_its_own_controls_is_told_apart() {
+        let item = CustomItem(Arc::new(|_, _| None));
+        let tab = |items| CommandTab {
+            label: "t".to_owned(),
+            groups: vec![CommandGroup {
+                label: "g".to_owned(),
+                items,
+            }],
+            context: None,
+        };
+        assert!(draws_itself(&tab(vec![ToolItem::Custom(item)])));
+        assert!(!draws_itself(&tab(vec![ToolItem::Separator])));
     }
 
     #[test]

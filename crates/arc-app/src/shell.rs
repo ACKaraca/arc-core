@@ -33,9 +33,9 @@ pub mod workspaces;
 
 pub use assistant::AssistantPanel;
 pub use chrome::{
-    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
-    InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice, StatusItem, StatusProbe,
-    StatusToggle, TabView, ToolItem, WorkPlaneProbe,
+    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, CustomFn,
+    CustomItem, DisplayProbe, InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice,
+    StatusItem, StatusProbe, StatusToggle, TabView, ToolItem, ToolReply, WorkPlaneProbe,
 };
 pub use interaction::{
     ContextEntry, DynamicOutput, Interaction, InteractionContext, InteractionOutput, KeyInput,
