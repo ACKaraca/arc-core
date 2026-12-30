@@ -33,9 +33,9 @@ pub mod workspaces;
 
 pub use assistant::AssistantPanel;
 pub use chrome::{
-    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
-    InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice, StatusItem, StatusProbe,
-    StatusToggle, TabView, ToolItem, WorkPlaneProbe,
+    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, CustomFn,
+    CustomItem, DisplayProbe, InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice,
+    StatusItem, StatusProbe, StatusToggle, TabView, ToolItem, ToolReply, WorkPlaneProbe,
 };
 pub use interaction::{
     ContextEntry, DynamicOutput, Interaction, InteractionContext, InteractionOutput, KeyInput,
@@ -2174,7 +2174,9 @@ impl Shell {
             ctx.run_ui(input.raw, |ui| {
                 if main {
                     chrome::show_frame(ui, &chrome_frame, &mut actions);
-                    if let Some(view) = view.as_deref_mut() {
+                    if let Some(view) = view.as_deref_mut()
+                        && !commands.as_ref().is_some_and(|c| c.replaces_options)
+                    {
                         show_options(ui, view, input.localize, &mut actions);
                     }
                 }
@@ -2876,6 +2878,7 @@ impl Shell {
                 chrome::show_panel(&mut self.layout, &self.default_layout, &panel)
             }
             ShellAction::HidePanel(panel) => self.layout.close(&panel),
+            ShellAction::FloatPanel(panel, rect) => self.layout.float(&panel, rect),
             ShellAction::Workspace(action) => self.workspace_action(action),
             ShellAction::FullScreen => {
                 self.shell_command(app, commands::FULL_SCREEN, Map::new(), requests)
