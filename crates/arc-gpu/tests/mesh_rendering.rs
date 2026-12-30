@@ -53,6 +53,7 @@ fn instances_carry_their_transforms_and_colors_and_face_the_headlight() {
         color,
         material: 3,
         flags: 0,
+        finish: arc_gpu::Finish::DEFAULT,
     };
     place(
         &mut scene,

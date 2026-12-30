@@ -124,6 +124,7 @@ fn every_mode_matches_its_analytic_picture_and_switching_writes_nothing() {
 }
 
 /// The analytic picture of `mode`.
+#[allow(clippy::cognitive_complexity)] // One arm per mode.
 fn check(mode: ShadingMode, image: &Image, settings: &RenderSettings) {
     let at = |x, y| image.pixel(x, y).unwrap();
     // A's left edge is the boundary of column 38; B's hidden edge that of column 48; B's
@@ -169,6 +170,11 @@ fn check(mode: ShadingMode, image: &Image, settings: &RenderSettings) {
                 !edge_at(image, [47, 48], 44, GREEN) && at(47, 44)[1] == 0,
                 "no trace of B behind A"
             );
+        }
+        ShadingMode::Realistic => {
+            let [r, g, _, _] = at(43, 44);
+            assert!(r > 100 && r > 2 * g, "A's face keeps its hue");
+            assert_eq!(at(37, 44), BLACK, "no edges");
         }
         ShadingMode::XRay => {
             let opacity = f64::from(settings.xray_opacity);

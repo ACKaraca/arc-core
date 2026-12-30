@@ -129,7 +129,7 @@ pub(crate) struct LightUniform {
     pub(crate) tone: [f32; 4],
     /// The strength and radius of corners, and the two terms that turn a depth into a distance.
     pub(crate) corners: [f32; 4],
-    /// The distances where fading starts and ends, and its strength.
+    /// The distances where fading starts and ends, its strength, and the exposure (0 automatic).
     pub(crate) fade: [f32; 4],
 }
 
@@ -181,6 +181,12 @@ impl LightUniform {
                 0.0,
             ],
         }
+    }
+
+    /// The exposure of [`crate::ShadingMode::Realistic`]; 0 leaves it to the shader.
+    pub(crate) fn with_exposure(mut self, exposure: Option<f32>) -> Self {
+        self.fade[3] = exposure.unwrap_or(0.0);
+        self
     }
 
     pub(crate) fn with_shadows(
