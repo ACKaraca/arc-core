@@ -244,18 +244,20 @@ fn advanced(f: impl FnOnce(&mut Active)) {
 /// # Errors
 /// `app.settings.duplicate_key` when the product registered one of the keys already.
 pub fn register_settings(builder: &mut ProductBuilder) -> Result<()> {
-    for (key, message_id) in [
-        (BASIC, "app-setting-telemetry-basic"),
-        (ADVANCED, "app-setting-telemetry-advanced"),
-    ] {
-        builder.setting(Setting {
-            key,
-            ty: SettingType::Bool,
-            default: SettingValue::Bool(false),
-            scope: Scope::User,
-            message_id,
-        })?;
-    }
+    builder.setting(Setting {
+        key: BASIC,
+        ty: SettingType::Bool,
+        default: SettingValue::Bool(false),
+        scope: Scope::User,
+        message_id: "app-setting-telemetry-basic",
+    })?;
+    builder.setting(Setting {
+        key: ADVANCED,
+        ty: SettingType::Bool,
+        default: SettingValue::Bool(false),
+        scope: Scope::User,
+        message_id: "app-setting-telemetry-advanced",
+    })?;
     Ok(())
 }
 

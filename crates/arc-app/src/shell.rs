@@ -1038,6 +1038,13 @@ fn controller_session(app: &Application, tab: TabId, language: &str) -> Session 
     session_for(app.is_read_only_tab(tab), &session).into_owned()
 }
 
+/// Counts `times` commands started from `origin`, when usage data is allowed.
+fn count_origins(origin: &'static str, times: usize) {
+    for _ in 0..times {
+        telemetry::count("origins", origin);
+    }
+}
+
 impl Shell {
     /// A shell for `app`'s product: calls each panel and extractor factory once. A factory that
     /// does not return the expected type, and key bindings the registry refuses, become errors
@@ -1925,12 +1932,8 @@ impl Shell {
             millis,
             ctx.text_edit_focused(),
         );
-        for _ in &keyed {
-            telemetry::count("origins", "shortcut");
-        }
-        for _ in &input.menu_intents {
-            telemetry::count("origins", "menu");
-        }
+        count_origins("shortcut", keyed.len());
+        count_origins("menu", input.menu_intents.len());
         let mut actions: Vec<Action> = keyed
             .into_iter()
             .chain(input.menu_intents)
