@@ -53,6 +53,7 @@ the document for the area you work on and the specification of the crate you cha
 |---|---|
 | [testing.md](testing.md) | Test kinds, budgets, CI gate, pull request requirements |
 | [roadmap.md](roadmap.md) | Foundation milestones mapped to suite phases with exit criteria |
+| [usage-data.md](usage-data.md) | The complete list of the usage data a person can allow |
 | [glossary.md](glossary.md) | Vocabulary |
 
 ## Decisions

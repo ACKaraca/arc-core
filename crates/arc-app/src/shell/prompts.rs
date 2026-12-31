@@ -99,6 +99,8 @@ pub enum Choice {
     TakeOver(TabId),
     /// The answer to the close question of the window.
     Close(crate::application::CloseAnswer),
+    /// The answer to the question about usage data: basic and advanced.
+    Usage([bool; 2]),
 }
 
 fn count(n: u64) -> Value {
@@ -209,14 +211,14 @@ pub fn recovery(
 }
 
 /// A dialog of the shell, with more room around its text than a menu or a panel has.
-fn dialog(ui: &Ui, name: &str) -> egui::Modal {
+pub(super) fn dialog(ui: &Ui, name: &str) -> egui::Modal {
     let margin = egui::Margin::from(tokens(ui).metrics.margin * 2.0);
     egui::Modal::new(egui::Id::unique(name))
         .frame(egui::Frame::popup(ui.style()).inner_margin(margin))
 }
 
 /// The answers of a dialog in a row at its logical end; the first one added stands last.
-fn ends_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(super) fn ends_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let height = tokens(ui).metrics.row_height;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), height),

@@ -150,27 +150,11 @@ impl Endpoint {
     /// drawing follows it to another address.
     #[cfg(feature = "window")]
     fn request(&self, body: &str) -> Result<(i64, Vec<u8>)> {
-        use ureq::tls::{RootCerts, TlsConfig};
-
         let lost = |e: ureq::Error| match e {
             ureq::Error::BodyExceedsLimit(_) => Error::new(codes::ASSISTANT_ANSWER_INVALID),
             e => Error::new(codes::ASSISTANT_UNREACHABLE).with_source(e),
         };
-        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(provider)
-            .build();
-        let agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .timeout_connect(Some(HOSTED_CONNECT_TIME))
-            .timeout_global(Some(ANSWER_TIME))
-            .tls_config(tls)
-            .build()
-            .new_agent();
+        let agent = hosted_agent(ANSWER_TIME, false);
         let mut request = agent
             .post(format!("https://{}{}", self.authority, self.path))
             .header("Content-Type", "application/json")
@@ -231,6 +215,30 @@ impl Endpoint {
             }
         }
     }
+}
+
+/// What sends one encrypted request (`plain` allows an unencrypted one, to this computer only) and
+/// waits at most `time` for the whole answer. A status that says no is an answer like any other, and
+/// so is a redirection.
+#[cfg(all(feature = "window", not(target_arch = "wasm32")))]
+pub(crate) fn hosted_agent(time: Duration, plain: bool) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig};
+
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+    ureq::Agent::config_builder()
+        .https_only(!plain)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_connect(Some(HOSTED_CONNECT_TIME))
+        .timeout_global(Some(time))
+        .tls_config(tls)
+        .build()
+        .new_agent()
 }
 
 /// The head and the body of an answer, once the head has arrived.

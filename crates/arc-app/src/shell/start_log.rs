@@ -152,6 +152,7 @@ impl StartLog {
     /// The window has shown its first picture.
     pub fn shown(&self) {
         self.note(SHOWN);
+        crate::telemetry::took("start", self.began.elapsed());
     }
 
     /// What to tell the user when the last start ended before its window showed.

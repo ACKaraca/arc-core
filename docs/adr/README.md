@@ -27,6 +27,7 @@ collaboration, extensibility, licensing, assistance, robustness, localization, e
 | [0016](0016-hatch-pattern-format.md) | Versioned text format for Arc hatch patterns | Accepted |
 | [0017](0017-windows-security-ffi-crate.md) | Windows file owner check through an FFI crate | Accepted |
 | [0018](0018-ifc-schema-tables-from-express.md) | IFC schema tables generated from the published EXPRESS schemas | Accepted |
+| [0019](0019-opt-in-usage-data.md) | Opt-in usage data through one module | Accepted |
 
 ## Process
 

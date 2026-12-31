@@ -27,6 +27,7 @@ use crate::codes;
 use crate::product::{NativeFormat, Opened, Product};
 use crate::recent::RecentFiles;
 use crate::settings::{SettingValue, SettingsStore};
+use crate::telemetry;
 
 /// A message shown above a document: a Fluent identifier and its arguments.
 #[derive(Debug, Clone, PartialEq)]
@@ -493,7 +494,8 @@ impl Application {
     pub fn invoke(&self, id: TabId, session: &Session, invocation: Invocation) -> Result<Outcome> {
         let tab = self.tab(id)?;
         let session = session_for(tab.is_read_only(), session);
-        Invoker::new(&self.product.headless().registry).invoke(&tab.document, &session, invocation)
+        let registry = &self.product.headless().registry;
+        telemetry::invoke(registry, &tab.document, &session, invocation)
     }
 
     /// True when tab `id` accepts no edits: it is read-only, or it is not open.
@@ -512,7 +514,14 @@ impl Application {
     /// # Errors
     /// `app.document.unknown` and the errors of [`Document::undo`].
     pub fn undo(&self, id: TabId) -> Result<bool> {
-        Ok(self.tab(id)?.document.undo().wait()?.value)
+        let document = &self.tab(id)?.document;
+        let step = document.undo_step_list(1).into_iter().next();
+        let undone = document.undo().wait()?.value;
+        let command = step.and_then(|s| serde_json::from_str::<serde_json::Value>(&s.command).ok());
+        if undone && let Some(name) = command.as_ref().and_then(|c| c.get("command")?.as_str()) {
+            telemetry::undone(&self.product.headless().registry, name);
+        }
+        Ok(undone)
     }
 
     /// Redoes the top redo step of tab `id`'s document, like [`Application::undo`].
@@ -697,6 +706,7 @@ impl Application {
             self.active = Some(id);
             return Ok(id);
         }
+        let _time = telemetry::timer("open");
         self.require_type(path, false)?;
         if let Some(format) = self.product.opener(path).cloned() {
             return self.open_native(path, format);
@@ -840,6 +850,10 @@ impl Application {
     /// of [`Package::save_document`].
     pub fn save(&mut self, id: TabId) -> Result<()> {
         let at = self.index(id)?;
+        let _time = telemetry::timer("save");
+        if let Some(tab) = self.tabs.get(at) {
+            telemetry::objects(tab.document.snapshot().len());
+        }
         let backups = self.backup_count();
         if let Some(format) = self.tabs.get(at).and_then(|t| t.format.clone()) {
             let path = self

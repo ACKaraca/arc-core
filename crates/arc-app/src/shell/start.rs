@@ -527,38 +527,15 @@ fn changed(time: SystemTime, now: SystemTime, localize: &dyn Localize) -> String
                 .unwrap_or_default()
                 .as_secs()
                 / 86_400;
-            let (y, m, d) = civil(days);
+            let (y, m, d) = crate::telemetry::civil(days);
             format!("{y:04}-{m:02}-{d:02}")
         }
     }
 }
 
-/// The Gregorian date of the day `days` after 1970-01-01 (UTC).
-fn civil(days: u64) -> (u64, u64, u64) {
-    // Counted from 0000-03-01, so that a leap day ends its year; an era is 400 years.
-    let z = days + 719_468;
-    let (era, doe) = (z / 146_097, z % 146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (
-        doy - (153 * mp + 2) / 5 + 1,
-        if mp < 10 { mp + 3 } else { mp - 9 },
-    );
-    (yoe + era * 400 + u64::from(m <= 2), m, d)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn days_become_dates() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(civil(11_017), (2000, 3, 1));
-        assert_eq!(civil(20_453), (2025, 12, 31));
-    }
 
     #[test]
     fn a_recent_change_reads_as_an_age_and_an_old_one_as_a_date() {

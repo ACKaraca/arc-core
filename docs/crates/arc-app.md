@@ -70,8 +70,25 @@ the configuration directory are arguments. Fallible functions return `arc_base::
 
 ### No unsolicited network (CORE-APP-019)
 
-The crate has no network dependency and makes no network request. Network features (updates,
-reports, Hub) are added in later parts behind settings that default to off.
+No request is made unless a person turned something on: the usage data below, or a model of the
+assistant at an address of their own. Both are off by default; without the feature `window` the crate
+has no network code. Updates, reports and the Hub are later parts and follow the same rule.
+
+### Usage data (CORE-APP-038)
+
+- `telemetry::begin(Receiver)` names the receiver of the product; without it every function of the
+  module does nothing. `register_settings` adds `telemetry.basic` and `telemetry.advanced`, both off.
+  A product calls it only when `is_available()` says that there is a receiver.
+- The shell asks at the first start when `asks` says so, and `shell::usage::settings` draws what a
+  person can look at and do. The event loop follows the settings with `apply` and closes with `end`.
+- `Application` counts the commands it runs, undoes, opens and saves with. A controller that runs a
+  command in a session of its own uses `telemetry::invoke` instead of `Invoker::invoke`. `count`,
+  `used`, `took` and `fact` take words of the program only.
+- The counts are in `usage.json` in the data directory, changed under a lock so that two running
+  applications can share it. A file per process, locked while it runs, tells the next start of one
+  that ended without a word.
+- What is sent is listed in [usage-data.md](../usage-data.md); the reasons are in
+  [ADR-0019](../adr/0019-opt-in-usage-data.md).
 
 ### Settings (CORE-APP-010)
 
@@ -1495,6 +1512,7 @@ needs no window:
 | CORE-APP-022 | Plug-in manager | Lists installed plug-ins with trust tier, permissions and status; enables, disables, grants, revokes and removes them. | T2 | 3 |
 | CORE-APP-023 | Assistant panel | Connects to a user-configured compatible model endpoint (including local models), proposes commands as previews, and applies them only after explicit approval; nothing is sent without a user action. | T3 | 5 |
 | CORE-APP-037 | Assistance service client | Connects the assistant panel to an optional assistance service through the suite's published service contract: sign-in in the system browser, a revocable token bound to the service's address, data terms and remaining allowance in the panel, and document tools that the service requests run by the host under its own level, scope, data envelope, checks and approval. Sends nothing before sign-in; the user-configured endpoint works the same with or without it. | T3 | 5 |
+| CORE-APP-038 | Opt-in usage data | Asks once per application whether a daily summary of use may be sent, basic or advanced, both off by default; sums on the computer, shows what was sent, and has it deleted on request. | T2 | 2 |
 | CORE-APP-024 | Hub connection panel | Signs in to a configured Hub, shows connection state, and opens Hub files into document tabs. | T1 | 2 |
 
 ### Reference shell

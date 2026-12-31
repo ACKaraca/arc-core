@@ -34,6 +34,7 @@ use crate::locale::Localizer;
 use crate::secrets::Secrets;
 use crate::settings::SettingValue;
 use crate::single_instance::SingleInstance;
+use crate::telemetry;
 
 /// How often a running instance looks for the files other starts forward.
 const FORWARD_POLL: Duration = Duration::from_millis(250);
@@ -121,6 +122,8 @@ pub fn run(startup: Startup) -> Result<()> {
     }
     let mut localizer = startup.localizer;
     prefs::apply_language(&app, &mut localizer, &startup.os_locales);
+    telemetry::fact("gpu", &startup.gpu.report().name);
+    follow_usage(&app, &localizer);
     let setup = mcp_setup(&app);
     let secrets = Secrets::new(&app.product().headless().name);
     let automation = Automation::new().with_secrets(secrets);
@@ -151,8 +154,25 @@ pub fn run(startup: Startup) -> Result<()> {
         reopen: false,
         replaced: None,
     };
-    event_loop.run_app(&mut handler).map_err(window_error)?;
+    let ended = event_loop.run_app(&mut handler).map_err(window_error);
+    telemetry::end();
+    ended?;
     handler.failure.map_or(Ok(()), Err)
+}
+
+/// Tells the usage data what the interface is like, and which of it is allowed.
+fn follow_usage(app: &Application, localizer: &Localizer) {
+    let text = |key: &str| match app.settings().get(key).map(|e| e.value) {
+        Ok(SettingValue::Text(text)) => text,
+        Ok(SettingValue::Int(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    telemetry::fact("language", localizer.active().language.as_str());
+    telemetry::fact("theme", &text(prefs::THEME));
+    telemetry::fact("scale", &text(prefs::SCALE));
+    let assisted = !text(automation::ADDRESS).is_empty();
+    telemetry::fact("assistant", if assisted { "on" } else { "off" });
+    telemetry::apply(app.settings());
 }
 
 /// The connection settings of the product for a Model Context Protocol client, in the form most
@@ -325,6 +345,9 @@ impl Handler {
         model: Option<&WindowModel>,
     ) -> Result<Open> {
         let (list, primary) = monitors(event_loop);
+        if let Some(Monitor { size: [w, h], .. }) = list.get(primary) {
+            telemetry::fact("screen", &format!("{w}x{h}"));
+        }
         let key = model.map_or(MAIN_WINDOW, |m| m.id.as_str()).to_owned();
         let mut attributes = Window::default_attributes().with_title(self.title.clone());
         let kept = self.states.restore(&list, primary, &key);
@@ -616,6 +639,7 @@ impl Handler {
         if self.gpu.is_lost() {
             return;
         }
+        let began = Instant::now();
         let device = self.gpu.device().clone();
         let queue = self.gpu.queue().clone();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -703,6 +727,7 @@ impl Handler {
         }
         // Every delta was applied above; dropping applied deltas uncleared is a fault in egui.
         full.textures_delta.clear();
+        telemetry::frame(began.elapsed());
         let delay = full.viewport_output.values().map(|v| v.repaint_delay).min();
         if out.busy || delay.is_some_and(|d| d.is_zero()) {
             w.window.request_redraw();
@@ -724,6 +749,7 @@ impl Handler {
     ) {
         if settings_changed {
             prefs::apply_language(&self.app, &mut self.localizer, &self.os_locales);
+            follow_usage(&self.app, &self.localizer);
             self.request_redraw_all();
         }
         for request in requests {
