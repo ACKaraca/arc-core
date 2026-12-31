@@ -38,7 +38,7 @@ use toml::{Table, Value};
 mod approvals;
 pub mod assist;
 mod chat;
-mod endpoint;
+pub(crate) mod endpoint;
 mod redact;
 
 pub use approvals::{Answer, Approvals, Question, UNASKED_RUN};

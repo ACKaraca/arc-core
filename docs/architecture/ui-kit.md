@@ -128,6 +128,8 @@ How they are tested:
 - Update checks are opt-in. When enabled, the application fetches a signed release feed, verifies
   the signature, and offers the update; installation uses Velopack. No other network request is
   made at start-up.
+- Usage data is a separate choice: a question at the first start, two levels, both off by default
+  ([usage-data.md](../usage-data.md)).
 - Both settings are visible on first run and in settings, and both can be locked off by system
   scope for managed installations.
 

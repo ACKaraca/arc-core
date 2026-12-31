@@ -29,6 +29,7 @@ pub mod prefs;
 pub mod prompts;
 mod start;
 pub mod start_log;
+pub mod usage;
 pub mod workspaces;
 
 pub use assistant::AssistantPanel;
@@ -81,6 +82,7 @@ use crate::logging::LogRing;
 use crate::recent::RecentEntry;
 use crate::settings::{Scope, SettingType, SettingValue};
 use crate::settings_editor;
+use crate::telemetry;
 use interaction::Hook;
 use prompts::{Choice, RecoveryEntry};
 use workspaces::{DEFAULT_WORKSPACE, Question, WorkspaceAction, WorkspaceRows};
@@ -832,6 +834,8 @@ pub struct Shell {
     recovery: Vec<RecoveryEntry>,
     /// The close question shown in the window (see [`Shell::ask_in_window`]).
     closing: Option<PendingClose>,
+    /// The choices of the question about usage data, until it is answered.
+    usage: [bool; 2],
     /// Requests that running a command after a file dialog produced; the next frame returns them.
     pending: Vec<Request>,
     /// Since when a drawing has been prepared without a pause.
@@ -1095,6 +1099,7 @@ impl Shell {
             notifications: Notifications::default(),
             recovery: Vec::new(),
             closing: None,
+            usage: [false; 2],
             pending: Vec::new(),
             working_since: None,
             files: None,
@@ -1920,6 +1925,12 @@ impl Shell {
             millis,
             ctx.text_edit_focused(),
         );
+        for _ in &keyed {
+            telemetry::count("origins", "shortcut");
+        }
+        for _ in &input.menu_intents {
+            telemetry::count("origins", "menu");
+        }
         let mut actions: Vec<Action> = keyed
             .into_iter()
             .chain(input.menu_intents)
@@ -2159,6 +2170,8 @@ impl Shell {
             let recovery = &self.recovery;
             let asking = &mut self.asking;
             let closing = self.closing;
+            let usage_ticked = &mut self.usage;
+            let product_name = app_ref.product().headless().name.as_str();
             let log_ring = self.log_ring.as_ref();
             let automation = self.automation.as_ref();
             let idle = &mut self.idle;
@@ -2192,6 +2205,9 @@ impl Shell {
                         Some((view.title.as_str(), p.draft))
                     }) {
                         prompts::close_question(ui, title, draft, input.localize, &mut choices);
+                    } else if recovery.is_empty() && telemetry::asks(app_ref.settings()) {
+                        let name = start_title.as_deref().unwrap_or(product_name);
+                        usage::question(ui, name, usage_ticked, input.localize, &mut choices);
                     }
                     if let Some((question, text)) = asking
                         && let Some(action) =
@@ -2595,6 +2611,19 @@ impl Shell {
                 Ok(())
             }
             Choice::TakeOver(tab) => app.take_over(tab),
+            Choice::Usage(allowed) => {
+                // Answered before the settings are written, so that it is asked once at most.
+                telemetry::answered();
+                for (key, on) in [telemetry::BASIC, telemetry::ADVANCED]
+                    .into_iter()
+                    .zip(allowed)
+                {
+                    if on {
+                        self.set_setting(app, key, Some(SettingValue::Bool(true)))?;
+                    }
+                }
+                Ok(())
+            }
             Choice::Compare(at) => {
                 let Some(e) = self.recovery.get_mut(at) else {
                     return Ok(());
@@ -2699,6 +2728,7 @@ impl Shell {
                 .map(str::to_owned),
             _ => None,
         };
+        self.count_origin(app, &action, command.as_deref());
         if let (Some(command), Some(view)) =
             (&command, app.active().and_then(|t| self.views.get_mut(&t)))
         {
@@ -2726,6 +2756,25 @@ impl Shell {
             if view.console.len() > MAX_CONSOLE {
                 view.console.remove(0);
             }
+        }
+    }
+
+    /// Counts how a command was started and which one was left, when usage data is allowed.
+    fn count_origin(&self, app: &Application, action: &Action, command: Option<&str>) {
+        match action {
+            Action::Line(LineAction::Submit(text)) if !text.trim().is_empty() => {
+                // A button submits the identifier of its command, a person types a word.
+                if command.is_some() {
+                    telemetry::count("origins", "button");
+                } else if self.asking(app).is_none() {
+                    telemetry::count("origins", "typed");
+                }
+            }
+            Action::Line(LineAction::Cancel | LineAction::CancelThen(_)) => telemetry::cancelled(),
+            _ => {}
+        }
+        if let Some(command) = command {
+            telemetry::started(&app.product().headless().registry, command);
         }
     }
 
