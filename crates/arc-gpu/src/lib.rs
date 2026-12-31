@@ -76,13 +76,13 @@ pub use overlay::{Anchor, Grid, MarkerShape, Overlay, OverlayPrimitive};
 pub use pool::PoolUsage;
 pub use quality::AdaptiveQuality;
 pub use render::{
-    FrameExtras, Image, Ink, Lighting, Look, MAX_CONTOUR_PX, Pass, PickHit, PickRegion,
-    RenderSettings, Renderer, ShadingMode,
+    FrameExtras, Image, Ink, Lighting, Look, MAX_CONTOUR_PX, MAX_EXPOSURE, Pass, PickHit,
+    PickRegion, RenderSettings, Renderer, ShadingMode,
 };
 pub use scene::{
-    CullStats, FEATURE_EDGE_ANGLE, GeometryId, ItemKey, LineCap, LineItem, LineJoin, LinePath,
-    LineStyle, LineWidth, MemoryReport, MeshInstance, MeshItem, RenderItem, Scene, SceneLimits,
-    WriteCounters,
+    CullStats, FEATURE_EDGE_ANGLE, Finish, GeometryId, ItemKey, LineCap, LineItem, LineJoin,
+    LinePath, LineStyle, LineWidth, MemoryReport, MeshInstance, MeshItem, RenderItem, Scene,
+    SceneLimits, WriteCounters,
 };
 pub use tile::{LineTile, MeshTile, TILE_SIZE, TiledGeometry, split_lines, split_mesh};
 pub use viewport::{DirtyReasons, Frame, Viewport, ViewportConfig};

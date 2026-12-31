@@ -1151,6 +1151,11 @@ needs no window:
   `ShellConfig::offer_contextual_tabs` it is only offered: the present tab stays current until
   the user chooses it. Labels and hints are message
   identifiers like `ToolItem::Button`, and a click submits the item's `line`.
+  A tab may hold `ToolItem::Custom`, controls the product draws itself and answers with a
+  `ToolReply`; a contextual tab with one becomes current also while tabs are only offered. With
+  `CustomItem::replaces_options` (off unless the product sets it) the options strip is not
+  drawn while the tab is current and unfolded, and the tab takes its room.
+  A panel may ask to move into a window of its own with `ShellAction::FloatPanel`.
 - `ShellConfig::quick_access` items draw as icon-only buttons in the title row after the
   menus, with the label and hint as the tooltip.
 - The status bar shows the cursor coordinates (a pale placeholder while the pointer is outside a

@@ -26,6 +26,11 @@ pub trait FileDialogs {
     fn pick_path(&mut self, dialog: &PathDialog, name: Option<&str>) -> Option<PathBuf>;
     /// Whether to save, discard or keep the document `title` with unsaved changes.
     fn ask_close(&mut self, title: &str) -> CloseAnswer;
+    /// [`Self::ask_close`] for a tab with unfinished work, with the question `message_id` of
+    /// [`Interaction::unfinished`](super::Interaction::unfinished). The default asks the usual one.
+    fn ask_unfinished(&mut self, title: &str, _message_id: &str) -> CloseAnswer {
+        self.ask_close(title)
+    }
     /// Whether [`Self::ask_close`] can show its question. When it cannot, the shell asks in its
     /// own window instead (see [`Request::AskClose`]). The default is true.
     fn can_ask(&self) -> bool {
@@ -222,7 +227,10 @@ impl FileDialogs for NativeDialogs<'_> {
     }
 
     fn ask_close(&mut self, title: &str) -> CloseAnswer {
-        let id = UNSAVED.message_id;
+        self.ask_unfinished(title, UNSAVED.message_id)
+    }
+
+    fn ask_unfinished(&mut self, title: &str, id: &str) -> CloseAnswer {
         let text = self
             .localize
             .map_or_else(|| id.to_owned(), |l| arc_ui::resolve(l, id, &[]));
@@ -341,7 +349,10 @@ pub fn carry_out(
                 None => Ok(Done::Cancelled),
             }
         }
-        Request::AskClose(tab) if !dialogs.can_ask() && app.tab(*tab)?.is_dirty() => {
+        Request::AskClose(tab)
+            if !dialogs.can_ask()
+                && (app.tab(*tab)?.is_dirty() || shell.unfinished(app, *tab).is_some()) =>
+        {
             shell.ask_in_window(app, *tab, false);
             Ok(Done::Asking)
         }
@@ -349,7 +360,9 @@ pub fn carry_out(
         Request::FullScreen | Request::Automation(_) => Ok(Done::Cancelled),
         Request::Quit => {
             while let Some(tab) = app.tabs().first().map(Tab::id) {
-                if !dialogs.can_ask() && app.tab(tab)?.is_dirty() {
+                if !dialogs.can_ask()
+                    && (app.tab(tab)?.is_dirty() || shell.unfinished(app, tab).is_some())
+                {
                     shell.ask_in_window(app, tab, true);
                     return Ok(Done::Asking);
                 }
@@ -370,9 +383,16 @@ fn close(
 ) -> Result<Closed> {
     let title = untitled(app, tab);
     let needs_path = app.needs_target(tab)?;
+    // Unfinished work is asked about even when the document has nothing to save.
+    let draft = shell
+        .unfinished(app, tab)
+        .map(|id| dialogs.ask_unfinished(&title, id));
+    if draft == Some(CloseAnswer::Cancel) {
+        return Ok(Closed::Cancelled);
+    }
     let mut answer = None;
     let closed = shell.close_tab(app, tab, |_| {
-        let a = dialogs.ask_close(&title);
+        let a = draft.unwrap_or_else(|| dialogs.ask_close(&title));
         answer = Some(a);
         // Such a document cannot be saved in place: ask for a file below instead.
         if a == CloseAnswer::Save && needs_path {

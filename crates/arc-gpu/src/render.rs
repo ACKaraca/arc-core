@@ -89,17 +89,21 @@ pub enum ShadingMode {
     /// Lit faces at [`RenderSettings::xray_opacity`] without depth writes, with feature edges
     /// in the instance color.
     XRay,
+    /// Physically based light: sun, sky and its reflection by each instance's [`crate::Finish`],
+    /// glass with a Fresnel edge, and tone mapping with [`Look::exposure`].
+    Realistic,
 }
 
 impl ShadingMode {
     /// Every mode.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Wireframe,
         Self::HiddenLine,
         Self::Shaded,
         Self::ShadedWithEdges,
         Self::ConsistentColors,
         Self::XRay,
+        Self::Realistic,
     ];
 
     /// The passes of a frame in this mode, in order.
@@ -108,7 +112,9 @@ impl ShadingMode {
         use Pass::{Edges, Lines, Meshes, Outline, Overlay, Tint};
         match self {
             Self::Wireframe => &[Edges, Lines, Tint, Outline, Overlay],
-            Self::Shaded | Self::ConsistentColors => &[Meshes, Lines, Tint, Outline, Overlay],
+            Self::Shaded | Self::ConsistentColors | Self::Realistic => {
+                &[Meshes, Lines, Tint, Outline, Overlay]
+            }
             Self::HiddenLine | Self::ShadedWithEdges | Self::XRay => {
                 &[Meshes, Edges, Lines, Tint, Outline, Overlay]
             }
@@ -121,6 +127,7 @@ impl ShadingMode {
             Self::HiddenLine => Some(Kind::MeshDepth),
             Self::XRay => Some(Kind::MeshXray),
             Self::Shaded | Self::ShadedWithEdges | Self::ConsistentColors => Some(Kind::Mesh),
+            Self::Realistic => Some(Kind::MeshReal),
         }
     }
 }
@@ -150,7 +157,13 @@ pub struct Look {
     /// Sun and sky, cast shadows, darker corners and fading with depth, in the modes with colored
     /// faces.
     pub light: Light,
+    /// The exposure of [`ShadingMode::Realistic`], in `(0, `[`MAX_EXPOSURE`]`]`; 1 keeps the
+    /// light as it is. `None` derives it from the height and strength of the sun and the sky.
+    pub exposure: Option<f32>,
 }
+
+/// The largest [`Look::exposure`].
+pub const MAX_EXPOSURE: f32 = 16.0;
 
 impl Look {
     /// The look that changes nothing.
@@ -161,6 +174,7 @@ impl Look {
         contour_px: 0.0,
         tint: 1.0,
         light: Light::DEFAULT,
+        exposure: None,
     };
 }
 
@@ -302,6 +316,10 @@ impl RenderSettings {
             && unit(self.look.tint)
             && (0.0..=MAX_CONTOUR_PX).contains(&self.look.contour_px)
             && self.look.light.is_valid()
+            && self
+                .look
+                .exposure
+                .is_none_or(|e| e > 0.0 && e <= MAX_EXPOSURE)
             && unit(self.tint)
             && self.outline_px <= MAX_OUTLINE_PX
             && self.plot_scale > 0.0
@@ -342,16 +360,27 @@ impl RenderSettings {
         match self.mode {
             ShadingMode::XRay => self.xray_opacity,
             ShadingMode::Wireframe | ShadingMode::HiddenLine => 1.0,
-            ShadingMode::Shaded | ShadingMode::ShadedWithEdges | ShadingMode::ConsistentColors => {
-                self.look.face_opacity
-            }
+            ShadingMode::Shaded
+            | ShadingMode::ShadedWithEdges
+            | ShadingMode::ConsistentColors
+            | ShadingMode::Realistic => self.look.face_opacity,
         }
     }
 
     fn faces(&self) -> Option<Kind> {
         match self.mode.faces() {
             Some(Kind::Mesh) if self.look.face_opacity < 1.0 => Some(Kind::MeshXray),
+            Some(Kind::MeshReal) if self.look.face_opacity < 1.0 => Some(Kind::MeshRealXray),
             faces => faces,
+        }
+    }
+
+    /// The pipeline of the blended pass of faces with an opacity below 1.
+    fn fade_kind(&self) -> Kind {
+        if self.mode == ShadingMode::Realistic {
+            Kind::MeshRealFade
+        } else {
+            Kind::MeshFade
         }
     }
 
@@ -489,6 +518,9 @@ enum Kind {
     MeshDepth,
     MeshFade,
     MeshXray,
+    MeshReal,
+    MeshRealFade,
+    MeshRealXray,
     MeshTint,
     MeshMask,
     MeshPick,
@@ -709,7 +741,7 @@ impl ColorFrame<'_> {
             kinds.push(Kind::MeshCast);
         }
         if self.base.over[0] > 0.5 {
-            kinds.push(Kind::MeshFade);
+            kinds.push(self.settings.fade_kind());
         }
         if self.settings.passes().contains(&Pass::Edges) {
             kinds.push(Kind::Edge);
@@ -795,7 +827,13 @@ impl Renderer {
         let split = cull && culls_mesh(kind);
         let painted = matches!(
             kind,
-            Kind::Mesh | Kind::MeshDepth | Kind::MeshFade | Kind::MeshXray
+            Kind::Mesh
+                | Kind::MeshDepth
+                | Kind::MeshFade
+                | Kind::MeshXray
+                | Kind::MeshReal
+                | Kind::MeshRealFade
+                | Kind::MeshRealXray
         );
         let no_image = &self
             .shared
@@ -1007,7 +1045,8 @@ impl Renderer {
                     let shift = (eye - frame.eye()).dot(&frame.forward());
                     (low - shift, high - shift)
                 }),
-            ),
+            )
+            .with_exposure(settings.look.exposure),
         };
         Ok((eye, uniform, unit_px, cull))
     }
@@ -1436,7 +1475,7 @@ impl Renderer {
                                         self.draw_mesh_items(
                                             p,
                                             scene,
-                                            Kind::MeshFade,
+                                            settings.fade_kind(),
                                             items.filter(|i| all || i.translucent),
                                             plan.cull,
                                             false,
@@ -2335,6 +2374,9 @@ fn culls_mesh(kind: Kind) -> bool {
             | Kind::MeshDepth
             | Kind::MeshFade
             | Kind::MeshXray
+            | Kind::MeshReal
+            | Kind::MeshRealFade
+            | Kind::MeshRealXray
             | Kind::MeshTint
             | Kind::MeshPick
     )
@@ -2398,6 +2440,36 @@ fn build_pipeline(
             &shared.mesh,
             "vs_main",
             "fs_main",
+            Input::Mesh,
+            TriangleList,
+            true,
+            Some((false, Always)),
+            alpha,
+        ),
+        Kind::MeshReal => (
+            &shared.mesh,
+            "vs_main",
+            "fs_real",
+            Input::Mesh,
+            TriangleList,
+            true,
+            Some((true, Greater)),
+            opaque,
+        ),
+        Kind::MeshRealFade => (
+            &shared.mesh,
+            "vs_main",
+            "fs_real_fade",
+            Input::Mesh,
+            TriangleList,
+            true,
+            Some((false, Greater)),
+            alpha,
+        ),
+        Kind::MeshRealXray => (
+            &shared.mesh,
+            "vs_main",
+            "fs_real",
             Input::Mesh,
             TriangleList,
             true,
@@ -2644,9 +2716,14 @@ fn build_pipeline(
     let layout = match kind {
         Kind::Outline | Kind::Contour => &shared.outline_pipeline,
         Kind::ContourMask => &shared.contour_pipeline,
-        Kind::Image | Kind::Mesh | Kind::MeshDepth | Kind::MeshFade | Kind::MeshXray => {
-            &shared.image_pipeline
-        }
+        Kind::Image
+        | Kind::Mesh
+        | Kind::MeshDepth
+        | Kind::MeshFade
+        | Kind::MeshXray
+        | Kind::MeshReal
+        | Kind::MeshRealFade
+        | Kind::MeshRealXray => &shared.image_pipeline,
         _ => &shared.view_pipeline,
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

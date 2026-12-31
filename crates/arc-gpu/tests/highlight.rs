@@ -161,6 +161,8 @@ fn outline_and_tint_are_drawn_in_every_mode() {
                 let face = f64::from(s.xray_opacity);
                 assert!(tinted(selected.pixel(31, 30).unwrap(), face), "{mode:?}");
             }
+            // Realistic faces are not their base color; the outline above tells the selection.
+            ShadingMode::Realistic => {}
             _ => assert!(tinted(selected.pixel(31, 30).unwrap(), 1.0), "{mode:?}"),
         }
     }

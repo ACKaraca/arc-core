@@ -33,9 +33,9 @@ pub mod workspaces;
 
 pub use assistant::AssistantPanel;
 pub use chrome::{
-    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, DisplayProbe,
-    InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice, StatusItem, StatusProbe,
-    StatusToggle, TabView, ToolItem, WorkPlaneProbe,
+    ButtonSize, ChoiceState, ChoicesFn, CommandGroup, CommandTab, ContextProbe, CustomFn,
+    CustomItem, DisplayProbe, InitialView, OverlayProbe, ShellAction, StartItem, StatusChoice,
+    StatusItem, StatusProbe, StatusToggle, TabView, ToolItem, ToolReply, WorkPlaneProbe,
 };
 pub use interaction::{
     ContextEntry, DynamicOutput, Interaction, InteractionContext, InteractionOutput, KeyInput,
@@ -686,6 +686,8 @@ pub struct IdleLine {
 struct PendingClose {
     tab: TabId,
     quit: bool,
+    /// The question about unfinished work, in place of the one about unsaved changes.
+    draft: Option<&'static str>,
 }
 
 /// Appends `line` anchored at `at`, dropping the oldest lines beyond [`MAX_CONSOLE`].
@@ -2174,7 +2176,9 @@ impl Shell {
             ctx.run_ui(input.raw, |ui| {
                 if main {
                     chrome::show_frame(ui, &chrome_frame, &mut actions);
-                    if let Some(view) = view.as_deref_mut() {
+                    if let Some(view) = view.as_deref_mut()
+                        && !commands.as_ref().is_some_and(|c| c.replaces_options)
+                    {
                         show_options(ui, view, input.localize, &mut actions);
                     }
                 }
@@ -2183,11 +2187,11 @@ impl Shell {
                         prompts::banners(ui, tab, icons, input.localize, &mut choices);
                     }
                     prompts::recovery(ui, recovery, input.localize, &mut choices);
-                    if let Some(title) = closing
-                        .and_then(|p| tab_views.iter().find(|t| t.id == p.tab))
-                        .map(|t| t.title.as_str())
-                    {
-                        prompts::close_question(ui, title, input.localize, &mut choices);
+                    if let Some((title, draft)) = closing.and_then(|p| {
+                        let view = tab_views.iter().find(|t| t.id == p.tab)?;
+                        Some((view.title.as_str(), p.draft))
+                    }) {
+                        prompts::close_question(ui, title, draft, input.localize, &mut choices);
                     }
                     if let Some((question, text)) = asking
                         && let Some(action) =
@@ -2620,7 +2624,8 @@ impl Shell {
     pub(crate) fn ask_in_window(&mut self, app: &mut Application, tab: TabId, quit: bool) {
         // A tab that cannot be activated is closed already; the question then names nothing.
         if app.activate(tab).is_ok() {
-            self.closing = Some(PendingClose { tab, quit });
+            let draft = self.unfinished(app, tab);
+            self.closing = Some(PendingClose { tab, quit, draft });
         }
     }
 
@@ -2633,7 +2638,7 @@ impl Shell {
         requests: &mut Vec<Request>,
     ) -> Result<()> {
         use crate::application::CloseAnswer;
-        let Some(PendingClose { tab, quit }) = self.closing.take() else {
+        let Some(PendingClose { tab, quit, .. }) = self.closing.take() else {
             return Ok(());
         };
         let title = app.tab(tab)?.title();
@@ -2876,6 +2881,7 @@ impl Shell {
                 chrome::show_panel(&mut self.layout, &self.default_layout, &panel)
             }
             ShellAction::HidePanel(panel) => self.layout.close(&panel),
+            ShellAction::FloatPanel(panel, rect) => self.layout.float(&panel, rect),
             ShellAction::Workspace(action) => self.workspace_action(action),
             ShellAction::FullScreen => {
                 self.shell_command(app, commands::FULL_SCREEN, Map::new(), requests)
@@ -2906,6 +2912,17 @@ impl Shell {
         app.active()
             .and_then(|t| self.views.get(&t))
             .is_some_and(|v| v.interaction.is_some())
+    }
+
+    /// What the controller of `tab` has that closing would lose: see [`Interaction::unfinished`].
+    pub(crate) fn unfinished(&self, app: &Application, tab: TabId) -> Option<&'static str> {
+        let view = self.views.get(&tab)?;
+        let controller = view.interaction.as_deref()?;
+        let language = self.language.as_str();
+        let session = controller_session(app, tab, language);
+        let cx =
+            InteractionContext::new(app, tab, &session, &view.selection, view.camera, language);
+        controller.unfinished(&cx)
     }
 
     /// Closes tab `tab` through [`Application::close`], calling the tab's controller first (see
@@ -2966,10 +2983,15 @@ impl Shell {
         if !commands::is_shell_command(&command) || claimed {
             return self.controller_line(app, line, requests);
         }
-        if !matches!(
-            command.as_str(),
-            commands::FILE_SAVE | commands::FILE_SAVE_AS
-        ) {
+        // A close that will ask about unfinished work leaves it as it is until the answer.
+        let keeps = match command.as_str() {
+            commands::FILE_SAVE | commands::FILE_SAVE_AS => true,
+            commands::FILE_CLOSE | commands::APP_QUIT => app
+                .active()
+                .is_some_and(|tab| self.unfinished(app, tab).is_some()),
+            _ => false,
+        };
+        if !keeps {
             self.controller_line(app, LineAction::Cancel, requests)?;
         }
         match typed {
@@ -3267,7 +3289,7 @@ impl Shell {
             }
             commands::FILE_CLOSE => {
                 let tab = need()?;
-                if app.tab(tab)?.is_dirty() {
+                if app.tab(tab)?.is_dirty() || self.unfinished(app, tab).is_some() {
                     requests.push(Request::AskClose(tab));
                     Ok(())
                 } else {

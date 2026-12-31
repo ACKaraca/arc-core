@@ -53,7 +53,8 @@ struct View {
     tone: vec4<f32>,
     // The strength and radius of darker corners; z, w: the terms that turn a depth into a distance.
     corners: vec4<f32>,
-    // The distances where fading starts and ends, and its strength.
+    // x, y, z: the distances where fading starts and ends, and its strength; w: the exposure of
+    // realistic light, 0 for the automatic one.
     fade: vec4<f32>,
 };
 
@@ -91,7 +92,9 @@ struct VertexOut {
     @builtin(position) @invariant clip: vec4<f32>,
     @location(0) relative: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) color: vec4<f32>,
+    // One value per instance. Interpolated, an alpha of 1 comes out a hair below 1 in places, and
+    // the pass of opaque faces would leave holes there.
+    @location(2) @interpolate(flat) color: vec4<f32>,
     @location(3) @interpolate(flat) misc: vec4<u32>,
     // The instance's index in the instance pool.
     @location(4) @interpolate(flat) instance: u32,
@@ -450,6 +453,19 @@ fn covered(in: VertexOut) -> vec4<f32> {
     return vec4<f32>(select(color.rgb, in.color.rgb, in.face.w > 0.5), in.color.a);
 }
 
+// The color of the cut face of a solid that a section opened.
+fn cap(in: VertexOut) -> vec4<f32> {
+    // Lines where the screen position, measured across the lines, is within the width of a
+    // multiple of the spacing. Screen positions are the same on every backend.
+    if (view.section.w > 0.5) {
+        let across = dot(in.clip.xy, view.section_hatch.xy) / view.section_hatch.z;
+        if (fract(across) < view.section_hatch.w / view.section_hatch.z) {
+            return vec4<f32>(view.section_hatch_color.rgb, in.color.a);
+        }
+    }
+    return vec4<f32>(view.section_color.rgb, in.color.a);
+}
+
 // The face color: the section cap color for a back face of a closed solid that the section
 // cut open, otherwise the shaded color. `faded` selects the pass of faces with an
 // opacity below 1.
@@ -472,15 +488,7 @@ fn face_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
     }
     var result: vec4<f32>;
     if (view.section.z > 0.5 && !front && (in.misc.y & SOLID) != 0u) {
-        result = vec4<f32>(view.section_color.rgb, in.color.a);
-        // Lines where the screen position, measured across the lines, is within the width of a
-        // multiple of the spacing. Screen positions are the same on every backend.
-        if (view.section.w > 0.5) {
-            let across = dot(in.clip.xy, view.section_hatch.xy) / view.section_hatch.z;
-            if (fract(across) < view.section_hatch.w / view.section_hatch.z) {
-                result = vec4<f32>(view.section_hatch_color.rgb, in.color.a);
-            }
-        }
+        result = cap(in);
     } else {
         // Meshes without normals use the face normal from screen-space derivatives.
         let smooth_length = length(in.normal);
@@ -504,6 +512,170 @@ fn fs_main(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) v
 @fragment
 fn fs_fade(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
     return face_color(in, facing == (in.det > 0.0), true);
+}
+
+// Realistic light. Colors are linear: a sun of the finish's microfacet highlights over diffuse
+// light, a sky that lights from everywhere and shows in reflections, and a neutral tone curve.
+
+const PI: f32 = 3.14159265;
+// The irradiance of a sun of strength 1 and its color.
+const SUN_LIGHT: vec3<f32> = vec3<f32>(3.0, 2.85, 2.6);
+// The depth of the relief of a bump strength of 1, in model units (metres).
+const RELIEF: f32 = 0.012;
+
+// What a mirror shows in a direction: a blue zenith, a bright horizon and warm ground. A rough
+// surface sees it spread out.
+fn sky_seen(way: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let above = mix(
+        vec3<f32>(0.90, 0.90, 0.90),
+        vec3<f32>(0.34, 0.46, 0.70),
+        sqrt(max(way.z, 0.0)),
+    );
+    let below = mix(vec3<f32>(0.50, 0.45, 0.38), vec3<f32>(0.20, 0.17, 0.14), clamp(-way.z, 0.0, 1.0));
+    let edge = 0.02 + roughness;
+    let sharp = mix(below, above, smoothstep(-edge, edge, way.z));
+    return mix(sharp, sky_light(way), roughness * roughness);
+}
+
+// The light from everywhere that falls on a face of the normal `n`, per unit of its color.
+fn sky_light(n: vec3<f32>) -> vec3<f32> {
+    return mix(vec3<f32>(0.24, 0.20, 0.16), vec3<f32>(0.46, 0.55, 0.74), 0.5 + 0.5 * n.z);
+}
+
+// The share of light a surface reflects head on (`f0`) as the angle gets flat.
+fn fresnel(f0: vec3<f32>, cosine: f32, most: f32) -> vec3<f32> {
+    let flat = pow(1.0 - clamp(cosine, 0.0, 1.0), 5.0);
+    return f0 + (max(vec3<f32>(most), f0) - f0) * flat;
+}
+
+// The sun's highlight: the distribution of the microfacets times their shadowing.
+fn highlight(nh: f32, nv: f32, nl: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let d = nh * nh * (a2 - 1.0) + 1.0;
+    let seen = nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    return a2 / (PI * d * d) * 0.5 / max(seen, 1e-5);
+}
+
+// A tone curve that keeps the colors of materials and rolls bright light off toward white.
+fn tone(color: vec3<f32>) -> vec3<f32> {
+    let low = min(color.r, min(color.g, color.b));
+    let lift = select(0.04, low - 6.25 * low * low, low < 0.08);
+    let c = color - vec3<f32>(lift);
+    let peak = max(c.r, max(c.g, c.b));
+    let start = 0.76;
+    if (peak < start) {
+        return c;
+    }
+    let room = 1.0 - start;
+    let top = 1.0 - room * room / (peak + room - start);
+    let white = 1.0 - 1.0 / (0.15 * (peak - top) + 1.0);
+    return mix(c * (top / peak), vec3<f32>(top), white);
+}
+
+// The exposure: the one set, else one that brings a sunlit wall below white.
+fn exposure() -> f32 {
+    if (view.fade.w > 0.0) {
+        return view.fade.w;
+    }
+    let sun = view.tone.y * max(view.sun.z, 0.0);
+    return clamp(1.0 / (0.3 + 0.42 * view.tone.z + 0.48 * sun), 0.6, 2.0);
+}
+
+fn real_color(in: VertexOut, front: bool, faded: bool) -> vec4<f32> {
+    // Derivatives are taken before any discard, in uniform control flow.
+    let across = dpdx(in.relative);
+    let down = dpdy(in.relative);
+    let base = covered(in);
+    let finish = unpack4x8unorm(in.misc.w);
+    let height = dot(base.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * finish.z * RELIEF;
+    let rise = vec2<f32>(dpdx(height), dpdy(height));
+    if (clipped(in.relative) || (fragment_cull && !front)) {
+        discard;
+    }
+    if (view.over.x > 0.5 && (opacity(in) < 1.0) != faded) {
+        discard;
+    }
+    if ((in.misc.y & PAINT_BACKGROUND) != 0u) {
+        return vec4<f32>(view.background.rgb, 1.0);
+    }
+    if ((in.misc.y & PAINT_PAPER) != 0u) {
+        return vec4<f32>(view.paper.rgb, 1.0);
+    }
+    if (view.section.z > 0.5 && !front && (in.misc.y & SOLID) != 0u) {
+        let cut = cap(in);
+        return vec4<f32>(faded_by_depth(cut.rgb, in.relative), cut.a * in.fade);
+    }
+    let face = cross(across, down);
+    var n = face / max(length(face), 1e-30);
+    let smooth_length = length(in.normal);
+    if (smooth_length > 1e-12) {
+        n = in.normal / smooth_length;
+    }
+    let v = select(view.light.xyz, normalize(-in.relative), view.draft.z > 0.5);
+    n = select(n, -n, dot(n, v) < 0.0);
+    // Shadows and corners are found with the face as it is; light falls on its relief.
+    let flat_normal = n;
+    if (finish.z > 0.0) {
+        let r1 = cross(down, n);
+        let r2 = cross(n, across);
+        let det = dot(across, r1);
+        let slope = sign(det) * (rise.x * r1 + rise.y * r2);
+        let bent = abs(det) * n - slope;
+        if (dot(bent, bent) > 0.0) {
+            n = normalize(mix(n, normalize(bent), 0.9));
+        }
+    }
+    let roughness = clamp(finish.x, 0.05, 1.0);
+    let metallic = finish.y;
+    let l = view.sun.xyz;
+    let h = normalize(l + v);
+    let nv = max(dot(n, v), 1e-4);
+    let nl = max(dot(n, l), 0.0);
+    let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
+    let diffuse = base.rgb * (1.0 - metallic);
+
+    var reached = smoothstep(0.0, 0.1, dot(flat_normal, l));
+    if (view.sun.w > 0.0 && reached > 0.0) {
+        reached *= mix(1.0, sunlit(in.relative, flat_normal), view.sun.w);
+    }
+    var open = 1.0;
+    if (view.corners.x > 0.0) {
+        open = 1.0 - view.corners.x * enclosed(in.relative, flat_normal, in.clip.xy);
+    }
+
+    let sun = SUN_LIGHT * view.tone.y * nl * reached;
+    let fs = fresnel(f0, dot(v, h), 1.0);
+    var body = (1.0 - fs) * diffuse / PI * sun;
+    var gloss = fs * min(highlight(max(dot(n, h), 0.0), nv, nl, roughness), 40.0) * sun;
+    // A little light from the eye keeps the faces away from the sun apart.
+    body += diffuse * (sky_light(n) + 0.07 * nv) * view.tone.z * open;
+    let mirrored = reflect(-v, n);
+    let fe = fresnel(f0, nv, 1.0 - roughness);
+    gloss += fe * sky_seen(mirrored, roughness) * view.tone.z * open;
+    body += base.rgb * finish.w * 4.0;
+
+    var alpha = base.a * view.shading.y;
+    var light = body + gloss;
+    if (opacity(in) < 1.0) {
+        // Glass: what it does not reflect passes, and at a flat angle it reflects nearly all.
+        let through = (1.0 - alpha) * (1.0 - fresnel(vec3<f32>(0.04), nv, 1.0).x);
+        let covered_part = max(1.0 - through, 1e-4);
+        light = (body * alpha + gloss) / covered_part;
+        alpha = covered_part;
+    }
+    let color = tone(max(light * exposure(), vec3<f32>(0.0)));
+    return vec4<f32>(faded_by_depth(color, in.relative), alpha * in.fade);
+}
+
+@fragment
+fn fs_real(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
+    return real_color(in, facing == (in.det > 0.0), false);
+}
+
+@fragment
+fn fs_real_fade(in: VertexOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
+    return real_color(in, facing == (in.det > 0.0), true);
 }
 
 @fragment

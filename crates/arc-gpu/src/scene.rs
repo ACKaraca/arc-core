@@ -125,6 +125,45 @@ pub struct MeshInstance {
     /// display overrides ([`crate::category_flags`]); bits 0 to 3 are the paint and depth flags of
     /// drawings.
     pub flags: u32,
+    /// How the face takes light in [`crate::ShadingMode::Realistic`]; the other modes ignore it.
+    pub finish: Finish,
+}
+
+/// The physical surface of a face beyond its color and texture. Values are taken in [0, 1] and
+/// kept in steps of 1/255; what is not a number counts as 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finish {
+    /// 0 is a mirror, 1 is fully matte.
+    pub roughness: f32,
+    /// 0 is not a metal, 1 is bare metal: the color tints the reflection.
+    pub metallic: f32,
+    /// The strength of relief derived from the brightness of the covering texture; 0 is flat.
+    pub bump: f32,
+    /// How much light of its own color the face gives off.
+    pub emission: f32,
+}
+
+impl Finish {
+    /// A matte surface.
+    pub const DEFAULT: Self = Self {
+        roughness: 0.8,
+        metallic: 0.0,
+        bump: 0.0,
+        emission: 0.0,
+    };
+
+    /// The four values in one word, as the shader unpacks them.
+    fn packed(self) -> u32 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // In 0..=255.
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        u32::from_le_bytes([self.roughness, self.metallic, self.bump, self.emission].map(byte))
+    }
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl MeshInstance {
@@ -143,6 +182,7 @@ impl MeshInstance {
             color,
             material: 0,
             flags: 0,
+            finish: Finish::DEFAULT,
         }
     }
 }
@@ -1584,7 +1624,7 @@ impl Scene {
         for i in &mesh.instances {
             put_f32(&mut bytes, i.transform.as_flattened());
             put_f32(&mut bytes, &color_array(i.color));
-            put_u32(&mut bytes, &[i.material, i.flags, slot, 0]);
+            put_u32(&mut bytes, &[i.material, i.flags, slot, i.finish.packed()]);
             let [r0, r1, r2] = i.transform;
             let column = |c: usize| {
                 length3([r0.get(c), r1.get(c), r2.get(c)].map(|v| v.copied().unwrap_or(0.0)))

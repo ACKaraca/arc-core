@@ -368,7 +368,15 @@ to the faces of the modes with colored faces.
 - `fade` mixes the background into faces and edges between two depths, given as parts of the range from
   the nearest to the farthest point of the scene. Lines of drawings and contours do not fade.
 
-Image-based lighting and materials of CORE-GPU-015 are not built.
+Image-based lighting of CORE-GPU-015 is not built.
+
+**Realistic light** (`ShadingMode::Realistic`, part of CORE-GPU-015). Faces are lit in linear space
+by a sun (microfacet highlight over diffuse light) and a procedural sky that lights and is mirrored.
+`MeshInstance::finish` gives roughness, metallic, relief and emission; relief is derived from the
+brightness of a covering image and taken in meters. A face with an alpha below 1 is glass whose
+reflection grows toward flat angles. `Look::exposure` sets the exposure, `None` derives it from the
+sun and the sky; a neutral tone curve keeps material colors. Shadows and corners apply as below.
+The other modes ignore the finish.
 
 ### Identifier picking
 
