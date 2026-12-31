@@ -340,11 +340,7 @@ pub fn apply(settings: &SettingsStore) {
         a.running = None;
     }
     if level == Level::Off {
-        a.live = Counts::default();
-        if let Some((path, file)) = a.alive.take() {
-            drop(file);
-            let _ = fs::remove_file(path);
-        }
+        a.stop();
     }
     if level < was || (level < Level::Advanced && has_file(&dir)) {
         drop_unsent(&dir, level);
@@ -404,6 +400,18 @@ pub fn end() {
 }
 
 impl Active {
+    /// Records nothing any more and drops what was counted since the last write.
+    fn stop(&mut self) {
+        self.level = Level::Off;
+        self.live = Counts::default();
+        self.last.clear();
+        self.running = None;
+        if let Some((path, file)) = self.alive.take() {
+            drop(file);
+            let _ = fs::remove_file(path);
+        }
+    }
+
     /// Has the thread look at the file now, and starts it the first time.
     fn wake_worker(&mut self) {
         self.wake = true;
@@ -617,15 +625,15 @@ pub fn renew() {
 }
 
 /// Has the receiver delete everything it has under the identifier of this installation, and drops
-/// what this computer keeps. Without a connection it is tried again later, also after the data was
-/// turned off.
+/// what this computer keeps. Nothing is recorded until [`apply`] allows it again. Without a
+/// connection the deletion is tried again later, also after the data was turned off.
 pub fn forget() {
     let mut guard = active();
     let Some(a) = guard.as_mut() else {
         return;
     };
-    a.live = Counts::default();
-    a.since = Instant::now();
+    // Now and not when the settings follow: until then a new summary would go out.
+    a.stop();
     change(&a.receiver.dir, |kept| {
         let mut forget = std::mem::take(&mut kept.forget);
         if !kept.id.is_empty() {
@@ -1292,9 +1300,13 @@ mod tests {
         begin(r.clone());
         assert!(!asks(&settings), "asked once");
         let id = identifier().unwrap();
+        apply(&settings);
         forget();
+        // The settings follow a frame later; nothing new may be made until then.
+        assert_eq!(active().as_ref().unwrap().level, Level::Off);
         assert!(identifier().is_none() && is_forgetting());
         end();
+        assert_eq!(read(&r.dir).counts.sessions, 0);
         let requests = sending(&r, Answer::Taken);
         assert_eq!(
             requests,
