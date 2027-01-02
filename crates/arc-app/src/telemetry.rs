@@ -594,6 +594,12 @@ pub fn fact(name: &'static str, value: &str) {
 
 // ----- What a person can look at and do -----
 
+/// Where the privacy policy of the usage data is; `None` in a build without a receiver.
+#[must_use]
+pub fn policy() -> Option<String> {
+    Some(format!("{}/privacy", active().as_ref()?.receiver.address))
+}
+
 /// The summaries the receiver took, the newest first, as text to be read.
 #[must_use]
 pub fn sent() -> Vec<String> {
