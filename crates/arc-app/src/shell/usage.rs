@@ -35,6 +35,12 @@ const NEVER: Message = Message {
 const LIST: Message = Message {
     message_id: "app-usage-list",
 };
+const POLICY: Message = Message {
+    message_id: "app-usage-policy",
+};
+const POLICY_HINT: Message = Message {
+    message_id: "app-usage-policy-hint",
+};
 const SAVE: Message = Message {
     message_id: "app-usage-save",
 };
@@ -99,6 +105,7 @@ pub(super) fn question(
             ui.weak(LIST.text(localize));
             ui.weak(FIELDS);
         });
+        policy(ui, localize);
         ui.add_space(m.margin);
         ends_row(ui, |ui| {
             // Neither answer is pushed forward: both buttons look the same.
@@ -113,6 +120,20 @@ pub(super) fn question(
     if modal.should_close() && choices.is_empty() {
         choices.push(Choice::Usage([false; 2]));
     }
+}
+
+/// Names the privacy policy. A click copies its address: the application opens no browser.
+fn policy(ui: &mut Ui, localize: &dyn Localize) {
+    let Some(address) = telemetry::policy() else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(POLICY.text(localize));
+        let link = ui.link(&address);
+        if link.on_hover_text(POLICY_HINT.text(localize)).clicked() {
+            ui.ctx().copy_text(address);
+        }
+    });
 }
 
 fn option(
@@ -159,6 +180,7 @@ pub fn settings(ui: &mut Ui, cx: &mut PanelContext<'_>) {
             }
         }
     });
+    policy(ui, localize);
     if telemetry::is_forgetting() {
         ui.weak(FORGETTING.text(localize));
     }

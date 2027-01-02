@@ -13,7 +13,9 @@ code is [`crates/arc-app/src/telemetry.rs`](../crates/arc-app/src/telemetry.rs),
   time the application runs. On the day of consent a first summary goes at once, and the whole day
   replaces it later. Without a connection up to 14 summaries wait.
 - The settings show what was sent, take a new identifier, and have everything deleted that was sent
-  from this installation, which also turns both parts off.
+  under the present identifier, which also turns both parts off. Summaries under an earlier identifier
+  stay until their time ends.
+- The question and the settings name the privacy policy, which the receiver serves at `/privacy`.
 - Turning a part off drops what was counted for it and not sent yet.
 - A build without the address of a receiver neither asks, nor records, nor connects. That holds for
   every build made from the source, unless its maker sets an address.
